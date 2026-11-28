@@ -203,6 +203,10 @@ fn accept_loop(listener: TcpListener, state: Arc<State>) {
 }
 
 fn handle(mut client: TcpStream, state: &State) -> io::Result<()> {
+    // Слушатель неблокирующий, и на Windows принятое соединение наследует это
+    // (на Linux — нет): первое же чтение давало WSAEWOULDBLOCK (10035), и релей
+    // бросал каждое соединение. Дальше работаем с блокирующим сокетом.
+    client.set_nonblocking(false)?;
     client.set_nodelay(true)?;
     client.set_read_timeout(Some(FIRST_TIMEOUT))?;
 

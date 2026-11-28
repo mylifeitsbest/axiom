@@ -422,6 +422,11 @@ impl TabProxy {
         }
     }
 
+    /// «Скопировать журнал WARP»: сводка и строки WARP из журнала.
+    pub fn warp_log(&self) -> String {
+        warp::log_text(&self.root, self.ipv6, self.view().state)
+    }
+
     /// Окошко кнопки: «Включить» — поставить WARP.
     pub fn begin_setup(&mut self) {
         if !matches!(self.source, Source::Absent) || matches!(self.setup, Setup::Running(_)) {

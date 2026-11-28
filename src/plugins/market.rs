@@ -395,6 +395,12 @@ fn request(
     seconds: u32,
 ) -> Result<(u16, Vec<u8>), String> {
     let mut cmd = crate::stats::curl();
+    // Вкладки ходят через релей Axiom (WARP или свой прокси), а магазин раньше
+    // запрашивался системным curl напрямую и не открывался там, где сайт магазина
+    // блокирует прямой доступ. Тот же релей, что у вкладок; без него — напрямую.
+    if let Some(relay) = crate::net::engine_proxy() {
+        cmd.arg("--proxy").arg(format!("socks5h://{relay}"));
+    }
     cmd.args(["--max-time", &seconds.to_string()])
         .args(["--max-filesize", &max.to_string()])
         .args(["--write-out", "\n%{http_code}"])

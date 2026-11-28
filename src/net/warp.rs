@@ -11,6 +11,9 @@
 //! - Процесс умирает вместе с Axiom, даже после вылета: на Windows его держит
 //!   объект задания (Job) с «убить при закрытии», на Linux — `PR_SET_PDEATHSIG`.
 //! - Не подключается по QUIC (UDP 443 закрыт) — пробуем HTTP/2 (TCP 443) и обратно.
+//! - HTTP/2 может идти через локальный DPI-релей (`src/net/dpi.rs`): он подменяет
+//!   `cloudflareaccess.com` на endpoint WARP и режет ClientHello, чтобы обойти DPI
+//!   без zapret, root и nfqueue. `AXIOM_DPI=off` выключает релей для проверок.
 //! - IPv6 внутри туннеля по умолчанию выключен (`-S`): WARP у многих теряет IPv6-пакеты,
 //!   и соединение с IPv6-адресом сайта не падает, а висит до таймаута. Без IPv6 usque
 //!   сразу идёт по IPv4. DNS туннеля тогда тоже только по IPv4 (Quad9).
@@ -18,7 +21,7 @@
 use std::{
     fs,
     io::{BufRead, BufReader, Read},
-    net::{Ipv4Addr, TcpListener},
+    net::{Ipv4Addr, SocketAddr, TcpListener},
     path::{Path, PathBuf},
     process::{Child, ChildStderr, Command, Stdio},
     sync::{
@@ -31,7 +34,7 @@ use std::{
 
 use sha2::{Digest, Sha256};
 
-use super::relay::Upstream;
+use super::{dpi, relay::Upstream};
 
 /// Закреплённая версия `usque`: обновляется только вместе с Axiom.
 pub const VERSION: &str = "4.2.1";
@@ -85,6 +88,97 @@ fn exe(root: &Path) -> PathBuf {
 
 fn config(root: &Path) -> PathBuf {
     dir(root).join("config.json")
+}
+
+/// Локальный ByeDPI/ciadpi: `AXIOM_CIADPI` или `warp/ciadpi` рядом с usque.
+/// Пока это локальный файл для теста; закреплённую загрузку добавим отдельно.
+fn ciadpi(root: &Path) -> Option<PathBuf> {
+    let name = if cfg!(windows) {
+        "ciadpi.exe"
+    } else {
+        "ciadpi"
+    };
+    std::env::var_os("AXIOM_CIADPI")
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+        .or_else(|| {
+            let path = dir(root).join(name);
+            path.is_file().then_some(path)
+        })
+}
+
+/// Поднимает ciadpi на случайном порту. Он делает fake/split, а наш релей
+/// только подменяет authority на endpoint и ходит к нему через SOCKS ciadpi.
+fn start_ciadpi(root: &Path) -> Option<(Child, SocketAddr)> {
+    let exe = ciadpi(root)?;
+    let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .ok()?
+        .local_addr()
+        .ok()?
+        .port();
+    let mut cmd = Command::new(exe);
+    cmd.args(["-i", "127.0.0.1", "-p"])
+        .arg(port.to_string())
+        .args(["--fake", "-1", "--ttl", "8", "--fake-sni", "www.google.com"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: между fork и exec — только prctl, он безопасен для этого места.
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                Ok(())
+            });
+        }
+    }
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(err) => {
+            eprintln!("warp: ciadpi не запустился: {err}");
+            return None;
+        }
+    };
+    if let Some(stderr) = child.stderr.take() {
+        thread::spawn(move || {
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                eprintln!("warp: ciadpi: {}", strip_time(&line));
+            }
+        });
+    }
+    eprintln!("warp: DPI-движок ciadpi 127.0.0.1:{port}");
+    Some((child, SocketAddr::from((Ipv4Addr::LOCALHOST, port))))
+}
+
+fn h2_endpoints(root: &Path) -> Vec<SocketAddr> {
+    let default = Ipv4Addr::new(162, 159, 198, 2);
+    let mut configured = default;
+    if let Ok(raw) = fs::read_to_string(config(root))
+        && let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw)
+        && let Some(text) = value.get("endpoint_h2_v4").and_then(|v| v.as_str())
+        && let Ok(ip) = text.parse::<Ipv4Addr>()
+    {
+        configured = ip;
+    }
+    let mut ips = vec![configured];
+    for ip in [default, Ipv4Addr::new(162, 159, 198, 3)] {
+        if !ips.contains(&ip) {
+            ips.push(ip);
+        }
+    }
+    let mut out = Vec::with_capacity(ips.len() * 2);
+    for ip in ips {
+        for port in [443, 8443] {
+            out.push(SocketAddr::from((ip, port)));
+        }
+    }
+    out
 }
 
 /// WARP уже скачан и зарегистрирован.
@@ -236,7 +330,17 @@ fn unzip(zip: &[u8], want: &str) -> Option<Vec<u8>> {
 fn register(root: &Path) -> Result<(), String> {
     let cfg = config(root);
     let _ = fs::remove_file(&cfg);
+    // Регистрация идёт в api.cloudflareclient.com. Без zapret DPI может резать
+    // и её, поэтому тот же локальный релей, что и для HTTP/2, ставим и сюда.
+    let dpi = dpi::Proxy::start(h2_endpoints(root), None).ok();
     let mut cmd = command(root);
+    if let Some(proxy) = &dpi {
+        let url = proxy.url();
+        eprintln!("warp: DPI-релей для регистрации {}", proxy.addr());
+        cmd.env("HTTPS_PROXY", &url)
+            .env("HTTP_PROXY", &url)
+            .env("NO_PROXY", "");
+    }
     cmd.arg("-c")
         .arg(&cfg)
         .args(["register", "-a"])
@@ -404,6 +508,10 @@ pub struct Sidecar {
     upstream: Upstream,
     stop: Arc<AtomicBool>,
     child: Arc<Mutex<Option<Child>>>,
+    /// Локальный DPI-релей для HTTP/2; живёт, пока жив WARP.
+    _dpi: Option<dpi::Proxy>,
+    /// ByeDPI/ciadpi, если он нашёлся; убиваем вместе с WARP.
+    _ciadpi: Option<Child>,
 }
 
 impl Sidecar {
@@ -423,12 +531,30 @@ impl Sidecar {
         };
         let stop = Arc::new(AtomicBool::new(false));
         let child = Arc::new(Mutex::new(None));
+        let engine = start_ciadpi(root);
+        let engine_addr = engine.as_ref().map(|(_, addr)| *addr);
+        let dpi = if std::env::var("AXIOM_DPI").is_ok_and(|v| v.eq_ignore_ascii_case("off")) {
+            None
+        } else {
+            match dpi::Proxy::start(h2_endpoints(root), engine_addr) {
+                Ok(proxy) => {
+                    eprintln!("warp: DPI-релей {} (HTTP/2)", proxy.addr());
+                    Some(proxy)
+                }
+                Err(err) => {
+                    eprintln!("warp: DPI-релей не запустился: {err}");
+                    None
+                }
+            }
+        };
+        let dpi_url = dpi.as_ref().map(dpi::Proxy::url);
         let run = Run {
             root: root.to_path_buf(),
             ipv6,
             upstream: upstream.clone(),
             stop: Arc::clone(&stop),
             child: Arc::clone(&child),
+            dpi_url,
         };
         thread::Builder::new()
             .name("axiom-warp".into())
@@ -437,6 +563,8 @@ impl Sidecar {
             upstream,
             stop,
             child,
+            _dpi: dpi,
+            _ciadpi: engine.map(|(child, _)| child),
         })
     }
 
@@ -449,6 +577,10 @@ impl Drop for Sidecar {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(mut child) = lock(&self.child).take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        if let Some(mut child) = self._ciadpi.take() {
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -477,6 +609,8 @@ struct Run {
     upstream: Upstream,
     stop: Arc<AtomicBool>,
     child: Arc<Mutex<Option<Child>>>,
+    /// URL локального DPI-релея для HTTP/2; `None` — идём напрямую, как раньше.
+    dpi_url: Option<String>,
 }
 
 impl Run {
@@ -487,7 +621,9 @@ impl Run {
     /// Держит `usque` запущенным, пока прокси включён: упал — поднимаем снова
     /// с паузой, не подключается — пробуем другой транспорт.
     fn supervise(&self, notify: &dyn Fn(Tunnel)) {
-        let mut http2 = false;
+        // С DPI-релеем сначала HTTP/2: только этот путь можно фрагментировать
+        // без root. Если не выйдет — вернёмся к QUIC.
+        let mut http2 = self.dpi_url.is_some();
         let mut pause = Duration::from_secs(1);
         while !self.stopped() {
             notify(Tunnel::Connecting);
@@ -510,7 +646,7 @@ impl Run {
                 eprintln!(
                     "warp: не подключается — пробую {}",
                     if http2 {
-                        "HTTP/2 (TCP 443)"
+                        "HTTP/2 (TCP, DPI-релей)"
                     } else {
                         "QUIC (UDP 443)"
                     }
@@ -537,6 +673,13 @@ impl Run {
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
         if http2 {
+            if let Some(url) = &self.dpi_url {
+                // usque (Go) читает HTTPS_PROXY/HTTP_PROXY; NO_PROXY очищаем,
+                // чтобы чужой NO_PROXY не увёл запрос мимо нашего релея.
+                cmd.env("HTTPS_PROXY", url)
+                    .env("HTTP_PROXY", url)
+                    .env("NO_PROXY", "");
+            }
             cmd.arg("--http2");
         }
         if !self.ipv6 {

@@ -18,6 +18,7 @@
 //! как у WARP: роутер и домашний сервер открываются и с включённым прокси.
 
 pub mod address;
+pub mod dpi;
 pub mod relay;
 pub mod warp;
 

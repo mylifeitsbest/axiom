@@ -589,9 +589,12 @@ fn fetch(
         routes.extend([Route::Split; 2]);
     }
     let mut last = String::new();
+    let mut cert_trouble = false;
     for (n, route) in routes.into_iter().enumerate() {
-        let attempt = match route {
-            Route::Direct => fetch_once(url, part, None, route),
+        // Сначала готовим путь: прокси (свой релей или ciadpi) или напрямую.
+        let mut _relay = None;
+        let proxy = match route {
+            Route::Direct => None,
             Route::Engine => {
                 let Some(engine) = engine.as_deref_mut() else {
                     continue;
@@ -603,50 +606,100 @@ fn fetch(
                 } else {
                     engine.start()
                 };
-                if !ready {
-                    continue;
+                match *lock(&engine.slot) {
+                    Some(addr) if ready => Some(format!("socks5h://{addr}")),
+                    _ => continue,
                 }
-                let addr = (*lock(&engine.slot)).map(|a| format!("socks5h://{a}"));
-                fetch_once(url, part, addr.as_deref(), route)
             }
             Route::Split => match dpi::Proxy::start(vec![], dpi::no_engine()) {
-                Ok(proxy) => fetch_once(url, part, Some(&proxy.url()), route),
-                Err(err) => Err(format!("релей не запустился: {err}")),
+                Ok(proxy) => {
+                    let url = proxy.url();
+                    _relay = Some(proxy);
+                    Some(url)
+                }
+                Err(err) => {
+                    eprintln!("warp: релей для скачивания не запустился: {err}");
+                    continue;
+                }
             },
         };
-        match attempt {
-            Ok(body) => {
-                if !hex(&Sha256::digest(&body)).eq_ignore_ascii_case(sha256) {
-                    return Err(format!(
-                        "скачанный {what} не совпал с проверочной суммой — попробуйте ещё раз"
-                    ));
+        let mut insecure = false;
+        loop {
+            match fetch_once(url, part, proxy.as_deref(), route, insecure) {
+                Ok(body) if !hex(&Sha256::digest(&body)).eq_ignore_ascii_case(sha256) => {
+                    // Чаще всего это страница-заглушка провайдера вместо файла.
+                    eprintln!(
+                        "warp: {what} {}: пришло {} КБ, но не тот файл (SHA-256 не совпал) — \
+                         похоже на заглушку провайдера",
+                        route.name(),
+                        body.len() / 1024
+                    );
+                    last = format!("скачанный {what} не совпал с проверочной суммой");
                 }
-                eprintln!(
-                    "warp: {what} скачан {} ({} КБ, попытка {})",
-                    route.name(),
-                    body.len() / 1024,
-                    n + 1
-                );
-                if matches!(route, Route::Engine)
-                    && let Some(engine) = engine.as_deref_mut()
-                {
-                    engine.remember();
+                Ok(body) => {
+                    eprintln!(
+                        "warp: {what} скачан {}{} ({} КБ, попытка {}), SHA-256 совпал",
+                        route.name(),
+                        if insecure {
+                            " без проверки сертификата"
+                        } else {
+                            ""
+                        },
+                        body.len() / 1024,
+                        n + 1
+                    );
+                    if matches!(route, Route::Engine)
+                        && let Some(engine) = engine.as_deref_mut()
+                    {
+                        engine.remember();
+                    }
+                    return Ok(body);
                 }
-                return Ok(body);
+                Err(err) => {
+                    eprintln!("warp: {what} {} не скачался: {err}", route.name());
+                    // Сертификат не прошёл проверку: HTTPS проверяет антивирус,
+                    // провайдер отдаёт свою заглушку или в Windows старые корневые
+                    // сертификаты. Подлинность файла всё равно проверит SHA-256,
+                    // поэтому повторяем этот же путь без проверки сертификата.
+                    if !insecure && cert_error(&err) {
+                        cert_trouble = true;
+                        insecure = true;
+                        eprintln!(
+                            "warp: сертификат не принят — повторяю без его проверки, \
+                             файл проверит SHA-256"
+                        );
+                        continue;
+                    }
+                    last = err;
+                }
             }
-            Err(err) => {
-                eprintln!("warp: {what} {} не скачался: {err}", route.name());
-                last = err;
-            }
+            break;
         }
     }
     Err(if last.contains("код 22") {
         format!("не удалось скачать {what}: {last}")
+    } else if cert_trouble {
+        "GitHub отдаёт чужой сертификат или чужой файл: так бывает, когда провайдер \
+         подменяет страницу или антивирус проверяет HTTPS. Попробуйте ещё раз; не выйдет — \
+         включите на время установки zapret или VPN либо выключите проверку HTTPS в антивирусе"
+            .into()
     } else {
         "GitHub не отвечает — похоже, его режет провайдер. Попробуйте ещё раз; \
          не выйдет — включите на время установки zapret или VPN (дальше WARP обойдётся без них)"
             .into()
     })
+}
+
+/// Ошибка curl — про сертификат (а не про связь): 60 — не доверяем корню или
+/// имя не то, 35 у schannel (Windows) — в том числе отзыв сертификата не проверить.
+fn cert_error(err: &str) -> bool {
+    let low = err.to_ascii_lowercase();
+    err.starts_with("curl код 60 ")
+        || err.starts_with("curl код 77 ")
+        || low.contains("sec_e_untrusted_root")
+        || low.contains("crypt_e_")
+        || low.contains("certificate")
+        || low.contains("revocation")
 }
 
 /// Один заход curl. `proxy` — `http://…` (свой релей) или `socks5h://…` (ciadpi).
@@ -655,6 +708,7 @@ fn fetch_once(
     part: &Path,
     proxy: Option<&str>,
     route: Route,
+    insecure: bool,
 ) -> Result<Vec<u8>, String> {
     let _ = fs::remove_file(part);
     let started = Instant::now();
@@ -662,6 +716,10 @@ fn fetch_once(
     cmd.args(["--fail", "--location", "--max-time", "120"])
         .args(["--proto", "=https", "--proto-redir", "=https"])
         .args(["--max-filesize", &MAX_ZIP.to_string()]);
+    if insecure {
+        // Только для файлов с закреплённым SHA-256 (см. `fetch`).
+        cmd.arg("--insecure");
+    }
     if let Some(proxy) = proxy {
         cmd.arg("--proxy").arg(proxy);
     }
@@ -967,6 +1025,10 @@ fn explain(log: &str) -> String {
         || low.contains("dial tcp")
     {
         "нет связи с Cloudflare — проверьте интернет".into()
+    } else if low.contains("x509") || low.contains("certificate") {
+        "Cloudflare отдаёт чужой сертификат: так бывает, когда провайдер подменяет \
+         страницу или антивирус проверяет HTTPS"
+            .into()
     } else if line.is_empty() {
         "usque завершился с ошибкой".into()
     } else {
@@ -1682,6 +1744,10 @@ mod tests {
             .contains("нет связи")
         );
         assert_eq!(explain(""), "usque завершился с ошибкой");
+        assert!(
+            explain("2026/11/28 01:23:45 x509: certificate signed by unknown authority")
+                .contains("чужой сертификат")
+        );
     }
 
     fn tar_one(name: &str, body: &[u8]) -> Vec<u8> {
@@ -1737,5 +1803,21 @@ mod tests {
             assert!(asset.file.contains(VERSION));
             assert_eq!(asset.sha256.len(), 64);
         }
+    }
+
+    #[test]
+    fn certificate_errors_are_told_from_network_ones() {
+        assert!(cert_error(
+            "curl код 60 за 1 с (напрямую): curl: (60) schannel: SEC_E_UNTRUSTED_ROOT (0x80090325)"
+        ));
+        assert!(cert_error(
+            "curl код 35 за 0 с (напрямую): curl: (35) schannel: next InitializeSecurityContext failed: CRYPT_E_NO_REVOCATION_CHECK (0x80092012)"
+        ));
+        assert!(!cert_error(
+            "curl код 28 за 15 с (напрямую): curl: (28) Connection timed out"
+        ));
+        assert!(!cert_error(
+            "curl код 35 за 10 с (напрямую): curl: (35) Recv failure: Connection reset by peer"
+        ));
     }
 }

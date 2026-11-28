@@ -11,6 +11,9 @@
 //! - Процесс умирает вместе с Axiom, даже после вылета: на Windows его держит
 //!   объект задания (Job) с «убить при закрытии», на Linux — `PR_SET_PDEATHSIG`.
 //! - Не подключается по QUIC (UDP 443 закрыт) — пробуем HTTP/2 (TCP 443) и обратно.
+//! - HTTP/2 может идти через локальный DPI-релей (`src/net/dpi.rs`): он подменяет
+//!   `cloudflareaccess.com` на endpoint WARP и режет ClientHello, чтобы обойти DPI
+//!   без zapret, root и nfqueue. `AXIOM_DPI=off` выключает релей для проверок.
 //! - IPv6 внутри туннеля по умолчанию выключен (`-S`): WARP у многих теряет IPv6-пакеты,
 //!   и соединение с IPv6-адресом сайта не падает, а висит до таймаута. Без IPv6 usque
 //!   сразу идёт по IPv4. DNS туннеля тогда тоже только по IPv4 (Quad9).
@@ -18,7 +21,7 @@
 use std::{
     fs,
     io::{BufRead, BufReader, Read},
-    net::{Ipv4Addr, TcpListener},
+    net::{Ipv4Addr, SocketAddr, TcpListener},
     path::{Path, PathBuf},
     process::{Child, ChildStderr, Command, Stdio},
     sync::{
@@ -31,7 +34,7 @@ use std::{
 
 use sha2::{Digest, Sha256};
 
-use super::relay::Upstream;
+use super::{dpi, relay::Upstream};
 
 /// Закреплённая версия `usque`: обновляется только вместе с Axiom.
 pub const VERSION: &str = "4.2.1";
@@ -67,6 +70,48 @@ const ASSET: Option<Asset> = if cfg!(all(windows, target_arch = "x86_64")) {
 };
 
 const EXE: &str = if cfg!(windows) { "usque.exe" } else { "usque" };
+
+/// Закреплённая версия ByeDPI/ciadpi: user-space DPI-движок без root.
+const CIADPI_VERSION: &str = "0.17.3";
+
+struct DpiAsset {
+    file: &'static str,
+    sha256: &'static str,
+    member: &'static str,
+    zip: bool,
+}
+
+const CIADPI: Option<DpiAsset> = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+    Some(DpiAsset {
+        file: "byedpi-17.3-x86_64.tar.gz",
+        sha256: "98f73c32eacb571ebd88d790f6376ed9e70f02d44c1fe862472ecea75cd7117d",
+        member: "ciadpi-x86_64",
+        zip: false,
+    })
+} else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+    Some(DpiAsset {
+        file: "byedpi-17.3-aarch64.tar.gz",
+        sha256: "d5806504e159e8119ede5af1164a609251b0520cd4483a7db611b6d238b9404b",
+        member: "ciadpi-aarch64",
+        zip: false,
+    })
+} else if cfg!(all(windows, target_arch = "x86_64")) {
+    Some(DpiAsset {
+        file: "byedpi-17.3-x86_64-w64.zip",
+        sha256: "70d2c94147193cb915f9c6eb5144b8d404dacbcfa90bda2383b6b211afafa456",
+        member: "ciadpi.exe",
+        zip: true,
+    })
+} else {
+    // На Windows ARM64 готовой сборки ByeDPI нет: останется только TLS-split.
+    None
+};
+
+const CIADPI_EXE: &str = if cfg!(windows) {
+    "ciadpi.exe"
+} else {
+    "ciadpi"
+};
 /// Архив — около 5 МБ, программа в нём — около 15.
 const MAX_ZIP: usize = 32 << 20;
 const MAX_EXE: usize = 96 << 20;
@@ -85,6 +130,97 @@ fn exe(root: &Path) -> PathBuf {
 
 fn config(root: &Path) -> PathBuf {
     dir(root).join("config.json")
+}
+
+/// Локальный ByeDPI/ciadpi: `AXIOM_CIADPI` или `warp/ciadpi` рядом с usque.
+/// Пока это локальный файл для теста; закреплённую загрузку добавим отдельно.
+fn ciadpi(root: &Path) -> Option<PathBuf> {
+    let name = if cfg!(windows) {
+        "ciadpi.exe"
+    } else {
+        "ciadpi"
+    };
+    std::env::var_os("AXIOM_CIADPI")
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+        .or_else(|| {
+            let path = dir(root).join(name);
+            path.is_file().then_some(path)
+        })
+}
+
+/// Поднимает ciadpi на случайном порту. Он делает fake/split, а наш релей
+/// только подменяет authority на endpoint и ходит к нему через SOCKS ciadpi.
+fn start_ciadpi(root: &Path) -> Option<(Child, SocketAddr)> {
+    let exe = ciadpi(root)?;
+    let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .ok()?
+        .local_addr()
+        .ok()?
+        .port();
+    let mut cmd = Command::new(exe);
+    cmd.args(["-i", "127.0.0.1", "-p"])
+        .arg(port.to_string())
+        .args(["--fake", "-1", "--ttl", "8", "--fake-sni", "www.google.com"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: между fork и exec — только prctl, он безопасен для этого места.
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                Ok(())
+            });
+        }
+    }
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(err) => {
+            eprintln!("warp: ciadpi не запустился: {err}");
+            return None;
+        }
+    };
+    if let Some(stderr) = child.stderr.take() {
+        thread::spawn(move || {
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                eprintln!("warp: ciadpi: {}", strip_time(&line));
+            }
+        });
+    }
+    eprintln!("warp: DPI-движок ciadpi 127.0.0.1:{port}");
+    Some((child, SocketAddr::from((Ipv4Addr::LOCALHOST, port))))
+}
+
+fn h2_endpoints(root: &Path) -> Vec<SocketAddr> {
+    let default = Ipv4Addr::new(162, 159, 198, 2);
+    let mut configured = default;
+    if let Ok(raw) = fs::read_to_string(config(root))
+        && let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw)
+        && let Some(text) = value.get("endpoint_h2_v4").and_then(|v| v.as_str())
+        && let Ok(ip) = text.parse::<Ipv4Addr>()
+    {
+        configured = ip;
+    }
+    let mut ips = vec![configured];
+    for ip in [default, Ipv4Addr::new(162, 159, 198, 3)] {
+        if !ips.contains(&ip) {
+            ips.push(ip);
+        }
+    }
+    let mut out = Vec::with_capacity(ips.len() * 2);
+    for ip in ips {
+        for port in [443, 8443] {
+            out.push(SocketAddr::from((ip, port)));
+        }
+    }
+    out
 }
 
 /// WARP уже скачан и зарегистрирован.
@@ -129,6 +265,10 @@ pub fn install(root: &Path, step: &dyn Fn(Step)) -> Result<(), String> {
     let zip = download(&dir, asset)?;
     let body = unzip(&zip, EXE).ok_or("в архиве usque нет программы")?;
     put_exe(&dir, &body)?;
+    // ciadpi нужен для fake-стратегии; без него останется слабый TLS-split.
+    if let Err(err) = install_ciadpi(&dir) {
+        eprintln!("warp: ciadpi не поставлен ({err}) — останется TLS-split");
+    }
     step(Step::Register);
     register(root)
 }
@@ -138,31 +278,63 @@ fn download(dir: &Path, asset: &Asset) -> Result<Vec<u8>, String> {
         "https://github.com/Diniboy1123/usque/releases/download/v{VERSION}/{}",
         asset.file
     );
-    let part = dir.join("usque.zip.part");
-    let _ = fs::remove_file(&part);
+    fetch(&url, &dir.join("usque.zip.part"), asset.sha256, "usque")
+}
+
+fn install_ciadpi(dir: &Path) -> Result<(), String> {
+    let Some(asset) = CIADPI.as_ref() else {
+        return Ok(());
+    };
+    let path = dir.join(CIADPI_EXE);
+    if path.is_file() {
+        return Ok(());
+    }
+    let url = format!(
+        "https://github.com/hufrea/byedpi/releases/download/v{CIADPI_VERSION}/{}",
+        asset.file
+    );
+    let body = fetch(
+        &url,
+        &dir.join("ciadpi.part"),
+        asset.sha256,
+        "ByeDPI/ciadpi",
+    )?;
+    let body = if asset.zip {
+        unzip(&body, asset.member)
+    } else {
+        gunzip(&body).and_then(|tar| untar(&tar, asset.member))
+    }
+    .ok_or("в архиве ByeDPI нет программы")?;
+    put_program(dir, CIADPI_EXE, &body)
+}
+
+fn fetch(url: &str, part: &Path, sha256: &str, what: &str) -> Result<Vec<u8>, String> {
+    let _ = fs::remove_file(part);
     let out = crate::update::curl()
         .args(["--fail", "--location", "--max-time", "300"])
         .args(["--proto", "=https", "--proto-redir", "=https"])
         .args(["--max-filesize", &MAX_ZIP.to_string()])
         .arg("--output")
-        .arg(&part)
-        .arg(&url)
+        .arg(part)
+        .arg(url)
         .output()
         .map_err(|e| format!("не удалось запустить curl: {e}"))?;
-    let body = fs::read(&part);
-    let _ = fs::remove_file(&part);
+    let body = fs::read(part);
+    let _ = fs::remove_file(part);
     if !out.status.success() {
         return Err(match out.status.code() {
             Some(5 | 6 | 7 | 28 | 35 | 56) => "нет связи с GitHub — проверьте интернет".into(),
             _ => format!(
-                "не удалось скачать usque: {}",
+                "не удалось скачать {what}: {}",
                 String::from_utf8_lossy(&out.stderr).trim()
             ),
         });
     }
     let body = body.map_err(|e| format!("скачанный архив не прочитан: {e}"))?;
-    if !hex(&Sha256::digest(&body)).eq_ignore_ascii_case(asset.sha256) {
-        return Err("скачанный usque не совпал с проверочной суммой — попробуйте ещё раз".into());
+    if !hex(&Sha256::digest(&body)).eq_ignore_ascii_case(sha256) {
+        return Err(format!(
+            "скачанный {what} не совпал с проверочной суммой — попробуйте ещё раз"
+        ));
     }
     Ok(body)
 }
@@ -172,17 +344,73 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn put_exe(dir: &Path, body: &[u8]) -> Result<(), String> {
-    let path = dir.join(EXE);
-    let part = dir.join(format!("{EXE}.part"));
-    fs::write(&part, body).map_err(|e| format!("usque не записан: {e}"))?;
+    put_program(dir, EXE, body)
+}
+
+fn put_program(dir: &Path, name: &str, body: &[u8]) -> Result<(), String> {
+    let path = dir.join(name);
+    let part = dir.join(format!("{name}.part"));
+    fs::write(&part, body).map_err(|e| format!("{name} не записан: {e}"))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&part, fs::Permissions::from_mode(0o700))
-            .map_err(|e| format!("usque не сделан запускаемым: {e}"))?;
+            .map_err(|e| format!("{name} не сделан запускаемым: {e}"))?;
     }
     let _ = fs::remove_file(&path);
-    fs::rename(&part, &path).map_err(|e| format!("usque не записан: {e}"))
+    fs::rename(&part, &path).map_err(|e| format!("{name} не записан: {e}"))
+}
+
+/// gzip → tar; tar-файлы ByeDPI маленькие, поэтому без внешних программ.
+fn gunzip(data: &[u8]) -> Option<Vec<u8>> {
+    if data.len() < 18 || data[0] != 0x1f || data[1] != 0x8b {
+        return None;
+    }
+    let flags = *data.get(3)?;
+    let mut p = 10;
+    if flags & 0x04 != 0 {
+        let len = usize::from(u16::from_le_bytes([*data.get(p)?, *data.get(p + 1)?]));
+        p = p.checked_add(2 + len)?;
+    }
+    for bit in [0x08, 0x10] {
+        if flags & bit != 0 {
+            while *data.get(p)? != 0 {
+                p += 1;
+            }
+            p += 1;
+        }
+    }
+    if flags & 0x02 != 0 {
+        p = p.checked_add(2)?;
+    }
+    let end = data.len().checked_sub(8)?;
+    miniz_oxide::inflate::decompress_to_vec_with_limit(data.get(p..end)?, MAX_EXE).ok()
+}
+
+fn untar(tar: &[u8], want: &str) -> Option<Vec<u8>> {
+    let mut p = 0usize;
+    while p.checked_add(512)? <= tar.len() {
+        let head = tar.get(p..p + 512)?;
+        if head.iter().all(|b| *b == 0) {
+            break;
+        }
+        let name = head.get(..100)?;
+        let name = name.split(|b| *b == 0).next()?;
+        let name = std::str::from_utf8(name).ok()?;
+        let size = std::str::from_utf8(head.get(124..136)?)
+            .ok()?
+            .trim_matches(['\0', ' '])
+            .trim();
+        let size = usize::from_str_radix(size, 8).ok()?;
+        let start = p.checked_add(512)?;
+        let body = tar.get(start..start.checked_add(size)?)?;
+        let base = name.rsplit('/').next().unwrap_or(name);
+        if base == want {
+            return Some(body.to_vec());
+        }
+        p = start.checked_add(size.div_ceil(512) * 512)?;
+    }
+    None
 }
 
 /// Один файл из zip по имени (в любой папке архива). Сжатие — без него или deflate.
@@ -236,7 +464,17 @@ fn unzip(zip: &[u8], want: &str) -> Option<Vec<u8>> {
 fn register(root: &Path) -> Result<(), String> {
     let cfg = config(root);
     let _ = fs::remove_file(&cfg);
+    // Регистрация идёт в api.cloudflareclient.com. Без zapret DPI может резать
+    // и её, поэтому тот же локальный релей, что и для HTTP/2, ставим и сюда.
+    let dpi = dpi::Proxy::start(h2_endpoints(root), None).ok();
     let mut cmd = command(root);
+    if let Some(proxy) = &dpi {
+        let url = proxy.url();
+        eprintln!("warp: DPI-релей для регистрации {}", proxy.addr());
+        cmd.env("HTTPS_PROXY", &url)
+            .env("HTTP_PROXY", &url)
+            .env("NO_PROXY", "");
+    }
     cmd.arg("-c")
         .arg(&cfg)
         .args(["register", "-a"])
@@ -404,6 +642,10 @@ pub struct Sidecar {
     upstream: Upstream,
     stop: Arc<AtomicBool>,
     child: Arc<Mutex<Option<Child>>>,
+    /// Локальный DPI-релей для HTTP/2; живёт, пока жив WARP.
+    _dpi: Option<dpi::Proxy>,
+    /// ByeDPI/ciadpi, если он нашёлся; убиваем вместе с WARP.
+    _ciadpi: Option<Child>,
 }
 
 impl Sidecar {
@@ -423,12 +665,32 @@ impl Sidecar {
         };
         let stop = Arc::new(AtomicBool::new(false));
         let child = Arc::new(Mutex::new(None));
+        // Откат без пересборки: AXIOM_DPI=off возвращает прежний путь (QUIC/HTTP2).
+        let dpi_off = std::env::var("AXIOM_DPI").is_ok_and(|v| v.eq_ignore_ascii_case("off"));
+        let engine = if dpi_off { None } else { start_ciadpi(root) };
+        let engine_addr = engine.as_ref().map(|(_, addr)| *addr);
+        let dpi = if dpi_off {
+            None
+        } else {
+            match dpi::Proxy::start(h2_endpoints(root), engine_addr) {
+                Ok(proxy) => {
+                    eprintln!("warp: DPI-релей {} (HTTP/2)", proxy.addr());
+                    Some(proxy)
+                }
+                Err(err) => {
+                    eprintln!("warp: DPI-релей не запустился: {err}");
+                    None
+                }
+            }
+        };
+        let dpi_url = dpi.as_ref().map(dpi::Proxy::url);
         let run = Run {
             root: root.to_path_buf(),
             ipv6,
             upstream: upstream.clone(),
             stop: Arc::clone(&stop),
             child: Arc::clone(&child),
+            dpi_url,
         };
         thread::Builder::new()
             .name("axiom-warp".into())
@@ -437,6 +699,8 @@ impl Sidecar {
             upstream,
             stop,
             child,
+            _dpi: dpi,
+            _ciadpi: engine.map(|(child, _)| child),
         })
     }
 
@@ -449,6 +713,10 @@ impl Drop for Sidecar {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(mut child) = lock(&self.child).take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        if let Some(mut child) = self._ciadpi.take() {
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -477,6 +745,8 @@ struct Run {
     upstream: Upstream,
     stop: Arc<AtomicBool>,
     child: Arc<Mutex<Option<Child>>>,
+    /// URL локального DPI-релея для HTTP/2; `None` — идём напрямую, как раньше.
+    dpi_url: Option<String>,
 }
 
 impl Run {
@@ -487,7 +757,9 @@ impl Run {
     /// Держит `usque` запущенным, пока прокси включён: упал — поднимаем снова
     /// с паузой, не подключается — пробуем другой транспорт.
     fn supervise(&self, notify: &dyn Fn(Tunnel)) {
-        let mut http2 = false;
+        // С DPI-релеем сначала HTTP/2: только этот путь можно фрагментировать
+        // без root. Если не выйдет — вернёмся к QUIC.
+        let mut http2 = self.dpi_url.is_some();
         let mut pause = Duration::from_secs(1);
         while !self.stopped() {
             notify(Tunnel::Connecting);
@@ -510,7 +782,7 @@ impl Run {
                 eprintln!(
                     "warp: не подключается — пробую {}",
                     if http2 {
-                        "HTTP/2 (TCP 443)"
+                        "HTTP/2 (TCP, DPI-релей)"
                     } else {
                         "QUIC (UDP 443)"
                     }
@@ -537,6 +809,13 @@ impl Run {
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
         if http2 {
+            if let Some(url) = &self.dpi_url {
+                // usque (Go) читает HTTPS_PROXY/HTTP_PROXY; NO_PROXY очищаем,
+                // чтобы чужой NO_PROXY не увёл запрос мимо нашего релея.
+                cmd.env("HTTPS_PROXY", url)
+                    .env("HTTP_PROXY", url)
+                    .env("NO_PROXY", "");
+            }
             cmd.arg("--http2");
         }
         if !self.ipv6 {
@@ -694,6 +973,46 @@ mod tests {
             .contains("нет связи")
         );
         assert_eq!(explain(""), "usque завершился с ошибкой");
+    }
+
+    fn tar_one(name: &str, body: &[u8]) -> Vec<u8> {
+        let mut tar = vec![0u8; 512];
+        tar[..name.len()].copy_from_slice(name.as_bytes());
+        tar[100..108].copy_from_slice(b"0000644\0");
+        tar[124..136].copy_from_slice(format!("{o:011o}\0", o = body.len()).as_bytes());
+        tar[156] = b'0';
+        tar.extend_from_slice(body);
+        tar.resize(512 + body.len().div_ceil(512) * 512, 0);
+        tar.extend_from_slice(&[0u8; 1024]);
+        tar
+    }
+
+    fn gzip(data: &[u8]) -> Vec<u8> {
+        let mut out = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255];
+        out.extend_from_slice(&miniz_oxide::deflate::compress_to_vec(data, 6));
+        out.extend_from_slice(&[0u8; 8]);
+        out
+    }
+
+    #[test]
+    fn reads_ciadpi_from_tar_gz() {
+        let body = b"ELF ciadpi ".repeat(100);
+        let tgz = gzip(&tar_one("ciadpi-x86_64", &body));
+        let tar = gunzip(&tgz).unwrap();
+        assert_eq!(
+            untar(&tar, "ciadpi-x86_64").as_deref(),
+            Some(body.as_slice())
+        );
+        assert_eq!(untar(&tar, "missing"), None);
+    }
+
+    #[test]
+    fn pinned_ciadpi_asset() {
+        if let Some(asset) = &CIADPI {
+            assert!(asset.file.contains("17.3"));
+            assert_eq!(asset.sha256.len(), 64);
+            assert!(asset.member.starts_with("ciadpi"));
+        }
     }
 
     #[test]

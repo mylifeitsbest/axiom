@@ -30,12 +30,25 @@ use std::{
     io::{self, Read, Write},
     net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs},
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+/// Адрес локального ciadpi (SOCKS5). Общий с `warp`: при смене стратегии ciadpi
+/// перезапускается на новом порту, и релей сразу ходит к новому.
+pub type EngineSlot = Arc<Mutex<Option<SocketAddr>>>;
+
+/// Пустой слот: релей сам режет ClientHello, без ciadpi.
+pub fn no_engine() -> EngineSlot {
+    Arc::new(Mutex::new(None))
+}
+
+fn engine_now(slot: &EngineSlot) -> Option<SocketAddr> {
+    *slot.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Больше заголовка CONNECT не читаем.
 const MAX_HEAD: usize = 16 * 1024;
@@ -96,14 +109,9 @@ pub struct Proxy {
 
 impl Proxy {
     /// Поднимает прокси на `127.0.0.1` со случайным портом.
-    /// `endpoints` — куда вести WARP-имена (обычно `.2:443`, `.2:8443`, …).
-    pub fn start(endpoints: Vec<SocketAddr>, engine: Option<SocketAddr>) -> io::Result<Self> {
-        if endpoints.is_empty() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "нет endpoint для DPI-релея",
-            ));
-        }
+    /// `endpoints` — куда вести WARP-имена (обычно `.2:443`, `.2:8443`, …); для
+    /// скачивания с GitHub список пуст — WARP-имён там нет.
+    pub fn start(endpoints: Vec<SocketAddr>, engine: EngineSlot) -> io::Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         listener.set_nonblocking(true)?;
         let addr = listener.local_addr()?;
@@ -157,7 +165,7 @@ impl Drop for Proxy {
 struct State {
     endpoints: Vec<SocketAddr>,
     /// Локальный SOCKS-движок (ciadpi/ByeDPI), если он есть.
-    engine: Option<SocketAddr>,
+    engine: EngineSlot,
     /// Ожидаемый заголовок `Proxy-Authorization` целиком.
     auth: String,
     stop: Arc<AtomicBool>,
@@ -208,10 +216,22 @@ fn handle(mut client: TcpStream, state: &State) -> io::Result<()> {
         return Ok(());
     }
 
-    let mut upstream = match connect_target(&host, port, state) {
+    let started = Instant::now();
+    // Движок берём один раз на соединение: если ciadpi сменится посреди, это
+    // соединение доживёт со старым, следующее пойдёт через новый.
+    let engine = engine_now(&state.engine);
+    let mut upstream = match connect_target(&host, port, state, engine) {
         Ok(stream) => stream,
         Err(err) => {
-            eprintln!("dpi: {host}: {err}");
+            eprintln!(
+                "dpi: {host}:{port}: не соединился{} за {} мс: {err}",
+                if engine.is_some() {
+                    " через ciadpi"
+                } else {
+                    ""
+                },
+                started.elapsed().as_millis()
+            );
             let _ = respond(&mut client, "502 Bad Gateway");
             return Ok(());
         }
@@ -220,24 +240,30 @@ fn handle(mut client: TcpStream, state: &State) -> io::Result<()> {
     respond(&mut client, "200 Connection Established")?;
 
     client.set_read_timeout(Some(FIRST_TIMEOUT))?;
-    let (record, extra) = read_first_record(&mut client, rest)?;
+    let (record, extra) = match read_first_record(&mut client, rest) {
+        Ok(first) => first,
+        Err(err) => {
+            eprintln!("dpi: {host}: клиент не прислал ClientHello: {err}");
+            return Ok(());
+        }
+    };
     client.set_read_timeout(None)?;
 
     let strategy = choose_strategy(state);
-    if let Err(err) = send_first(&mut upstream, &record, strategy, state.engine.is_some()) {
-        eprintln!("dpi: {host}: {err}");
+    if let Err(err) = send_first(&mut upstream, &record, strategy, engine.is_some()) {
+        eprintln!("dpi: {host}: ClientHello не ушёл: {err}");
         return Ok(());
     }
+    let peer = upstream
+        .peer_addr()
+        .map_or_else(|_| "?".into(), |a| a.to_string());
+    let how = if engine.is_some() {
+        "ciadpi"
+    } else {
+        strategy.name()
+    };
     eprintln!(
-        "dpi: {host} → {} ({}, {} Б)",
-        upstream
-            .peer_addr()
-            .map_or_else(|_| "?".into(), |a| a.to_string()),
-        if state.engine.is_some() {
-            "ciadpi"
-        } else {
-            strategy.name()
-        },
+        "dpi: {host} → {peer} ({how}, ClientHello {} Б)",
         record.len()
     );
 
@@ -249,9 +275,35 @@ fn handle(mut client: TcpStream, state: &State) -> io::Result<()> {
     let b = thread::Builder::new()
         .name("axiom-dpi-down".into())
         .spawn(move || pump(up_read, client_write, Vec::new()))?;
-    let _ = a.join();
-    let _ = b.join();
+    let up = a.join().unwrap_or_default();
+    let down = b.join().unwrap_or_default();
+    // Итог соединения — главное для разбора: «↓ около 16 КБ и обрыв» значит,
+    // что DPI пропустил рукопожатие, но режет поток (нужна другая стратегия).
+    eprintln!(
+        "dpi: {host} ({how}) закрыто через {:.1} с: ↑{} ↓{}",
+        started.elapsed().as_secs_f32(),
+        size(up.bytes + record.len() as u64),
+        size(down.bytes),
+    );
+    // Ошибки со стороны клиента (usque, curl закрыли соединение) — обычное дело;
+    // в журнал — только обрыв на пути от сервера.
+    if let Some(err) = down.error {
+        eprintln!("dpi: {host}: обрыв: {err}");
+    }
     Ok(())
+}
+
+/// `1.2 КБ`, `3.4 МБ` — для журнала.
+fn size(bytes: u64) -> String {
+    #[allow(clippy::cast_precision_loss)]
+    let b = bytes as f64;
+    if bytes < 1024 {
+        format!("{bytes} Б")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} КБ", b / 1024.0)
+    } else {
+        format!("{:.1} МБ", b / 1024.0 / 1024.0)
+    }
 }
 
 fn choose_strategy(state: &State) -> Strategy {
@@ -270,12 +322,21 @@ fn is_warp_host(host: &str) -> bool {
 }
 
 /// WARP-имена ведём на endpoint из пула (сохраняя SNI), остальные — как обычно.
-fn connect_target(host: &str, port: u16, state: &State) -> io::Result<TcpStream> {
+/// Есть ciadpi — всё идёт через него: и WARP, и регистрация, и скачивание.
+fn connect_target(
+    host: &str,
+    port: u16,
+    state: &State,
+    engine: Option<SocketAddr>,
+) -> io::Result<TcpStream> {
     if is_warp_host(host) {
-        return match state.engine {
+        return match engine {
             Some(engine) => connect_via_engine(engine, &state.endpoints),
             None => connect_any(&state.endpoints),
         };
+    }
+    if let Some(engine) = engine {
+        return socks_connect(engine, &Target::Name(host, port));
     }
     let mut last = None;
     for addr in (host, port).to_socket_addrs()? {
@@ -292,15 +353,24 @@ fn connect_target(host: &str, port: u16, state: &State) -> io::Result<TcpStream>
 fn connect_via_engine(engine: SocketAddr, endpoints: &[SocketAddr]) -> io::Result<TcpStream> {
     let mut last = None;
     for addr in shuffled(endpoints) {
-        match socks_connect(engine, addr) {
+        match socks_connect(engine, &Target::Addr(addr)) {
             Ok(stream) => return Ok(stream),
-            Err(err) => last = Some(err),
+            Err(err) => {
+                eprintln!("dpi: ciadpi → {addr}: {err}");
+                last = Some(err);
+            }
         }
     }
     Err(last.unwrap_or_else(|| io::Error::new(io::ErrorKind::NotFound, "движок не ответил")))
 }
 
-fn socks_connect(engine: SocketAddr, target: SocketAddr) -> io::Result<TcpStream> {
+/// Куда просим ciadpi соединиться: адрес или имя (его разрешит сам ciadpi).
+enum Target<'a> {
+    Addr(SocketAddr),
+    Name(&'a str, u16),
+}
+
+fn socks_connect(engine: SocketAddr, target: &Target<'_>) -> io::Result<TcpStream> {
     let mut stream = TcpStream::connect_timeout(&engine, CONNECT_TIMEOUT)?;
     stream.set_nodelay(true)?;
     stream.set_read_timeout(Some(CONNECT_TIMEOUT))?;
@@ -314,24 +384,38 @@ fn socks_connect(engine: SocketAddr, target: SocketAddr) -> io::Result<TcpStream
         ));
     }
     let mut request = vec![5, 1, 0];
-    match target.ip() {
-        IpAddr::V4(ip) => {
-            request.push(1);
-            request.extend_from_slice(&ip.octets());
+    let port = match *target {
+        Target::Addr(addr) => {
+            match addr.ip() {
+                IpAddr::V4(ip) => {
+                    request.push(1);
+                    request.extend_from_slice(&ip.octets());
+                }
+                IpAddr::V6(ip) => {
+                    request.push(4);
+                    request.extend_from_slice(&ip.octets());
+                }
+            }
+            addr.port()
         }
-        IpAddr::V6(ip) => {
-            request.push(4);
-            request.extend_from_slice(&ip.octets());
+        Target::Name(host, port) => {
+            let name = host.as_bytes();
+            let len = u8::try_from(name.len())
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "слишком длинное имя"))?;
+            request.push(3);
+            request.push(len);
+            request.extend_from_slice(name);
+            port
         }
-    }
-    request.extend_from_slice(&target.port().to_be_bytes());
+    };
+    request.extend_from_slice(&port.to_be_bytes());
     stream.write_all(&request)?;
     let mut head = [0u8; 4];
     stream.read_exact(&mut head)?;
     if head[0] != 5 || head[1] != 0 {
         return Err(io::Error::new(
             io::ErrorKind::ConnectionRefused,
-            "SOCKS5 CONNECT",
+            format!("ciadpi не соединился (SOCKS5 код {})", head[1]),
         ));
     }
     match head[3] {
@@ -651,23 +735,42 @@ fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
     hay.windows(needle.len()).position(|w| w == needle)
 }
 
-fn pump(mut from: TcpStream, mut to: TcpStream, initial: Vec<u8>) {
-    if !initial.is_empty() && to.write_all(&initial).is_err() {
-        let _ = to.shutdown(Shutdown::Write);
-        return;
+/// Итог одного направления: сколько байт прошло и чем кончилось.
+#[derive(Default)]
+struct Pumped {
+    bytes: u64,
+    error: Option<String>,
+}
+
+fn pump(mut from: TcpStream, mut to: TcpStream, initial: Vec<u8>) -> Pumped {
+    let mut done = Pumped::default();
+    if !initial.is_empty() {
+        if let Err(err) = to.write_all(&initial) {
+            let _ = to.shutdown(Shutdown::Write);
+            done.error = Some(err.to_string());
+            return done;
+        }
+        done.bytes = initial.len() as u64;
     }
     let mut buf = vec![0u8; PUMP_BUF];
     loop {
         match from.read(&mut buf) {
-            Ok(0) | Err(_) => break,
+            Ok(0) => break,
+            Err(err) => {
+                done.error = Some(err.to_string());
+                break;
+            }
             Ok(n) => {
-                if to.write_all(&buf[..n]).is_err() {
+                if let Err(err) = to.write_all(&buf[..n]) {
+                    done.error = Some(err.to_string());
                     break;
                 }
+                done.bytes += n as u64;
             }
         }
     }
     let _ = to.shutdown(Shutdown::Write);
+    done
 }
 
 fn random_u64() -> u64 {
@@ -807,5 +910,80 @@ mod tests {
         assert!(is_warp_host("cloudflareaccess.com"));
         assert!(is_warp_host("consumer-masque.cloudflareclient.com"));
         assert!(!is_warp_host("api.cloudflareclient.com"));
+    }
+
+    /// Поддельный ciadpi: принимает одно SOCKS5-соединение, запоминает запрос
+    /// CONNECT и дальше работает эхом.
+    fn fake_engine() -> (SocketAddr, thread::JoinHandle<Vec<u8>>) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut greet = [0u8; 3];
+            s.read_exact(&mut greet).unwrap();
+            s.write_all(&[5, 0]).unwrap();
+            let mut head = [0u8; 5];
+            s.read_exact(&mut head).unwrap();
+            let mut request = head.to_vec();
+            let rest = match head[3] {
+                1 => 4 - 1 + 2,
+                3 => usize::from(head[4]) + 2,
+                _ => 16 - 1 + 2,
+            };
+            let mut tail = vec![0u8; rest];
+            s.read_exact(&mut tail).unwrap();
+            request.extend_from_slice(&tail);
+            s.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 80]).unwrap();
+            let mut buf = [0u8; 4096];
+            loop {
+                match s.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if s.write_all(&buf[..n]).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+            request
+        });
+        (addr, handle)
+    }
+
+    #[test]
+    fn other_hosts_go_through_the_engine_by_name() {
+        let (engine, seen) = fake_engine();
+        let slot = no_engine();
+        let proxy = Proxy::start(vec![], Arc::clone(&slot)).unwrap();
+        // Движок появился уже после запуска релея — как после смены стратегии.
+        *slot.lock().unwrap() = Some(engine);
+        let url = proxy.url();
+        let creds = url
+            .strip_prefix("http://")
+            .and_then(|u| u.split_once('@'))
+            .map(|(c, _)| c.to_owned())
+            .unwrap();
+        let mut c = TcpStream::connect(proxy.addr()).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        write!(
+            c,
+            "CONNECT api.cloudflareclient.com:443 HTTP/1.1\r\nProxy-Authorization: Basic {}\r\n\r\n",
+            base64(creds.as_bytes())
+        )
+        .unwrap();
+        let mut reply = [0u8; 39];
+        c.read_exact(&mut reply).unwrap();
+        assert!(reply.starts_with(b"HTTP/1.1 200"));
+        let hello = hello("api.cloudflareclient.com");
+        c.write_all(&hello).unwrap();
+        // С ciadpi релей ClientHello не режет: эхо — ровно то, что ушло.
+        let mut back = vec![0u8; hello.len()];
+        c.read_exact(&mut back).unwrap();
+        assert_eq!(back, hello);
+        drop(c);
+        let request = seen.join().unwrap();
+        assert_eq!(request[3], 3, "имя, а не адрес: его разрешит ciadpi");
+        assert_eq!(&request[5..5 + 24], b"api.cloudflareclient.com");
+        assert_eq!(&request[request.len() - 2..], &443u16.to_be_bytes());
     }
 }

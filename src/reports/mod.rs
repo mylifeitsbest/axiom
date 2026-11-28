@@ -322,6 +322,14 @@ pub fn set_auto(on: bool) {
     }
 }
 
+/// Конец журнала, очищенный от личного (как в отчёте), — для «Скопировать
+/// журнал WARP». Пусто, пока отчёты не запущены.
+pub fn clean_tail(max: u64) -> String {
+    STATE.get().map_or_else(String::new, |state| {
+        state.private.scrub(&journal::tail(&state.root, max))
+    })
+}
+
 /// Сколько байт журнала уйдёт с «Сообщить о проблеме» (после очистки).
 pub fn log_size() -> usize {
     STATE.get().map_or(0, |state| {

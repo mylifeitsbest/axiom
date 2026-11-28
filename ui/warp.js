@@ -4,6 +4,7 @@
 // окошко с условиями Cloudflare и «Включить»: Axiom скачает usque, зарегистрирует
 // WARP и один раз перезапустится. Правый клик — то же окошко: что сейчас с прокси.
 // Состояние приходит из Rust (proxy), обратно — команды proxy и proxy_setup.
+// «Скопировать журнал WARP» — команда warp_log, текст приходит в ответ (warp_log).
 
 function createWarp(ax) {
   const $ = (s, r = document) => r.querySelector(s);
@@ -124,6 +125,8 @@ function createWarp(ax) {
         <p class="netc-fine">Нажимая, вы принимаете <button class="netc-a" data-url="${TERMS}">условия</button> и <button class="netc-a" data-url="${PRIVACY}">политику конфиденциальности</button> Cloudflare</p>`
         : '<p class="netc-text">WARP пока есть только для Windows и Linux на x64 и ARM64.</p>') : ''}
       ${s === 'unset' ? '<button class="btn primary netc-go" data-net="settings">Открыть настройки прокси</button>' : ''}
+      ${!custom() && s !== 'absent' && s !== 'unset' ? `
+        <div class="netc-logs"><button class="lnk" data-net="log">Скопировать журнал WARP</button><button class="lnk" data-net="report">Сообщить о проблеме</button></div>` : ''}
       ${V.ready ? `
         <label class="trp-row netc-row"><span class="pm-name">Прокси для всех вкладок</span><input type="checkbox" class="tg" data-net="toggle" ${V.on ? 'checked' : ''} ${s === 'restart' ? 'disabled' : ''}></label>
         <div class="pm-foot"><span class="netc-note">Локальная сеть — напрямую</span><button class="lnk" data-net="settings">Настройки прокси</button></div>` : ''}`;
@@ -174,6 +177,9 @@ function createWarp(ax) {
     const link = e.target.closest('[data-url]');
     if (link) { close(); ax.send({ cmd: 'new_tab', input: link.dataset.url }); return; }
     if (e.target.closest('[data-net=settings]')) { close(); ax.openSettings('proxy'); return; }
+    // Журнал собирает Rust (строки WARP и DPI-релея, без личного) — придёт warp_log.
+    if (e.target.closest('[data-net=log]')) { ax.send({ cmd: 'warp_log' }); return; }
+    if (e.target.closest('[data-net=report]')) { close(); ax.report(); return; }
     const go = e.target.closest('[data-net=setup]');
     if (go) {
       V = { ...V, state: 'installing', step: 'download', error: null };
@@ -215,6 +221,11 @@ function createWarp(ax) {
     if (V.state === 'restarting' && was !== 'restarting') openCard();
   }
 
+  function onLog(m) {
+    ax.copyText(String(m.text || ''));
+    ax.toast('Журнал WARP скопирован — вставьте его в сообщение разработчику');
+  }
+
   renderBtn();
-  return { onState, close, isOpen: cardOpen };
+  return { onState, onLog, close, isOpen: cardOpen };
 }

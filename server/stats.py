@@ -108,6 +108,10 @@ KEEP_TEXT = 600
 LIMITS = {"/p": (30, 3600), "/r": (20, 3600), "/a": (120, 3600), "/rf": (10, 3600)}
 FILE_BYTES_LIMIT = (300 * 1024 * 1024, 3600)
 MAX_BUCKETS = 50_000
+# Бетатестеры: флаг пинга → столбец hits.
+BETA_FLAGS = {"bd": "beta_dau", "bw": "beta_wau", "bm": "beta_mau",
+              "bj": "beta_join", "bl": "beta_left"}
+BETA_COLS = tuple(BETA_FLAGS.values())
 # Строк (версия × ОС) за день. Поддельные версии иначе раздували бы базу без предела.
 MAX_ROWS_PER_DAY = 200
 # То же для десятиминутных ячеек «последних двух суток».
@@ -136,6 +140,10 @@ def init():
         # отметка за день на этой версии, imports — перенесли закладки и историю
         # из другого браузера (один раз на профиль), imports_old — переносили
         # ещё до счётчика, браузер нашёл это в профиле при обновлении.
+        # beta_dau/beta_wau/beta_mau — то же «первая отметка за день/неделю/месяц»,
+        # но среди тех, кто включил бета-версии (у бетатестера свои отметки: бету
+        # включают посреди недели), beta_join — стал бетатестером, beta_left — вышел
+        # из беты (оба — один раз на профиль, пока не передумает).
         con.execute(
             """CREATE TABLE IF NOT EXISTS hits(
                 day TEXT, v TEXT, os TEXT,
@@ -151,7 +159,7 @@ def init():
             con.execute("ALTER TABLE hits ADD COLUMN vdau INTEGER DEFAULT 0")
             # Старые браузеры флага vd не шлют: для них он равен d.
             con.execute("UPDATE hits SET vdau = dau")
-        for col in ("imports", "imports_old"):
+        for col in ("imports", "imports_old", *BETA_COLS):
             if col not in cols:
                 con.execute(f"ALTER TABLE hits ADD COLUMN {col} INTEGER DEFAULT 0")
         # recent — то же по десятиминуткам за двое суток: «сейчас», часы, лента.
@@ -242,6 +250,7 @@ def record(payload):
     # Браузеры старше 2026-11-26 не шлют o: у них в счёт идёт каждая отметка,
     # перезапуски тоже.
     o = flag("o") if "o" in payload else 1
+    beta = tuple(flag(k) for k in BETA_FLAGS)
 
     now = utcnow()
     day, slot = day_key(now), slot_key(now)
@@ -257,15 +266,16 @@ def record(payload):
         con, "SELECT COUNT(*) FROM recent WHERE slot=?", (slot,)) >= MAX_ROWS_PER_SLOT
     with con:
         con.execute(
-            """INSERT INTO hits(day, v, os, pings, dau, wau, mau, installs, updates, vdau,
-                                imports, imports_old)
-               VALUES(?,?,?,1,?,?,?,?,?,?,?,?)
+            f"""INSERT INTO hits(day, v, os, pings, dau, wau, mau, installs, updates, vdau,
+                                imports, imports_old, {", ".join(BETA_COLS)})
+               VALUES(?,?,?,1,?,?,?,?,?,?,?,?{",?" * len(BETA_COLS)})
                ON CONFLICT(day, v, os) DO UPDATE SET
                  pings=pings+1, dau=dau+excluded.dau, wau=wau+excluded.wau,
                  mau=mau+excluded.mau, installs=installs+excluded.installs,
                  updates=updates+excluded.updates, vdau=vdau+excluded.vdau,
-                 imports=imports+excluded.imports, imports_old=imports_old+excluded.imports_old""",
-            (day, v, os_, d, flag("w"), flag("m"), new, up, vd, im, imo),
+                 imports=imports+excluded.imports, imports_old=imports_old+excluded.imports_old,
+                 {", ".join(f"{c}={c}+excluded.{c}" for c in BETA_COLS)}""",
+            (day, v, os_, d, flag("w"), flag("m"), new, up, vd, im, imo, *beta),
         )
         if not slot_full:
             con.execute(
@@ -740,6 +750,13 @@ def dashboard(nonce=""):
         "imp_today": q1(con, "SELECT SUM(imports) FROM hits WHERE day=?", (t,)),
         "imp_all": q1(con, "SELECT SUM(imports + imports_old) FROM hits"),
         "imp_old": q1(con, "SELECT SUM(imports_old) FROM hits"),
+        # Бетатестеры: сколько сейчас включили бету (стали минус вышли) и сколько
+        # из них заходили сегодня, на этой неделе и в этом месяце.
+        "beta_all": max(0, q1(con, "SELECT SUM(beta_join) - SUM(beta_left) FROM hits")),
+        "beta_dau": q1(con, "SELECT SUM(beta_dau) FROM hits WHERE day=?", (t,)),
+        "beta_wau": q1(con, "SELECT SUM(beta_wau) FROM hits WHERE day>=?", (week_start,)),
+        "beta_mau": q1(con, "SELECT SUM(beta_mau) FROM hits WHERE day>=?", (month_start,)),
+        "beta_join_today": q1(con, "SELECT SUM(beta_join) FROM hits WHERE day=?", (t,)),
         "week_start": week_start,
     }
 
@@ -1215,6 +1232,9 @@ def render(s, nonce=""):
         tile(s["upd_today"], "Обновились сегодня", f'всего за всё время: {s["upd_all"]}'),
         tile(s["imp_all"], "Переехали за всё время",
              f'перенесли закладки и историю; сегодня +{s["imp_today"]}'),
+        tile(s["beta_all"], "Бетатестеры",
+             f'заходили сегодня {s["beta_dau"]}, за неделю {s["beta_wau"]}, '
+             f'за месяц {s["beta_mau"]}'),
     ])
 
     vrows = "".join(
@@ -1258,7 +1278,7 @@ def render(s, nonce=""):
   .how ul {{ padding-left:18px; margin:0; }}
   .how li {{ margin:8px 0; }}
   .tiles {{ display:grid; grid-template-columns:repeat(4,1fr); gap:12px; }}
-  .tiles.small {{ grid-template-columns:repeat(3,1fr); margin-top:12px; }}
+  .tiles.small {{ grid-template-columns:repeat(4,1fr); margin-top:12px; }}
   .tile {{ background:var(--surface); border:1px solid var(--line); border-radius:14px; padding:14px 16px; }}
   .tile .l {{ color:var(--ink2); font-size:13px; font-weight:600; }}
   .tile .n {{ font-size:34px; font-weight:700; letter-spacing:-.5px; line-height:1.15; margin:4px 0 2px;
@@ -1412,6 +1432,11 @@ def render(s, nonce=""):
     <li>Бета-версии отмечаются своим номером (0.6.3-beta.190), переход на следующую бету —
       обновление. В таблице бета видна, пока на ней сегодня кто-то есть. Беты до этого
       отмечались номером выпуска, на котором стоят (0.6.3), и считались вместе с ним.</li>
+    <li>«Бетатестеры» — у скольких браузеров включены бета-версии: каждый считается один раз,
+      а выключил бету — уходит из счёта. Кто был в бете до этого счётчика, попадает в него с первой
+      же отметкой после обновления — и в «сегодня», и в неделю, и в месяц. Кто включил бету посреди
+      недели, тоже попадает в эту неделю, хотя уже заходил на ней. Кто в бете, но выключил статистику
+      или больше не открывает Axiom, остаётся в счёте, как и в «новых установках».</li>
     <li>«Переехали» — сколько людей перенесли в Axiom закладки или историю из другого браузера.
       Каждый считается один раз, повторный импорт не добавляет. Какой это был браузер и что именно
       перенесли, не отправляется.</li>

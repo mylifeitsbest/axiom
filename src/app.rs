@@ -161,6 +161,7 @@ impl App {
         // Пакет обновили apt или pacman — Axiom узнаёт об этом по записи в профиле.
         let just_updated = just_updated || updated_from.is_some();
         updater.set_beta(settings.beta_channel(crate::update::Version::current().is_beta()));
+        crate::stats::set_beta(updater.beta());
         let history = History::load(&paths);
         let bookmarks = Bookmarks::load(&paths);
         let downloads = Downloads::load(&paths);
@@ -1491,6 +1492,7 @@ impl App {
         if self.updater.set_beta(beta) {
             self.push_update(false);
         }
+        crate::stats::set_beta(self.updater.beta());
         // Свой адрес поиска без %s или не http(s) настройки заменили на DuckDuckGo,
         // негодные свой User-Agent и Referer — на «как есть».
         let rejected = rejected

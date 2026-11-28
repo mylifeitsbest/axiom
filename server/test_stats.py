@@ -603,11 +603,13 @@ class Server(unittest.TestCase):
             con = stats.db()
             tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             vdau = con.execute("SELECT vdau FROM hits").fetchone()[0]
+            beta = con.execute(f"SELECT {', '.join(stats.BETA_COLS)} FROM hits").fetchone()
             con.close()
         finally:
             stats.DB = saved
         self.assertTrue({"hits", "recent", "reports", "report_files"} <= tables)
         self.assertEqual(vdau, 2)
+        self.assertEqual(beta, (0,) * len(stats.BETA_COLS))
 
 
 class Online(unittest.TestCase):
@@ -700,6 +702,29 @@ class Online(unittest.TestCase):
         self.assertIn("<tr><td>0.6.3</td><td>0</td><td>1</td></tr>", page, "выпуск остаётся")
         self.assertIn("<tr><td>0.6.3-beta.181</td><td>1</td><td>1</td></tr>", page)
         self.assertLess(page.index("0.6.3-beta.181</td>"), page.index("<td>0.6.3</td>"))
+
+    def test_beta_testers_are_counted_once_and_can_leave(self):
+        stats.utcnow = lambda: self.NOW
+        beta = {"v": "0.6.3-beta.200", "os": "windows"}
+        # Двое давно в бете: d/w/m у них уже ушли, но бетатестерами они ещё не считались.
+        for os_ in ("windows", "linux"):
+            self.assertTrue(stats.record({**beta, "os": os_, "bd": True, "bw": True, "bm": True,
+                                          "bj": True}))
+        self.assertTrue(stats.record({**beta, "o": True}))  # тот же человек через час
+        # Третий включил бету на выпуске и тут же выключил.
+        self.assertTrue(stats.record({"v": "0.6.3", "os": "windows", "d": True, "bd": True,
+                                      "bw": True, "bm": True, "bj": True}))
+        self.assertTrue(stats.record({"v": "0.6.3", "os": "windows", "bl": True}))
+        # Флаг не true — не флаг.
+        self.assertTrue(stats.record({**beta, "bj": 1, "bd": "true"}))
+        page = stats.dashboard()
+        self.assertIn('<div class="l">Бетатестеры</div><div class="n">2</div>', page)
+        self.assertIn("заходили сегодня 3, за неделю 3, за месяц 3", page)
+
+    def test_more_left_than_joined_is_zero(self):
+        stats.utcnow = lambda: self.NOW
+        self.assertTrue(stats.record({"v": "0.6.3", "os": "windows", "bl": True}))
+        self.assertIn('<div class="l">Бетатестеры</div><div class="n">0</div>', stats.dashboard())
 
     def test_migration_copies_pings_to_online(self):
         con = stats.db()

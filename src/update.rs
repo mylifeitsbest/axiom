@@ -379,6 +379,11 @@ impl Updater {
         true
     }
 
+    /// Следит ли за бета-версиями (переключатель включён и они есть для этой системы).
+    pub fn beta(&self) -> bool {
+        self.beta
+    }
+
     /// Плановая проверка из служебного таймера.
     pub fn tick(&mut self, enabled: bool, events: &EventLoopProxy<UserEvent>) {
         if enabled && self.phase == Phase::Idle && Instant::now() >= self.next_check {

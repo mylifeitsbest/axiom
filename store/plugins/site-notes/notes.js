@@ -35,6 +35,16 @@ sheet.replaceSync(`
   textarea:focus { box-shadow: inset 0 0 0 2px #e0a800; }
   .foot { margin-top: 6px; font-size: 12px; color: #8a8a8f; min-height: 16px; }
   svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  @media (prefers-color-scheme: dark) {
+    :host { color: #f2f2f7; }
+    .badge { background: #ffd66b; color: #3a2b00; box-shadow: 0 4px 14px rgba(0, 0, 0, .45); }
+    .panel { background: #1c1c1e; box-shadow: 0 12px 40px rgba(0, 0, 0, .55), 0 0 0 1px rgba(255, 255, 255, .08); }
+    .head button { color: #aeaeb2; }
+    .head button:hover { background: rgba(255, 255, 255, .1); color: #fff; }
+    textarea { background: #2c2c2e; color: #f2f2f7; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .14); }
+    textarea:focus { box-shadow: inset 0 0 0 2px #e0a800; }
+    .foot { color: #8e8e93; }
+  }
 `);
 root.adoptedStyleSheets = [sheet];
 root.innerHTML = `<button class="badge" title="Заметка к сайту" aria-label="Открыть заметку к сайту"><svg viewBox="0 0 24 24"><path d="M6 4h9l4 4v12H6z"/><path d="M14 4v5h5M9 13h7M9 16.5h5"/></svg></button>

@@ -651,6 +651,9 @@ kbd{display:inline-grid;place-items:center;min-width:24px;height:22px;padding:0 
 /* ---------- окошко прокси (WARP) ---------- */
 /* Как у окошка блокировки: под ним в странице прорезана дыра ровно по нему, поэтому
    окошко появляется без сдвига и масштаба (иначе дыра и окошко не совпали бы). */
+/* .dlp ограничивает высоту, но не прокручивает: без overflow вылезший текст
+   уходит под webview страницы, и вырез zoom_bubble его не закрывает. */
+.dlp.netc{overflow-y:auto}
 .dlp.netc,.dlp.netc.on{padding:12px 6px 8px;transform:none;transition:none}
 .netc.on>*{animation:rise var(--d2) var(--e) both}
 .netc.on>:nth-child(n+2){animation-delay:calc(30ms*var(--k))}

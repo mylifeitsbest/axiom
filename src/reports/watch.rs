@@ -55,6 +55,7 @@ pub fn watch(webview: &WebView, source: Source) {
                 }
             }
         }
+        let context_lost = gpu_context_lost(kind.0, code);
         let (kind, important) = kind_name(kind.0);
         let reason = reason_name(reason.0);
         let mut what = format!(
@@ -64,8 +65,13 @@ pub fn watch(webview: &WebView, source: Source) {
         if !about.is_empty() {
             what.push_str(&format!(" ({about})"));
         }
+        if context_lost {
+            what.push_str(" — видеодрайвер сбросил видеокарту, процесс GPU перезапустится сам");
+        }
         // Служебные процессы (звук, сеть) перезапускаются сами; о них — только если упали.
-        let report = important || matches!(reason, "вылет" | "нехватка памяти" | "не запустился");
+        // Сброс видеокарты — тоже не сбой Axiom (отчёт №65): только строка в журнале.
+        let report = !context_lost
+            && (important || matches!(reason, "вылет" | "нехватка памяти" | "не запустился"));
         super::process_failed(source.name(), &what, report);
         Ok(())
     }));
@@ -74,6 +80,18 @@ pub fn watch(webview: &WebView, source: Source) {
     if let Err(err) = unsafe { webview.webview().add_ProcessFailed(&handler, &mut token) } {
         eprintln!("сообщения о падении процессов WebView2 недоступны: {err}");
     }
+}
+
+/// Процесс GPU вышел сам с кодом 34 (`RESULT_CODE_GPU_EXIT_ON_CONTEXT_LOST` в
+/// Chromium): видеодрайвер потерял устройство — сон и пробуждение, обновление
+/// драйвера, смена монитора, — и Chromium перезапускает процесс GPU, страницы
+/// восстанавливаются сами. Это не вылет.
+#[cfg(windows)]
+fn gpu_context_lost(kind: i32, code: i32) -> bool {
+    /// `COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED`.
+    const GPU_PROCESS: i32 = 6;
+    const EXIT_ON_CONTEXT_LOST: i32 = 34;
+    kind == GPU_PROCESS && code == EXIT_ON_CONTEXT_LOST
 }
 
 /// Название вида процесса и важно ли его падение само по себе.
@@ -136,3 +154,17 @@ pub fn watch(webview: &WebView, source: Source) {
 
 #[cfg(not(any(windows, target_os = "linux")))]
 pub fn watch(_webview: &WebView, _source: Source) {}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gpu_reset_is_not_a_crash() {
+        // Отчёт №65: процесс GPU, код выхода 0x22.
+        assert!(gpu_context_lost(6, 0x22));
+        // Тот же код у процесса страницы и другой код у GPU — по-прежнему сбой.
+        assert!(!gpu_context_lost(1, 0x22));
+        assert!(!gpu_context_lost(6, 0xC000_0005_u32 as i32));
+    }
+}

@@ -33,8 +33,8 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
-        Mutex, OnceLock,
-        atomic::{AtomicU8, AtomicU32, Ordering},
+        Mutex, OnceLock, PoisonError,
+        atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering},
         mpsc,
     },
     thread,
@@ -68,6 +68,8 @@ const MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const MAX_RENDERER: u32 = 5;
 /// Одно и то же падение приходит каждому webview процесса: отчёт — раз в минуту.
 const SAME_FAILURE: Duration = Duration::from_secs(60);
+/// Сколько ждать с отчётом о падении процесса: не закрывается ли Axiom (см. [`closing`]).
+const CLOSE_GRACE: Duration = Duration::from_secs(2);
 /// Первая отправка — не сразу при старте; повтор после неудачи — раз в час.
 const WARMUP: Duration = Duration::from_secs(30);
 const RETRY: Duration = Duration::from_secs(60 * 60);
@@ -174,6 +176,10 @@ static STATE: OnceLock<State> = OnceLock::new();
 static AUTO: AtomicU8 = AtomicU8::new(0);
 static RENDERER_REPORTS: AtomicU32 = AtomicU32::new(0);
 static LAST_FAILURE: Mutex<Option<(Instant, String)>> = Mutex::new(None);
+/// Axiom закрывается (см. [`closing`]): падения процессов движка — уже не сбой.
+static CLOSING: AtomicBool = AtomicBool::new(false);
+/// Отчёты отправляет один поток за раз (см. [`send_pending`]).
+static SENDING: Mutex<()> = Mutex::new(());
 /// Для метки запуска: тяжёлый ли режим отрисовки и сколько вылетов в нём было подряд.
 static RUN: OnceLock<(bool, u32)> = OnceLock::new();
 
@@ -258,6 +264,28 @@ pub fn start(root: &Path, heavy: bool) {
 pub fn tick() {
     if let Some(state) = STATE.get() {
         journal::keep_small(&state.root);
+    }
+}
+
+/// Axiom начал закрываться: процессы движка, что умрут с этого мига, — в журнал, но не
+/// в отчёт. При выходе из сеанса и выключении система шлёт SIGTERM всем процессам
+/// сразу, и процесс страницы интерфейса умирал раньше самого Axiom — это приходило
+/// как «упал процесс страницы» (отчёт №69).
+pub fn closing() {
+    CLOSING.store(true, Ordering::Relaxed);
+}
+
+/// Закрыть Axiom попросила система (Linux: SIGTERM, SIGHUP, SIGINT). Закрытие —
+/// намеренное, поэтому метка снимается сразу: при выходе из сеанса и выключении
+/// система (или пропавший композитор Wayland) нередко обрывает процесс раньше, чем
+/// он закроется сам, и следующий запуск слал «закрылся аварийно» (отчёт №66).
+/// Зависший Axiom сигнал так не закроет: обработчик идёт в главном цикле, и метка
+/// останется — зависание по-прежнему видно.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn closing_on_request() {
+    closing();
+    if let Some(state) = STATE.get() {
+        let _ = fs::remove_file(state.root.join(MARKER));
     }
 }
 
@@ -390,9 +418,13 @@ pub fn send_user(
     });
 }
 
-/// Упал процесс движка (см. [`watch`]): в журнал всегда, в отчёт — если `report`
-/// и такое не приходило только что.
+/// Упал процесс движка (см. [`watch`]): в журнал всегда, в отчёт — если `report`,
+/// такое не приходило только что и Axiom не закрывается.
 fn process_failed(source: &str, what: &str, report: bool) {
+    if CLOSING.load(Ordering::Relaxed) {
+        eprintln!("{what} — {source} (Axiom уже закрывался, не сбой)");
+        return;
+    }
     eprintln!("{what} — {source}");
     if !report || !first_in_a_while(what) {
         return;
@@ -401,10 +433,29 @@ fn process_failed(source: &str, what: &str, report: bool) {
         return;
     }
     let text = format!("{what}\nГде: {source}");
+    // Отчёт — чуть погодя: при выходе из сеанса процесс страницы умирает от того же
+    // SIGTERM, что и Axiom, и весть о его смерти может прийти раньше самого сигнала.
+    let later = text.clone();
+    let spawned = thread::Builder::new()
+        .name("process-failed".into())
+        .spawn(move || {
+            thread::sleep(CLOSE_GRACE);
+            if CLOSING.load(Ordering::Relaxed) {
+                eprintln!("отчёт о падении процесса не записан: Axiom закрывается");
+                return;
+            }
+            record_process_failure(&later);
+        });
+    if spawned.is_err() {
+        record_process_failure(&text);
+    }
+}
+
+fn record_process_failure(text: &str) {
     let Some(state) = STATE.get() else { return };
     // Хватит конца журнала: что Axiom делал перед падением.
     let log = journal::tail(&state.root, READ_LOG / 4);
-    record(Kind::Renderer, crate::update::current_string(), &text, &log);
+    record(Kind::Renderer, crate::update::current_string(), text, &log);
 }
 
 fn first_in_a_while(what: &str) -> bool {
@@ -655,8 +706,14 @@ fn spawn_sender(rx: mpsc::Receiver<()>) {
 }
 
 /// Отправить всё, что ждёт. Автоматические отчёты — только при включённой настройке.
+///
+/// По одному потоку за раз: отчёт о неудачном запуске отправляет сам [`fatal`], а
+/// фоновый поток, разбуженный тем же отчётом, через 3 с брал тот же файл, пока первая
+/// отправка ещё шла (медленная связь), — и сервер получал его дважды (№61–62, №67–68).
+/// Второй ждёт первого и находит папку уже пустой.
 fn send_pending() {
     let Some(state) = STATE.get() else { return };
+    let _one_at_a_time = SENDING.lock().unwrap_or_else(PoisonError::into_inner);
     let auto = AUTO.load(Ordering::Relaxed);
     // Тестовые запуски release-сборки (`AXIOM_NO_STATS=1`) сами отчётов не шлют.
     let quiet = std::env::var_os("AXIOM_NO_STATS").is_some_and(|v| !v.is_empty() && v != "0");

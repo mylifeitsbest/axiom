@@ -35,6 +35,11 @@ use tao::{
 
 use crate::{app::App, events::UserEvent};
 
+/// Дошли до окна, а не до служебной команды (`--install` и др.): о неудаче надо
+/// сказать окном — консоли у release-сборки на Windows нет.
+#[cfg_attr(not(windows), allow(dead_code))]
+static OPENING_WINDOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn main() {
     if let Err(err) = run() {
         report_fatal(&err);
@@ -63,6 +68,7 @@ fn run() -> Result<()> {
     if command == Some("--check-import") {
         return check_import();
     }
+    OPENING_WINDOW.store(true, std::sync::atomic::Ordering::Relaxed);
     let updated = command == Some(update::UPDATED_FLAG);
     let handed_off = command == Some(system::handoff::FLAG);
     let urls: Vec<String> = args
@@ -146,6 +152,8 @@ fn run() -> Result<()> {
             _ => app::Flow::Continue,
         };
         if flow == app::Flow::Exit {
+            // Процессы движка, что умрут дальше, — часть закрытия, а не сбой.
+            reports::closing();
             let restart = app.wants_restart();
             // Порт и токен на диске больше ни к чему, а адреса закрывающемуся окну
             // не отдаём: следующий запуск дождётся выхода и откроет окно сам.
@@ -186,6 +194,9 @@ fn quit_on_signals(proxy: tao::event_loop::EventLoopProxy<UserEvent>) {
         let proxy = proxy.clone();
         gtk::glib::unix_signal_add(signal, move || {
             eprintln!("получен {name}: Axiom закрывается");
+            // Закрыть попросила система: даже если она оборвёт процесс раньше, чем он
+            // закроется сам (выход из сеанса), это не вылет.
+            reports::closing_on_request();
             let _ = proxy.send_event(UserEvent::Quit);
             gtk::glib::ControlFlow::Break
         });
@@ -241,6 +252,15 @@ fn report_fatal(err: &anyhow::Error) {
         let _ = storage::create_private(&paths.root.join("last-error.log"))
             .and_then(|mut file| file.write_all(text.as_bytes()));
         // Окна не будет, и следующий запуск может упасть так же: отчёт — сразу.
-        reports::fatal(&text, settings::Settings::load(&paths).crash_reports);
+        // Отправка идёт, пока человек читает окно об ошибке, а выход её дождётся.
+        let auto = settings::Settings::load(&paths).crash_reports;
+        let sending = std::thread::spawn(move || reports::fatal(&text, auto));
+        #[cfg(windows)]
+        if OPENING_WINDOW.load(std::sync::atomic::Ordering::Relaxed)
+            && !system::webview2::shown(err)
+        {
+            system::webview2::tell_start_failed(err);
+        }
+        let _ = sending.join();
     }
 }

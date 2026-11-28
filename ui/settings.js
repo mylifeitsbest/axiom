@@ -134,7 +134,6 @@ function createPanels(ax) {
     { id: 'memory', icon: 'cpu', title: 'Память', desc: 'Спящие вкладки не занимают ни мегабайта.' },
     { id: 'data', icon: 'database', title: 'Данные', desc: 'Закладки и история из Chrome, Edge, Firefox и других браузеров.' },
     { id: 'security', icon: 'shield', title: 'Безопасность', desc: 'Блокировка рекламы и что сайтам можно: микрофон, камера, место, уведомления и запуск приложений.' },
-    { id: 'network', icon: 'globe', title: 'Сеть', desc: 'Прокси для всех вкладок — например, WARP. Включается кнопкой на панели.' },
     { id: 'plugins', icon: 'puzzle', title: 'Плагины', desc: 'Свои скрипты и стили для сайтов — ваши или чужие.' },
     { id: 'system', icon: 'monitor', title: 'Система', desc: 'Установка, обновления и браузер по умолчанию.' },
     { id: 'keys', icon: 'keyboard', title: 'Клавиши', desc: 'Привычные сочетания плюс пара своих.' },
@@ -255,6 +254,7 @@ function createPanels(ax) {
         <h4>Элементы</h4><div class="card">
           ${row('Кнопки навигации', 'Назад, вперёд, обновить', toggle('data-key', 'showNav'))}
           ${row('Кнопка ИИ', 'Панель открывается и по Ctrl+K', toggle('data-key', 'showAiBtn'))}
+          ${row('Кнопка прокси', 'Щит рядом с кнопкой ИИ: WARP от Cloudflare одной кнопкой', toggle('data-key', 'showNetBtn'), 'data-kw="прокси proxy warp vpn впн cloudflare щит обход блокировок"')}
           ${row('Островок', 'Чёлка сверху: видео на других вкладках и загрузки', toggle('data-key', 'island'), 'id="islRow"')}
           ${row('Видео в островке', 'Навели мышь на чёлку — из неё вылетает видео той вкладки', toggle('data-key', 'islandVideo'), 'id="islVideoRow"')}
           ${row('Кнопка «Видео в окне»', 'В островке: видео в отдельное окошко, его можно таскать и закрыть', toggle('data-key', 'islandPip'), 'id="islPipRow"')}
@@ -278,13 +278,6 @@ function createPanels(ax) {
         <div class="note">${icon('sparkles')}<span>В панели открывается только AI Mode. Ссылки из ответа, обычная выдача Google и другие сайты открываются в новой вкладке.</span></div>`,
       translate: ax.translate.sectionHtml(),
       security: ax.adblock.sectionHtml() + ax.perms.sectionHtml(),
-      network: `
-        <div class="card">
-          <div class="srow col" data-kw="прокси proxy warp vpn впн socks socks5 http usque masque cloudflare обход блокировок"><span class="sl"><b>Прокси для вкладок</b><small id="netNote"></small></span>
-            <span class="inline"><input type="text" id="proxyIn" placeholder="socks5://127.0.0.1:18080" spellcheck="false" maxlength="512"><button class="btn primary" data-act="proxy">Применить</button></span></div>
-        </div>
-        <div class="note">${icon('net')}<span>Включается и выключается кнопкой со щитом на панели — сразу, без перезапуска; правый клик по ней открывает этот раздел. Через прокси идут все вкладки и панель ИИ. Пока он включён, всё идёт только через него: не отвечает — страницы не откроются, а не пойдут мимо. Локальная сеть (роутер, localhost, 192.168.…) — всегда напрямую.</span></div>
-        <div class="note">${icon('globe')}<span>WARP без клиента Cloudflare: запустите <code>usque socks -b 127.0.0.1 -p 18080</code> и впишите сюда <code>socks5://127.0.0.1:18080</code>. Подойдёт и любой свой SOCKS5 или HTTP-прокси без логина и пароля.</span></div>`,
       plugins: ax.plugins.sectionHtml(),
       memory: `
         <div class="card">
@@ -480,9 +473,6 @@ function createPanels(ax) {
       const k = el.dataset.out;
       el.textContent = k === 'speed' ? (ax.speed() ? `×${ax.speed()}` : 'выкл') : k === 'fontSize' ? `${A[k]}px` : String(A[k]);
     });
-    const proxy = $('#proxyIn', box);
-    if (proxy && document.activeElement !== proxy) proxy.value = B.proxy || '';
-    syncNet(box);
     $$('[data-preset]', box).forEach((b) => b.classList.toggle('on', b.dataset.preset === A.preset));
     $$('[data-accent]', box).forEach((b) => b.classList.toggle('on', b.dataset.accent.toLowerCase() === String(A.accent).toLowerCase()));
     $$('[data-layout-pick]', box).forEach((b) => b.classList.toggle('on', b.dataset.layoutPick === A.layout));
@@ -744,7 +734,6 @@ function createPanels(ax) {
       case 'ua-custom': applyCustomAgent(); break;
       case 'ref-custom': applyCustomReferer(); break;
       case 'ns-add': addSleepSite(); break;
-      case 'proxy': applyProxy(b.closest('.card, .step') || sheet); break;
       case 'copy': ax.copyText(JSON.stringify(ax.A, null, 2)); ax.toast('Тема скопирована'); break;
       case 'import-toggle': { const box = $('.import-box', sheet); box.hidden = !box.hidden; break; }
       case 'import-apply': importTheme(); break;
@@ -1004,29 +993,6 @@ function createPanels(ax) {
     toggleBug(false);
   }
 
-  function applyProxy(scope) {
-    const input = $('#proxyIn', scope) || $('#proxyIn');
-    ax.B.proxy = input.value.trim();
-    ax.saveSettings(true);
-  }
-
-  // Состояние прокси от Rust (`net::View`): подпись к адресу в разделе «Сеть».
-  let NET = { shown: false, on: false, state: 'off', addr: '', env: false };
-  function onProxy(n) {
-    NET = n;
-    syncNet(sheet);
-  }
-  function syncNet(box) {
-    const note = $('#netNote', box);
-    if (!note) return;
-    note.textContent = NET.env ? `Сейчас действует адрес из переменной AXIOM_PROXY: ${NET.addr}`
-      : !NET.shown ? 'Пусто — вкладки ходят напрямую, кнопки на панели нет'
-      : NET.state === 'restart' ? 'Заработает после перезапуска Axiom: движок уже запущен без прокси'
-      : !NET.on ? 'Выключен: вкладки идут напрямую. Включается кнопкой на панели'
-      : NET.state === 'down' ? 'Включён, но не отвечает — страницы не открываются, пока он не заработает'
-      : 'Включён: вкладки и панель ИИ идут через него';
-  }
-
   function importTheme() {
     let obj;
     try { obj = JSON.parse($('#themeJson').value); } catch { ax.toast('Это не JSON'); return; }
@@ -1077,7 +1043,6 @@ function createPanels(ax) {
     sheet.addEventListener('click', onClick);
     bindBugFiles();
     sheet.addEventListener('keydown', (e) => {
-      if (e.target.id === 'proxyIn' && e.key === 'Enter') applyProxy(sheet);
       if (e.target.id === 'seCustomIn' && e.key === 'Enter') applyCustomSearch();
       if (e.target.id === 'bugText' && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) sendBug();
       if (e.target.id === 'uaCustomIn' && e.key === 'Enter') applyCustomAgent();
@@ -1415,5 +1380,5 @@ function createPanels(ax) {
     return many;
   }
 
-  return { open, hide, leave, close, isOpen, sync, onProxy, openOnboarding, onImported, onInstalled, onSystem, importSoon, onReportInfo, onReported, onReportFile, bugSoon };
+  return { open, hide, leave, close, isOpen, sync, openOnboarding, onImported, onInstalled, onSystem, importSoon, onReportInfo, onReported, onReportFile, bugSoon };
 }

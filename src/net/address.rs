@@ -37,6 +37,7 @@ pub fn parse(input: &str) -> Result<Option<Route>, ProxyError> {
     let upstream = Upstream {
         host: host.to_string(),
         port,
+        auth: None,
     };
     match scheme.as_str() {
         "http" => Ok(Some(Route::Http(upstream))),

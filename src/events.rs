@@ -27,6 +27,8 @@ pub enum UserEvent {
     Market(crate::plugins::market::Event),
     /// Прокси вкладок перестал или снова начал отвечать (`net::relay`).
     Proxy(crate::net::Health),
+    /// WARP: шаг установки, её итог, туннель подключился или отвалился.
+    Warp(crate::net::WarpEvent),
     /// Кнопку плагина нажали, а на странице активной вкладки его нет.
     PluginMissed {
         tab: TabId,

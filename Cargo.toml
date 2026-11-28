@@ -36,6 +36,10 @@ windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
+    # WARP: usque в задании, которое система закрывает вместе с Axiom (src/net/warp.rs).
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
 ] }
 windows-core = "0.62"
 windows-registry = "0.100.0"

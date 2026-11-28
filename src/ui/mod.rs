@@ -135,6 +135,11 @@ const ASSETS: &[Asset] = &[
         bytes: include_bytes!("../../ui/adblock.js"),
     },
     Asset {
+        path: "/warp.js",
+        mime: "text/javascript; charset=utf-8",
+        bytes: include_bytes!("../../ui/warp.js"),
+    },
+    Asset {
         path: "/island.js",
         mime: "text/javascript; charset=utf-8",
         bytes: include_bytes!("../../ui/island.js"),

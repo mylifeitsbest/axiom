@@ -146,15 +146,28 @@ fn run() -> Result<()> {
             _ => app::Flow::Continue,
         };
         if flow == app::Flow::Exit {
+            let restart = app.wants_restart();
             // Порт и токен на диске больше ни к чему, а адреса закрывающемуся окну
             // не отдаём: следующий запуск дождётся выхода и откроет окно сам.
             registration.release();
             app.shutdown();
             // Закрылись сами: следующий запуск не примет это за вылет.
             reports::finish();
+            if restart {
+                relaunch();
+            }
             *control_flow = ControlFlow::Exit;
         }
     });
+}
+
+/// Запускает Axiom заново (поставили WARP: прокси движку дают только при запуске).
+/// Новый процесс ждёт, пока этот отпустит замок профиля, и восстанавливает вкладки.
+fn relaunch() {
+    let spawned = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).spawn());
+    if let Err(err) = spawned {
+        eprintln!("не удалось запустить Axiom заново: {err}");
+    }
 }
 
 /// Linux: SIGTERM (выключение компьютера, выход из сеанса, `kill`), SIGINT (Ctrl+C

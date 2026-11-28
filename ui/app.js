@@ -51,7 +51,7 @@
   const DEFAULTS = {
     preset: 'graphite', mode: 'dark', hue: 265, tint: 0.012, oled: false, accent: '#8b9cff',
     layout: 'one', barPos: 'top', radius: 10, gap: 6, font: 'system', customFont: '', fontSize: 12.5, speed: 1,
-    showNav: true, showAiBtn: true, fullUrl: false, customCss: '', aiWidth: 400, island: true, islandVideo: true, islandPip: true, islandCollapsed: false, islandSide: 'panel',
+    showNav: true, showAiBtn: true, showNetBtn: true, fullUrl: false, customCss: '', aiWidth: 400, island: true, islandVideo: true, islandPip: true, islandCollapsed: false, islandSide: 'panel',
   };
   const FAV_COLORS = ['#7F77DD', '#1D9E75', '#D85A30', '#378ADD', '#D4537E', '#BA7517', '#639922', '#534AB7'];
 
@@ -59,7 +59,7 @@
   const S = { tabs: [], active: null, aiOpen: false, canRestore: false, topSites: null, maximized: false };
   let A = { ...DEFAULTS };
   // no_sleep_sites: null — настройки ещё не пришли, Rust список не трогает.
-  let B = { double_search: true, proxy: '', ai_new_chat: true, sleep_minutes: 5, live_tabs: 3, no_sleep_sites: null, onboarded: true, check_updates: true, strip_tracking: true, crash_reports: true, usage_stats: true, adblock: true, adblock_updates: true, search_suggest: true, search_engine: 'duckduckgo', search_custom: '', user_agent: 'default', user_agent_custom: '', referer: 'default', referer_custom: '' };
+  let B = { double_search: true, ai_new_chat: true, sleep_minutes: 5, live_tabs: 3, no_sleep_sites: null, onboarded: true, check_updates: true, strip_tracking: true, crash_reports: true, usage_stats: true, adblock: true, adblock_updates: true, search_suggest: true, search_engine: 'duckduckgo', search_custom: '', user_agent: 'default', user_agent_custom: '', referer: 'default', referer_custom: '' };
   let SYS = { installed: false, default_browser: false, chrome_found: false, can_install: false, version: '' };
   let aiReady = false;
   let prevActive = null;
@@ -99,7 +99,7 @@
     // Место страницы: правее неё — панель ИИ (тоже нативный webview) или край окна.
     page: () => $('#content').getBoundingClientRect(),
     // Дыра в странице одна: окошко щита рекламы уступает её окошку масштаба.
-    opening: () => ab.close(),
+    opening: () => { ab.close(); wp.close(); },
   });
 
   // ---------- загрузки (ui/downloads.js) ----------
@@ -143,7 +143,10 @@
   const plg = createPlugins({ esc, send, toast: (t) => toast(t), closeSettings: () => closeSettings() });
   const pm = createPermissions({ esc, send, setOverlay, isPage, toast: (t) => toast(t), activeTab: () => activeTab(), favHtml: (u) => favHtml(u), openSettings: (s) => openSettings(s) });
   // ---------- блокировка рекламы (ui/adblock.js) ----------
-  const ab = createAdblock({ esc, send, isPage, activeTab: () => activeTab(), tabs: () => S.tabs, openSettings: (s) => openSettings(s), closeZoom: () => zm.close() });
+  const ab = createAdblock({ esc, send, isPage, activeTab: () => activeTab(), tabs: () => S.tabs, openSettings: (s) => openSettings(s), closeZoom: () => { zm.close(); wp.close(); } });
+
+  // ---------- прокси WARP (ui/warp.js) ----------
+  const wp = createWarp({ esc, send, closeOthers: () => { zm.close(); ab.close(); } });
 
   // ---------- иконки и фавиконки ----------
   const fillIcons = (scope = document) => $$('[data-i]', scope).forEach((el) => { el.innerHTML = icon(el.dataset.i); });
@@ -343,6 +346,7 @@
     st.setProperty('--font', A.font === 'custom' && custom ? `"${custom}",${FONTS.system}` : (FONTS[A.font] || FONTS.system));
     app.classList.toggle('no-nav', !A.showNav);
     app.classList.toggle('no-ai-btn', !A.showAiBtn);
+    app.classList.toggle('no-net-btn', A.showNetBtn === false);
     applyUserCss(A.customCss);
     renderDs();
     place();
@@ -381,7 +385,6 @@
         search_engine: String(B.search_engine || 'duckduckgo'),
         search_custom: String(B.search_custom || ''),
         double_search: !!B.double_search,
-        proxy: String(B.proxy || ''),
         ai_new_chat: B.ai_new_chat !== false,
         sleep_minutes: Math.round(clamp(B.sleep_minutes, 0, 1440, 5)),
         live_tabs: Math.round(clamp(B.live_tabs, 0, 30, 3)),
@@ -1048,45 +1051,6 @@
     findTimer = setTimeout(() => send({ cmd: 'find', q, backwards: !!backwards }), 60);
   }
 
-  // ---------- прокси ----------
-  // Кнопка видна, когда в «Настройки → Сеть» задан адрес. Нажатие включает и
-  // выключает прокси сразу (Rust переключает свой релей), правый клик — настройки.
-  let N = { shown: false, on: false, state: 'off', addr: '', env: false };
-  function renderNet() {
-    const b = $('#netBtn');
-    const restart = N.state === 'restart';
-    const down = N.on && N.state === 'down';
-    b.hidden = !N.shown;
-    b.classList.toggle('on', N.on && !restart);
-    b.classList.toggle('down', down);
-    b.classList.toggle('wait', restart || (N.on && N.state === 'checking'));
-    b.setAttribute('aria-pressed', String(N.on && !restart));
-    const addr = N.addr.replace(/^socks5h?:\/\//i, '').replace(/^http:\/\//i, '');
-    b.title = restart ? 'Прокси заработает после перезапуска Axiom'
-      : down ? `Прокси ${addr} не отвечает — страницы не откроются. Нажмите, чтобы выключить`
-      : N.on ? `Прокси включён: вкладки идут через ${addr}. Нажмите, чтобы выключить`
-      : `Прокси выключен: вкладки идут напрямую. Нажмите, чтобы пустить их через ${addr}`;
-    b.title += '\nПравый клик — настройки прокси';
-    // Панель ИИ ходит так же, как вкладки.
-    const via = N.on && !restart;
-    $('#pdot').classList.toggle('on', via && !down);
-    $('#pdot').classList.toggle('down', via && down);
-    $('#pdot').title = !via ? 'Без прокси' : down ? 'Прокси не отвечает' : 'Через прокси';
-  }
-  $('#netBtn').addEventListener('click', () => {
-    const b = $('#netBtn');
-    if (N.state !== 'restart') {
-      // Сразу видно нажатие; настоящее состояние Rust пришлёт следом.
-      N = { ...N, on: !N.on, state: N.on ? 'off' : 'checking' };
-      renderNet();
-      b.classList.remove('flip');
-      void b.offsetWidth;
-      b.classList.add('flip');
-    }
-    send({ cmd: 'proxy', on: N.on });
-  });
-  $('#netBtn').addEventListener('contextmenu', (e) => { e.preventDefault(); openSettings('network'); });
-
   // ---------- панель ИИ ----------
   let aiTimer;
   function renderAi() {
@@ -1320,7 +1284,7 @@
     settings(m) {
       const s = m.settings || {};
       A = { ...DEFAULTS, ...(isObj(s.appearance) ? s.appearance : {}) };
-      B = { double_search: s.double_search !== false, proxy: s.proxy || '', ai_new_chat: s.ai_new_chat !== false, sleep_minutes: s.sleep_minutes ?? 5, live_tabs: s.live_tabs ?? 3, no_sleep_sites: sitesIn(s.no_sleep_sites), onboarded: !!s.onboarded, force_dark: !!s.force_dark, check_updates: s.check_updates !== false, strip_tracking: s.strip_tracking !== false, crash_reports: s.crash_reports !== false, usage_stats: s.usage_stats !== false, adblock: s.adblock !== false, adblock_updates: s.adblock_updates !== false, search_suggest: s.search_suggest !== false, beta: typeof s.beta === 'boolean' ? s.beta : null, gpu: s.gpu || 'auto', search_engine: s.search_engine || 'duckduckgo', search_custom: s.search_custom || '', user_agent: s.user_agent || 'default', user_agent_custom: s.user_agent_custom || '', referer: s.referer || 'default', referer_custom: s.referer_custom || '' };
+      B = { double_search: s.double_search !== false, ai_new_chat: s.ai_new_chat !== false, sleep_minutes: s.sleep_minutes ?? 5, live_tabs: s.live_tabs ?? 3, no_sleep_sites: sitesIn(s.no_sleep_sites), onboarded: !!s.onboarded, force_dark: !!s.force_dark, check_updates: s.check_updates !== false, strip_tracking: s.strip_tracking !== false, crash_reports: s.crash_reports !== false, usage_stats: s.usage_stats !== false, adblock: s.adblock !== false, adblock_updates: s.adblock_updates !== false, search_suggest: s.search_suggest !== false, beta: typeof s.beta === 'boolean' ? s.beta : null, gpu: s.gpu || 'auto', search_engine: s.search_engine || 'duckduckgo', search_custom: s.search_custom || '', user_agent: s.user_agent || 'default', user_agent_custom: s.user_agent_custom || '', referer: s.referer || 'default', referer_custom: s.referer_custom || '' };
       tr.onSettings(s.translate);
       applyAppearance();
       if (firstSettings) {
@@ -1367,11 +1331,7 @@
       sugRemote = { q: m.q, items: m.items || [] };
       if (!sugNav) renderSug();
     },
-    proxy(m) {
-      N = { shown: !!m.shown, on: !!m.on, state: String(m.state || 'off'), addr: String(m.addr || ''), env: !!m.env };
-      renderNet();
-      panels.onProxy(N);
-    },
+    proxy(m) { wp.onState(m); },
     hotkey(m) { hotkey(m.action); },
     find(m) { omni.classList.toggle('nf', !m.found); },
     toast(m) { toast(m.text); },

@@ -36,7 +36,6 @@ impl IpcError {
             }
             Self::Invalid("input" | "query" | "report") => Some("Слишком длинный текст"),
             Self::Invalid("report_empty") => Some("Опишите, что не работает"),
-            Self::Invalid("proxy") => Some("Слишком длинный адрес прокси"),
             _ => None,
         }
     }
@@ -137,9 +136,6 @@ pub struct SettingsIn {
     #[serde(default)]
     pub search_custom: String,
     pub double_search: bool,
-    /// Адрес прокси для вкладок; проверяет `net::address`. Нет поля — не менять.
-    #[serde(default)]
-    pub proxy: Option<String>,
     pub sleep_minutes: u32,
     pub live_tabs: u32,
     /// Сайты «не усыплять»; чистят настройки. Нет поля или не список — не менять.
@@ -243,6 +239,8 @@ pub enum UiCmd {
     Proxy {
         on: bool,
     },
+    /// Окошко кнопки: поставить WARP (условия Cloudflare приняты).
+    ProxySetup,
     /// Лист закрытых настроек плавно ушёл: можно показывать страницу под ним.
     SettingsLeft,
     /// Ctrl+H, ссылка «История»: открыть вкладку истории (или перейти на неё).
@@ -588,9 +586,6 @@ fn validate(cmd: &UiCmd) -> Result<(), IpcError> {
             if size > MAX_APPEARANCE {
                 return Err(IpcError::Invalid("appearance"));
             }
-            if let Some(proxy) = &settings.proxy {
-                short(proxy, 512, "proxy")?;
-            }
             short(
                 &settings.search_custom,
                 crate::tabs::omnibox::MAX_TEMPLATE,
@@ -854,7 +849,7 @@ pub enum ToUi<'a> {
         count: u32,
         total: u64,
     },
-    /// Прокси вкладок: кнопка на панели и раздел «Сеть».
+    /// Прокси вкладок: кнопка на панели и её окошко.
     Proxy(crate::net::View<'a>),
     /// Список изменений для «Что нового»; `error` — не удалось скачать.
     UpdateNotes {
@@ -1660,27 +1655,26 @@ mod tests {
     }
 
     #[test]
-    fn proxy_button_and_address() {
+    fn proxy_button_and_setup() {
         assert!(matches!(
             parse(r#"{"cmd":"proxy","on":true}"#),
             Ok(UiCmd::Proxy { on: true })
         ));
         assert!(parse(r#"{"cmd":"proxy"}"#).is_err());
-        let save = |proxy: &str| {
+        assert!(matches!(
+            parse(r#"{"cmd":"proxy_setup"}"#),
+            Ok(UiCmd::ProxySetup)
+        ));
+        // Адреса прокси больше нет: старый интерфейс с ним всё равно сохраняет настройки.
+        let save = |extra: &str| {
             parse(&format!(
-                r#"{{"cmd":"save_settings","settings":{{"appearance":{{}},"double_search":true,"sleep_minutes":5,"live_tabs":3{proxy}}}}}"#
+                r#"{{"cmd":"save_settings","settings":{{"appearance":{{}},"double_search":true,"sleep_minutes":5,"live_tabs":3{extra}}}}}"#
             ))
         };
-        // Интерфейс без поля адреса — не менять; прежнее поле ai_proxy просто не читается.
-        assert!(
-            matches!(save(""), Ok(UiCmd::SaveSettings { settings }) if settings.proxy.is_none())
-        );
         assert!(matches!(
-            save(r#","ai_proxy":"socks5://a:1""#),
-            Ok(UiCmd::SaveSettings { settings }) if settings.proxy.is_none()
+            save(r#","proxy":"socks5://a:1","ai_proxy":"""#),
+            Ok(UiCmd::SaveSettings { .. })
         ));
-        let long = format!(r#","proxy":"socks5://{}:1""#, "a".repeat(600));
-        assert!(matches!(save(&long), Err(IpcError::Invalid("proxy"))));
     }
 
     #[test]

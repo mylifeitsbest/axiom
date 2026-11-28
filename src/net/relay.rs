@@ -34,11 +34,14 @@ pub enum Route {
     Http(Upstream),
 }
 
-/// Прокси человека. Хост IPv6 — без квадратных скобок.
+/// Прокси, через который идут соединения. Хост IPv6 — без квадратных скобок.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Upstream {
     pub host: String,
     pub port: u16,
+    /// Логин и пароль SOCKS5 (RFC 1929): у своего WARP они случайные, чтобы
+    /// другие программы на компьютере не пользовались им.
+    pub auth: Option<(String, String)>,
 }
 
 /// Отвечает ли прокси (для кнопки на панели).
@@ -79,6 +82,13 @@ const HANDSHAKE: Duration = Duration::from_secs(15);
 const CONNECT: Duration = Duration::from_secs(10);
 /// Попытка на каждый адрес, кроме последнего: битый IPv6 не держит страницу 10 секунд.
 const CONNECT_EACH: Duration = Duration::from_secs(3);
+/// Сколько ждать прокси, который ещё запускается (WARP поднимается секунду-другую
+/// после «Включить»): первая страница откроется чуть позже, а не с ошибкой.
+const STARTING: Duration = if cfg!(test) {
+    Duration::from_millis(300)
+} else {
+    Duration::from_secs(8)
+};
 /// Самый длинный заголовок ответа HTTP-прокси на CONNECT.
 const MAX_HTTP_HEAD: usize = 16 * 1024;
 
@@ -432,7 +442,7 @@ fn open(route: &Route, target: &Target) -> Result<(TcpStream, Vec<u8>), Fail> {
         Route::Direct => direct(target).map(|s| (s, Vec::new())),
         Route::Socks5(up) => {
             let mut s = dial(up).map_err(|_| Fail::Proxy)?;
-            socks5_connect(&mut s, target)?;
+            socks5_connect(&mut s, target, up.auth.as_ref())?;
             Ok((s, Vec::new()))
         }
         Route::Http(up) => {
@@ -454,10 +464,23 @@ fn direct(target: &Target) -> Result<TcpStream, Fail> {
     connect_any(&addrs).map_err(|err| Fail::Code(code_for(&err)))
 }
 
-/// Соединение с прокси человека: с таймаутами на рукопожатие.
+/// Соединение с прокси: с таймаутами на рукопожатие. Прокси, который ещё не
+/// слушает порт, ждём до [`STARTING`].
 fn dial(up: &Upstream) -> io::Result<TcpStream> {
     let addrs: Vec<SocketAddr> = (up.host.as_str(), up.port).to_socket_addrs()?.collect();
-    let s = connect_any(&addrs)?;
+    let until = std::time::Instant::now() + STARTING;
+    let s = loop {
+        match connect_any(&addrs) {
+            Ok(s) => break s,
+            Err(err)
+                if err.kind() == io::ErrorKind::ConnectionRefused
+                    && std::time::Instant::now() < until =>
+            {
+                thread::sleep(Duration::from_millis(150));
+            }
+            Err(err) => return Err(err),
+        }
+    };
     s.set_nodelay(true)?;
     s.set_read_timeout(Some(HANDSHAKE))?;
     s.set_write_timeout(Some(HANDSHAKE))?;
@@ -490,13 +513,33 @@ fn code_for(err: &io::Error) -> u8 {
     }
 }
 
-/// SOCKS5 CONNECT у прокси человека: тот же адрес, что прислал движок.
-fn socks5_connect(s: &mut TcpStream, target: &Target) -> Result<(), Fail> {
-    s.write_all(&[5, 1, 0]).map_err(|_| Fail::Proxy)?;
+/// SOCKS5 CONNECT у прокси: тот же адрес, что прислал движок.
+fn socks5_connect(
+    s: &mut TcpStream,
+    target: &Target,
+    auth: Option<&(String, String)>,
+) -> Result<(), Fail> {
+    let method = if auth.is_some() { 2 } else { 0 };
+    s.write_all(&[5, 1, method]).map_err(|_| Fail::Proxy)?;
     let mut hello = [0u8; 2];
     s.read_exact(&mut hello).map_err(|_| Fail::Proxy)?;
-    if hello != [5, 0] {
+    if hello != [5, method] {
         return Err(Fail::Proxy);
+    }
+    if let Some((user, pass)) = auth {
+        let (Ok(ulen), Ok(plen)) = (u8::try_from(user.len()), u8::try_from(pass.len())) else {
+            return Err(Fail::Proxy);
+        };
+        let mut login = vec![1, ulen];
+        login.extend_from_slice(user.as_bytes());
+        login.push(plen);
+        login.extend_from_slice(pass.as_bytes());
+        s.write_all(&login).map_err(|_| Fail::Proxy)?;
+        let mut ok = [0u8; 2];
+        s.read_exact(&mut ok).map_err(|_| Fail::Proxy)?;
+        if ok != [1, 0] {
+            return Err(Fail::Proxy);
+        }
     }
     let mut req = vec![5, 1, 0];
     match &target.host {
@@ -746,6 +789,7 @@ mod tests {
         Upstream {
             host: addr.ip().to_string(),
             port: addr.port(),
+            auth: None,
         }
     }
 
@@ -775,6 +819,92 @@ mod tests {
     }
 
     #[test]
+    fn socks5_logs_in_with_password() {
+        let echo = echo();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let proxy = listener.local_addr().unwrap();
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let (mut c, _) = listener.accept().unwrap();
+            let mut head = [0u8; 3];
+            c.read_exact(&mut head).unwrap();
+            // Пароль обязателен: метод 2 (RFC 1929).
+            assert_eq!(head, [5, 1, 2]);
+            c.write_all(&[5, 2]).unwrap();
+            let mut ver_len = [0u8; 2];
+            c.read_exact(&mut ver_len).unwrap();
+            let mut user = vec![0u8; usize::from(ver_len[1])];
+            c.read_exact(&mut user).unwrap();
+            let mut plen = [0u8; 1];
+            c.read_exact(&mut plen).unwrap();
+            let mut pass = vec![0u8; usize::from(plen[0])];
+            c.read_exact(&mut pass).unwrap();
+            tx.send((
+                String::from_utf8(user).unwrap(),
+                String::from_utf8(pass).unwrap(),
+            ))
+            .unwrap();
+            c.write_all(&[1, 0]).unwrap();
+            let mut req = [0u8; 5];
+            c.read_exact(&mut req).unwrap();
+            let mut rest = vec![0u8; usize::from(req[4]) + 2];
+            c.read_exact(&mut rest).unwrap();
+            c.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).unwrap();
+            let s = TcpStream::connect(echo).unwrap();
+            pipe(&c, &s);
+        });
+        let mut up = upstream(proxy);
+        up.auth = Some(("axiom".into(), "s3cret".into()));
+        let relay = Relay::start(Route::Socks5(up), |_| {}).unwrap();
+        let (mut s, code) = connect(relay.addr(), "example.com", 443);
+        assert_eq!(code, reply::OK);
+        assert!(roundtrip(&mut s));
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            ("axiom".to_string(), "s3cret".to_string())
+        );
+    }
+
+    #[test]
+    fn waits_for_a_proxy_that_is_starting() {
+        let echo = echo();
+        // Порт свободен — прокси ещё не запустился; поднимется через 150 мс.
+        let port = dead_port();
+        let relay = Relay::start(
+            Route::Socks5(Upstream {
+                host: "127.0.0.1".into(),
+                port,
+                auth: None,
+            }),
+            |_| {},
+        )
+        .unwrap();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(150));
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+            let (mut c, _) = listener.accept().unwrap();
+            let mut head = [0u8; 3];
+            c.read_exact(&mut head).unwrap();
+            c.write_all(&[5, 0]).unwrap();
+            let mut req = [0u8; 10];
+            c.read_exact(&mut req).unwrap();
+            c.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).unwrap();
+            let s = TcpStream::connect(echo).unwrap();
+            pipe(&c, &s);
+        });
+        let mut s = TcpStream::connect(relay.addr()).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        s.write_all(&[5, 1, 0]).unwrap();
+        let mut hello = [0u8; 2];
+        s.read_exact(&mut hello).unwrap();
+        s.write_all(&[5, 1, 0, 1, 127, 0, 0, 1, 0, 80]).unwrap();
+        let mut answer = [0u8; 10];
+        s.read_exact(&mut answer).unwrap();
+        assert_eq!(answer[1], reply::OK);
+        assert!(roundtrip(&mut s));
+    }
+
+    #[test]
     fn http_proxy_gets_connect() {
         let echo = echo();
         let (proxy, asked) = fake_http(echo);
@@ -796,6 +926,7 @@ mod tests {
         let dead = Upstream {
             host: "127.0.0.1".into(),
             port: dead_port(),
+            auth: None,
         };
         let relay = Relay::start(Route::Socks5(dead), move |h| {
             let _ = lock(&tx).send(h);
@@ -851,6 +982,7 @@ mod tests {
         relay.set_route(Route::Socks5(Upstream {
             host: "127.0.0.1".into(),
             port: dead_port(),
+            auth: None,
         }));
         assert_eq!(relay.health(), Health::Unknown);
         relay.check();

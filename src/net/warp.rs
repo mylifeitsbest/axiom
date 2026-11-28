@@ -296,7 +296,8 @@ fn explain(log: &str) -> String {
     }
 }
 
-/// Журнал Go пишет дату и время в начале строки: `2026/11/28 01:23:45 текст`.
+/// Журнал usque начинает строку с даты, времени и часового пояса:
+/// `2026/11/28 01:23:45 +05 текст` (пояса может и не быть).
 fn strip_time(line: &str) -> &str {
     let line = line.trim();
     let bytes = line.as_bytes();
@@ -306,10 +307,19 @@ fn strip_time(line: &str) -> &str {
         && bytes[10] == b' '
         && bytes[13] == b':'
         && bytes[19] == b' ';
-    if stamped {
-        line[20..].trim_start()
-    } else {
-        line
+    if !stamped {
+        return line;
+    }
+    let rest = line[20..].trim_start();
+    match rest.split_once(' ') {
+        Some((zone, text))
+            if zone.len() <= 6
+                && (zone.starts_with(['+', '-'])
+                    || zone.bytes().all(|b| b.is_ascii_uppercase())) =>
+        {
+            text.trim_start()
+        }
+        _ => rest,
     }
 }
 
@@ -652,6 +662,14 @@ mod tests {
             "Connected to MASQUE server"
         );
         assert_eq!(strip_time("plain line"), "plain line");
+        assert_eq!(
+            strip_time("2026/11/28 17:43:17 +05 Establishing MASQUE connection"),
+            "Establishing MASQUE connection"
+        );
+        assert_eq!(
+            strip_time("2026/11/28 17:43:17 UTC Connected to MASQUE server"),
+            "Connected to MASQUE server"
+        );
         assert!(
             explain("2026/11/28 01:23:45 Failed to register: 429 Too Many Requests")
                 .contains("подождать")

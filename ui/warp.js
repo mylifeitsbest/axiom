@@ -93,12 +93,14 @@ function createWarp(ax) {
     connecting: ['Прокси включается…', 'Секунду — соединяюсь'],
     up: ['Прокси включён', ''],
     down: ['Прокси не подключается', 'Страницы не откроются, пока он не подключится — или выключите его'],
+    // У WARP: Cloudflare молчит. Чаще всего его режет провайдер или другая VPN-программа.
+    downWarp: ['WARP не подключается', 'Cloudflare не отвечает: WARP может блокировать провайдер или другая VPN-программа (Clash и т. п.). Пока он не подключится, страницы не откроются — или выключите его'],
   };
   const STEP = { download: 'Скачиваю usque — клиент WARP (5 МБ)', register: 'Регистрирую бесплатный аккаунт WARP' };
 
   function fillCard() {
     const s = V.state;
-    const [title, sub] = HEAD[s] || HEAD.off;
+    const [title, sub] = (s === 'down' && !custom() ? HEAD.downWarp : HEAD[s]) || HEAD.off;
     const subText = s === 'installing' ? (STEP[V.step] || STEP.download)
       : s === 'failed' ? (V.error || 'что-то пошло не так')
       : s === 'up' ? `Вкладки и панель ИИ идут через ${via()}`

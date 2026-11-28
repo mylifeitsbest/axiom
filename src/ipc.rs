@@ -812,6 +812,10 @@ pub enum ToUi<'a> {
     Toast {
         text: &'a str,
     },
+    /// Сообщение плагина (кнопка на панели): внизу окна, полным текстом.
+    PluginToast {
+        text: &'a str,
+    },
     Window {
         maximized: bool,
     },

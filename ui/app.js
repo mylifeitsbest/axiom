@@ -140,7 +140,7 @@
   // ---------- разрешения сайтов (ui/permissions.js) ----------
   // Функции ниже объявлены через function: к первому вызову они уже есть.
   // ---------- плагины (ui/plugins.js) ----------
-  const plg = createPlugins({ esc, send, toast: (t) => toast(t), closeSettings: () => closeSettings() });
+  const plg = createPlugins({ esc, send, toast: (t) => toast(t), closeSettings: () => closeSettings(), setOverlay });
   const pm = createPermissions({ esc, send, setOverlay, isPage, toast: (t) => toast(t), activeTab: () => activeTab(), favHtml: (u) => favHtml(u), openSettings: (s) => openSettings(s) });
   // ---------- блокировка рекламы (ui/adblock.js) ----------
   const ab = createAdblock({ esc, send, isPage, activeTab: () => activeTab(), tabs: () => S.tabs, openSettings: (s) => openSettings(s), closeZoom: () => { zm.close(); wp.close(); } });
@@ -1363,6 +1363,7 @@
     adblock(m) { ab.onState(m); },
     blocked(m) { ab.onBlocked(m); },
     plugins(m) { plg.onList(m); },
+    plugin_toast(m) { plg.onPluginToast(m); },
     market(m) { plg.onMarket(m); },
     zoom(m) { zm.onZoom(m); },
     report_info(m) { panels.onReportInfo(m); },

@@ -223,7 +223,8 @@ impl App {
             return;
         }
         let name = self.plugin_name(id);
-        self.toast_text(&format!("«{name}» не работает на этой странице"));
+        let text = format!("«{name}» не работает на этой странице");
+        self.send(&ToUi::PluginToast { text: &text });
     }
 
     pub(super) fn plugins_reload(&mut self) {
@@ -306,7 +307,8 @@ impl App {
         }
         let short: String = text.chars().take(api::MAX_NOTIFY).collect();
         let name = self.plugin_name(plugin);
-        self.toast_text(&format!("{name}: {short}"));
+        let text = format!("{name}: {short}");
+        self.send(&ToUi::PluginToast { text: &text });
         Ok(Value::Null)
     }
 

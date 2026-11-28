@@ -13,8 +13,10 @@ function createPlugins(ax) {
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
   const { esc } = ax;
+  const setOverlay = typeof ax.setOverlay === 'function' ? ax.setOverlay : () => {};
   const sheet = $('#sheet');
   const bar = $('#plActs');
+  const noteEl = $('#pnote');
 
   let L = { dir: '', items: [], broken: [] };
   // Магазин: каталог из Rust и что сейчас ставится или публикуется.
@@ -27,6 +29,8 @@ function createPlugins(ax) {
   let armTimer = 0;
   // Пока человек печатает в поле, список не перерисовываем (уйдёт фокус).
   let stale = false;
+  // Сообщение плагина по кнопке на панели: внизу окна, полным текстом.
+  let noteTimer = 0;
 
   const str = (v) => (typeof v === 'string' ? v : '');
   const list = (v) => (Array.isArray(v) ? v : []);
@@ -205,6 +209,18 @@ function createPlugins(ax) {
     bar.innerHTML = acts.map((p) => `<button class="ib pl-act" data-pl-action="${esc(p.id)}" title="${esc(p.action.title)} — ${esc(p.name)}">${badge(p, p.action.icon, 'pl-bi')}</button>`).join('');
   }
 
+  function note(text) {
+    if (!noteEl) return;
+    clearTimeout(noteTimer);
+    noteEl.textContent = String(text ?? '');
+    noteEl.classList.add('on');
+    setOverlay('plugin-note', true);
+    noteTimer = setTimeout(() => {
+      noteEl.classList.remove('on');
+      setOverlay('plugin-note', false);
+    }, 4200);
+  }
+
   function setValue(el, value) {
     ax.send({ cmd: 'plugin_settings', id: el.dataset.plId, values: { [el.dataset.plKey]: value } });
   }
@@ -297,5 +313,5 @@ function createPlugins(ax) {
     syncSheet();
   }
 
-  return { sectionHtml, syncSheet, onList, onMarket };
+  return { sectionHtml, syncSheet, onList, onMarket, onPluginToast: (m) => note(m.text) };
 }

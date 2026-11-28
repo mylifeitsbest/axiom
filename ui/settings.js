@@ -133,6 +133,7 @@ function createPanels(ax) {
     { id: 'translate', icon: 'translate', title: 'Перевод', desc: 'Страницы на других языках — в пару кликов.' },
     { id: 'memory', icon: 'cpu', title: 'Память', desc: 'Спящие вкладки не занимают ни мегабайта.' },
     { id: 'data', icon: 'database', title: 'Данные', desc: 'Закладки и история из Chrome, Edge, Firefox и других браузеров.' },
+    { id: 'proxy', icon: 'net', title: 'Прокси', desc: 'WARP от Cloudflare или свой прокси. Включается щитом на панели.' },
     { id: 'security', icon: 'shield', title: 'Безопасность', desc: 'Блокировка рекламы и что сайтам можно: микрофон, камера, место, уведомления и запуск приложений.' },
     { id: 'plugins', icon: 'puzzle', title: 'Плагины', desc: 'Свои скрипты и стили для сайтов — ваши или чужие.' },
     { id: 'system', icon: 'monitor', title: 'Система', desc: 'Установка, обновления и браузер по умолчанию.' },
@@ -278,6 +279,15 @@ function createPanels(ax) {
         <div class="note">${icon('sparkles')}<span>В панели открывается только AI Mode. Ссылки из ответа, обычная выдача Google и другие сайты открываются в новой вкладке.</span></div>`,
       translate: ax.translate.sectionHtml(),
       security: ax.adblock.sectionHtml() + ax.perms.sectionHtml(),
+      proxy: `
+        <div class="card">
+          <div class="srow col" data-kw="прокси proxy warp vpn впн socks socks5 usque masque cloudflare обход блокировок свой"><span class="sl"><b>Через что</b><small id="pxNote"></small></span>
+            <span class="seg" id="pxSeg"><button data-px="warp">WARP от Cloudflare</button><button data-px="custom">Свой прокси</button></span></div>
+          <div class="srow col" id="pxCustomRow" data-kw="свой прокси адрес socks5 http usque 18080"><span class="sl"><b>Адрес своего прокси</b><small>SOCKS5 или HTTP без логина и пароля. Например, свой usque: <code>usque socks -b 127.0.0.1 -p 18080</code></small></span>
+            <span class="inline"><input type="text" id="pxIn" placeholder="socks5://127.0.0.1:18080" spellcheck="false" maxlength="512"><button class="btn primary" data-act="px-apply">Применить</button></span></div>
+          ${row('IPv6 через WARP', 'Выключено — сайты открываются по IPv4: WARP у многих теряет IPv6-пакеты, и страницы висят. Включите, если нужен сайт, который есть только в IPv6', toggle('data-bkey', 'warp_ipv6'), 'id="pxV6Row" data-kw="ipv6 warp пакеты висит"')}
+        </div>
+        <div class="note">${icon('net')}<span>Включает и выключает щит на панели — сразу, без перезапуска; правый клик по нему показывает, что с прокси. WARP ставится сам по первому нажатию. Через прокси идут вкладки и панель ИИ, а остальные программы на компьютере — напрямую, как и локальная сеть (роутер, localhost). Свой прокси в первый раз подключится после перезапуска Axiom — он произойдёт сам.</span></div>`,
       plugins: ax.plugins.sectionHtml(),
       memory: `
         <div class="card">
@@ -473,6 +483,7 @@ function createPanels(ax) {
       const k = el.dataset.out;
       el.textContent = k === 'speed' ? (ax.speed() ? `×${ax.speed()}` : 'выкл') : k === 'fontSize' ? `${A[k]}px` : String(A[k]);
     });
+    syncProxy(box);
     $$('[data-preset]', box).forEach((b) => b.classList.toggle('on', b.dataset.preset === A.preset));
     $$('[data-accent]', box).forEach((b) => b.classList.toggle('on', b.dataset.accent.toLowerCase() === String(A.accent).toLowerCase()));
     $$('[data-layout-pick]', box).forEach((b) => b.classList.toggle('on', b.dataset.layoutPick === A.layout));
@@ -728,12 +739,14 @@ function createPanels(ax) {
     if (b.dataset.ua) { pickAgent(b.dataset.ua); return; }
     if (b.dataset.ref) { pickReferer(b.dataset.ref); return; }
     if (b.dataset.nsRm) { removeSleepSite(b.dataset.nsRm); return; }
+    if (b.dataset.px) { pickProxy(b.dataset.px); return; }
     switch (b.dataset.act) {
       case 'close': close(); break;
       case 'search-custom': applyCustomSearch(); break;
       case 'ua-custom': applyCustomAgent(); break;
       case 'ref-custom': applyCustomReferer(); break;
       case 'ns-add': addSleepSite(); break;
+      case 'px-apply': applyProxy(); break;
       case 'copy': ax.copyText(JSON.stringify(ax.A, null, 2)); ax.toast('Тема скопирована'); break;
       case 'import-toggle': { const box = $('.import-box', sheet); box.hidden = !box.hidden; break; }
       case 'import-apply': importTheme(); break;
@@ -993,6 +1006,55 @@ function createPanels(ax) {
     toggleBug(false);
   }
 
+  // ---------- прокси ----------
+  // Состояние щита (net::View) — для подписи «Через что».
+  let PX = { ready: false, on: false, state: 'absent', kind: 'warp', addr: '', env: false };
+  function onProxy(m) {
+    PX = { ...PX, ...m };
+    syncProxy(sheet);
+  }
+  function syncProxy(box) {
+    const seg = $('#pxSeg', box);
+    if (!seg) return;
+    const mode = ax.B.proxy_mode === 'custom' ? 'custom' : 'warp';
+    $$('[data-px]', seg).forEach((b) => b.classList.toggle('on', b.dataset.px === mode));
+    const custom = $('#pxCustomRow', box);
+    if (custom) custom.hidden = mode !== 'custom';
+    const v6 = $('#pxV6Row', box);
+    if (v6) v6.hidden = mode !== 'warp';
+    const input = $('#pxIn', box);
+    if (input && document.activeElement !== input) input.value = ax.B.proxy_custom || '';
+    const note = $('#pxNote', box);
+    if (!note) return;
+    const s = PX.state;
+    note.textContent = PX.env ? `Сейчас действует AXIOM_PROXY: ${PX.addr} — настройки применятся без неё`
+      : s === 'restarting' ? 'Axiom перезапускается, чтобы подключить прокси'
+      : s === 'installing' ? 'WARP ставится…'
+      : s === 'unset' ? 'Впишите адрес своего прокси ниже'
+      : s === 'absent' ? 'WARP поставится по первому нажатию щита на панели — ничего вписывать не нужно'
+      : s === 'failed' ? 'WARP не поставился — нажмите щит, чтобы попробовать ещё раз'
+      : !PX.on ? 'Выключен: вкладки идут напрямую. Включается щитом на панели'
+      : s === 'down' ? 'Включён, но не подключается — страницы не открываются'
+      : s === 'up' ? 'Включён и работает'
+      : 'Включён, подключается…';
+  }
+  function pickProxy(mode) {
+    if (ax.B.proxy_mode === mode) return;
+    ax.B.proxy_mode = mode;
+    syncProxy(sheet);
+    // Свой прокси без адреса — сначала адрес; сохраняем, когда его впишут.
+    if (mode === 'custom' && !ax.B.proxy_custom) { $('#pxIn', sheet)?.focus(); }
+    ax.saveSettings(true);
+  }
+  function applyProxy() {
+    const input = $('#pxIn', sheet);
+    if (!input) return;
+    ax.B.proxy_custom = input.value.trim();
+    ax.B.proxy_mode = 'custom';
+    syncProxy(sheet);
+    ax.saveSettings(true);
+  }
+
   function importTheme() {
     let obj;
     try { obj = JSON.parse($('#themeJson').value); } catch { ax.toast('Это не JSON'); return; }
@@ -1044,6 +1106,7 @@ function createPanels(ax) {
     bindBugFiles();
     sheet.addEventListener('keydown', (e) => {
       if (e.target.id === 'seCustomIn' && e.key === 'Enter') applyCustomSearch();
+      if (e.target.id === 'pxIn' && e.key === 'Enter') applyProxy();
       if (e.target.id === 'bugText' && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) sendBug();
       if (e.target.id === 'uaCustomIn' && e.key === 'Enter') applyCustomAgent();
       if (e.target.id === 'refCustomIn' && e.key === 'Enter') applyCustomReferer();
@@ -1380,5 +1443,5 @@ function createPanels(ax) {
     return many;
   }
 
-  return { open, hide, leave, close, isOpen, sync, openOnboarding, onImported, onInstalled, onSystem, importSoon, onReportInfo, onReported, onReportFile, bugSoon };
+  return { open, hide, leave, close, isOpen, sync, onProxy, openOnboarding, onImported, onInstalled, onSystem, importSoon, onReportInfo, onReported, onReportFile, bugSoon };
 }

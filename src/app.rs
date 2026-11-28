@@ -26,7 +26,7 @@ use tao::{
 use url::Url;
 use wry::{NewWindowResponse, RGBA, Rect, WebContext, WebView, WebViewBuilder};
 
-use crate::net::{After, Toggle};
+use crate::net::{After, Reconf, Toggle};
 use crate::{
     ai_panel::AiPanel,
     downloads::{self, DownloadEvent, Downloads, Status},
@@ -172,7 +172,12 @@ impl App {
         // Папку движок создал бы и сам, но на Linux — с открытыми правами.
         let _ = crate::storage::private_dir(&paths.webview_data());
         // Прокси движка решается до первого webview: у всех он обязан быть одинаковым.
-        let net = crate::net::TabProxy::start(&paths.root, settings.proxy_on, &events);
+        let net = crate::net::TabProxy::start(
+            &paths.root,
+            settings.proxy_on,
+            &settings.proxy_choice(),
+            &events,
+        );
         let mut context = WebContext::new(Some(paths.webview_data()));
         // Папки прежнего «прокси только для ИИ» больше никому не нужны.
         crate::storage::drop_ai_data(&paths.root);
@@ -1457,7 +1462,19 @@ impl App {
         }
     }
 
-    fn save_settings(&mut self, incoming: ipc::SettingsIn) {
+    fn save_settings(&mut self, mut incoming: ipc::SettingsIn) {
+        let old_choice = self.settings.proxy_choice();
+        let rejected = match incoming
+            .proxy_custom
+            .as_deref()
+            .map(crate::net::address::parse)
+        {
+            Some(Err(err)) => {
+                incoming.proxy_custom = None;
+                Some(format!("Прокси не применён: {err}"))
+            }
+            _ => None,
+        };
         let engine = incoming.search_engine;
         let (agent, referer) = (incoming.user_agent, incoming.referer);
         let sent_sites = incoming.no_sleep_sites.clone();
@@ -1476,7 +1493,7 @@ impl App {
         }
         // Свой адрес поиска без %s или не http(s) настройки заменили на DuckDuckGo,
         // негодные свой User-Agent и Referer — на «как есть».
-        let rejected = None
+        let rejected = rejected
             .or_else(|| {
                 (self.settings.search_engine != engine)
                     .then(|| "Свой адрес поиска не подошёл: нужен http(s) и %s".to_string())
@@ -1492,6 +1509,9 @@ impl App {
             });
         self.sync_tracking();
         self.sync_identity();
+        if self.settings.proxy_choice() != old_choice {
+            self.proxy_choice_changed();
+        }
         self.sync_adblock();
         if self.settings.no_sleep_sites != old_sites {
             self.sites_changed();
@@ -1516,12 +1536,39 @@ impl App {
 
     // ---------- прокси (WARP) ----------
 
+    /// «Настройки → Прокси»: другой источник, адрес своего прокси или IPv6 в WARP.
+    fn proxy_choice_changed(&mut self) {
+        let choice = self.settings.proxy_choice();
+        match self.net.reconfigure(&choice, self.settings.proxy_on) {
+            Reconf::Applied => {}
+            Reconf::Restart => {
+                // Прокси движку дают только при запуске: окошко щита скажет
+                // «Перезапускаю Axiom», потом окно закроется и откроется снова.
+                self.send(&ToUi::Toast {
+                    text: "Axiom перезапустится, чтобы подключить прокси",
+                });
+                self.restart_soon();
+            }
+        }
+        self.push_proxy();
+    }
+
+    /// Закрыть окно через полторы секунды и запустить Axiom заново.
+    fn restart_soon(&mut self) {
+        self.restart = true;
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            let _ = events.send_event(UserEvent::Quit);
+        });
+    }
+
     /// Кнопка на панели.
     fn toggle_proxy(&mut self, on: bool) {
         match self.net.set_on(on) {
             Toggle::Changed => {
                 // AXIOM_PROXY — на один запуск: его «включён» не сохраняем.
-                if !self.net.is_custom() {
+                if !self.net.is_env() {
                     self.settings.proxy_on = on;
                     self.persist_settings();
                 }
@@ -1558,12 +1605,7 @@ impl App {
                 // успевает сказать «Перезапускаю Axiom», потом окно закрывается.
                 self.settings.proxy_on = true;
                 self.persist_settings();
-                self.restart = true;
-                let events = self.events.clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(1500));
-                    let _ = events.send_event(UserEvent::Quit);
-                });
+                self.restart_soon();
             }
             After::Lost => self.send(&ToUi::Toast {
                 text: "WARP отключился — страницы не откроются, пока он не подключится снова или пока его не выключат",

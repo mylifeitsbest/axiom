@@ -64,8 +64,15 @@ pub struct Settings {
     /// Подсказки поисковой системы в адресной строке: набранное уходит в неё
     /// ещё до Enter (см. `suggest`, PRIVACY.md).
     pub search_suggest: bool,
-    /// Прокси (WARP) включён — кнопка на панели (см. `net`).
+    /// Прокси включён — кнопка на панели (см. `net`).
     pub proxy_on: bool,
+    /// Через что прокси: встроенный WARP или свой («Настройки → Прокси»).
+    #[serde(deserialize_with = "identity::lenient")]
+    pub proxy_mode: crate::net::Mode,
+    /// Адрес своего прокси: `socks5://host:port` или `http://host:port`.
+    pub proxy_custom: String,
+    /// IPv6 внутри туннеля WARP. Выключен: WARP у многих теряет IPv6, и сайты висят.
+    pub warp_ipv6: bool,
     /// Прежний «прокси только для ИИ»: читается, чтобы перенести адрес в `proxy`,
     /// и больше не записывается.
     #[serde(skip_serializing)]
@@ -136,6 +143,9 @@ impl Default for Settings {
             double_search: true,
             search_suggest: true,
             proxy_on: false,
+            proxy_mode: crate::net::Mode::Warp,
+            proxy_custom: String::new(),
+            warp_ipv6: false,
             ai_proxy: String::new(),
             moved_ai_proxy: false,
             ai_new_chat: true,
@@ -174,8 +184,33 @@ impl Settings {
         storage::write_json(&paths.root.join(FILE), self)
     }
 
+    /// Выбор прокси для `net`.
+    pub fn proxy_choice(&self) -> crate::net::Choice {
+        crate::net::Choice {
+            mode: self.proxy_mode,
+            custom: self.proxy_custom.clone(),
+            ipv6: self.warp_ipv6,
+        }
+    }
+
     /// Применяет присланные интерфейсом значения. Адрес прокси проверяется отдельно.
     pub fn apply(&mut self, incoming: SettingsIn) {
+        // Прокси: интерфейс без этих полей их не шлёт — тогда не трогаем.
+        // Адрес своего прокси приложение уже проверило.
+        if let Some(mode) = incoming.proxy_mode {
+            self.proxy_mode = mode;
+        }
+        if let Some(custom) = incoming.proxy_custom {
+            let custom = custom.trim().to_string();
+            // Вписали новый адрес своего прокси — его затем и вписали: включаем.
+            if !custom.is_empty() && custom != self.proxy_custom {
+                self.proxy_on = true;
+            }
+            self.proxy_custom = custom;
+        }
+        if let Some(on) = incoming.warp_ipv6 {
+            self.warp_ipv6 = on;
+        }
         self.appearance = incoming.appearance;
         self.search_engine = incoming.search_engine;
         self.search_custom = incoming.search_custom.trim().to_string();
@@ -311,6 +346,9 @@ impl Settings {
         // Прокси только для ИИ больше нет — его заменил WARP по кнопке. Сказать
         // об этом один раз; поле больше не записывается.
         self.moved_ai_proxy = !std::mem::take(&mut self.ai_proxy).trim().is_empty();
+        if crate::net::address::parse(&self.proxy_custom).is_err() {
+            self.proxy_custom.clear();
+        }
         if crate::ipc::parse_hex(&self.colors.window).is_none()
             || crate::ipc::parse_hex(&self.colors.page).is_none()
         {
@@ -518,6 +556,52 @@ mod tests {
         assert!(saved.get("moved_ai_proxy").is_none());
         let plain = serde_json::from_str::<Settings>(r#"{"ai_proxy":""}"#)?.sanitized();
         assert!(!plain.moved_ai_proxy && !plain.proxy_on);
+        Ok(())
+    }
+
+    #[test]
+    fn proxy_choice() -> serde_json::Result<()> {
+        use crate::net::Mode;
+        // Непонятный режим — WARP, а не потеря всех настроек; негодный адрес — забыт.
+        let file = r#"{"proxy_mode":"tor","proxy_custom":"ftp://x:1","sleep_minutes":30}"#;
+        let s = serde_json::from_str::<Settings>(file)?.sanitized();
+        assert_eq!(s.proxy_mode, Mode::Warp);
+        assert!(s.proxy_custom.is_empty());
+        assert_eq!(s.sleep_minutes, 30);
+        assert!(!s.warp_ipv6);
+
+        let with = |extra: serde_json::Value| -> serde_json::Result<SettingsIn> {
+            let mut v = serde_json::json!({
+                "appearance": {}, "double_search": true, "sleep_minutes": 5, "live_tabs": 3,
+            });
+            if let (Some(v), Some(extra)) = (v.as_object_mut(), extra.as_object()) {
+                v.extend(extra.clone());
+            }
+            serde_json::from_value(v)
+        };
+        let mut s = Settings::default();
+        s.apply(with(serde_json::json!({
+            "proxy_mode": "custom", "proxy_custom": " socks5://127.0.0.1:18080 "
+        }))?);
+        assert_eq!(s.proxy_mode, Mode::Custom);
+        assert_eq!(s.proxy_custom, "socks5://127.0.0.1:18080");
+        // Вписали адрес — его затем и вписали: включён.
+        assert!(s.proxy_on);
+        // Старый интерфейс без полей прокси их не трогает.
+        s.proxy_on = false;
+        s.apply(with(serde_json::json!({}))?);
+        assert_eq!(s.proxy_mode, Mode::Custom);
+        assert!(!s.proxy_on);
+        s.apply(with(
+            serde_json::json!({ "proxy_mode": "warp", "warp_ipv6": true }),
+        )?);
+        assert_eq!(s.proxy_mode, Mode::Warp);
+        assert!(s.warp_ipv6);
+        assert_eq!(
+            s.proxy_choice().custom,
+            "socks5://127.0.0.1:18080",
+            "адрес своего прокси хранится и при WARP"
+        );
         Ok(())
     }
 }

@@ -11,6 +11,9 @@
 //! - Процесс умирает вместе с Axiom, даже после вылета: на Windows его держит
 //!   объект задания (Job) с «убить при закрытии», на Linux — `PR_SET_PDEATHSIG`.
 //! - Не подключается по QUIC (UDP 443 закрыт) — пробуем HTTP/2 (TCP 443) и обратно.
+//! - IPv6 внутри туннеля по умолчанию выключен (`-S`): WARP у многих теряет IPv6-пакеты,
+//!   и соединение с IPv6-адресом сайта не падает, а висит до таймаута. Без IPv6 usque
+//!   сразу идёт по IPv4. DNS туннеля тогда тоже только по IPv4 (Quad9).
 
 use std::{
     fs,
@@ -405,7 +408,11 @@ pub struct Sidecar {
 
 impl Sidecar {
     /// Поднимает `usque` в фоне; `notify` слышит, подключился ли туннель.
-    pub fn start(root: &Path, notify: impl Fn(Tunnel) + Send + 'static) -> std::io::Result<Self> {
+    pub fn start(
+        root: &Path,
+        ipv6: bool,
+        notify: impl Fn(Tunnel) + Send + 'static,
+    ) -> std::io::Result<Self> {
         let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
             .local_addr()?
             .port();
@@ -418,6 +425,7 @@ impl Sidecar {
         let child = Arc::new(Mutex::new(None));
         let run = Run {
             root: root.to_path_buf(),
+            ipv6,
             upstream: upstream.clone(),
             stop: Arc::clone(&stop),
             child: Arc::clone(&child),
@@ -464,6 +472,8 @@ fn token() -> String {
 
 struct Run {
     root: PathBuf,
+    /// IPv6 внутри туннеля (настройка «IPv6 через WARP»).
+    ipv6: bool,
     upstream: Upstream,
     stop: Arc<AtomicBool>,
     child: Arc<Mutex<Option<Child>>>,
@@ -528,6 +538,9 @@ impl Run {
             .stderr(Stdio::piped());
         if http2 {
             cmd.arg("--http2");
+        }
+        if !self.ipv6 {
+            cmd.args(["-S", "-d", "9.9.9.9", "-d", "149.112.112.112"]);
         }
         let mut child = match cmd.spawn() {
             Ok(child) => child,

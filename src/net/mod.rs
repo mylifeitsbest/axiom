@@ -10,8 +10,9 @@
 //! ходит напрямую, как раньше, и релея нет вовсе. Прокси движку WebView2 на ходу
 //! не подсунуть — поэтому и нужен тот единственный перезапуск.
 //!
-//! `AXIOM_PROXY=socks5://…` подставляет вместо WARP свой прокси на один запуск —
-//! для проверок и скриптов.
+//! Вместо WARP можно выбрать свой прокси («Настройки → Прокси»): например, свой
+//! `usque socks` на `socks5://127.0.0.1:18080`. Кнопка включает и выключает его так же.
+//! `AXIOM_PROXY=socks5://…` подставляет свой прокси на один запуск — для проверок.
 //!
 //! Локальная сеть и сам компьютер (`localhost`, 192.168.…, 10.…) идут мимо прокси,
 //! как у WARP: роутер и домашний сервер открываются и с включённым прокси.
@@ -26,7 +27,7 @@ use std::{
     sync::{Mutex, OnceLock, PoisonError},
 };
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tao::event_loop::EventLoopProxy;
 
 pub use relay::Health;
@@ -105,14 +106,56 @@ pub enum WarpEvent {
     },
 }
 
+/// Через что идут вкладки, когда прокси включён («Настройки → Прокси»).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    /// Встроенный WARP (и он же, если в файле настроек непонятное значение).
+    #[default]
+    Warp,
+    /// Свой прокси по адресу.
+    Custom,
+}
+
+/// Выбор из настроек.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Choice {
+    pub mode: Mode,
+    /// Адрес своего прокси (проверенный).
+    pub custom: String,
+    /// IPv6 внутри туннеля WARP.
+    pub ipv6: bool,
+}
+
 /// Откуда прокси.
 enum Source {
     /// WARP ещё не поставлен: первое нажатие кнопки его ставит.
     Absent,
+    /// Выбран свой прокси, но адреса нет.
+    Unset,
     /// Свой WARP.
     Warp,
-    /// `AXIOM_PROXY` — на этот запуск, вместо WARP.
-    Custom { addr: String, route: Route },
+    /// Свой прокси: из настроек или из `AXIOM_PROXY` (`env`, на этот запуск).
+    Custom {
+        addr: String,
+        route: Route,
+        env: bool,
+    },
+}
+
+impl Source {
+    /// Нужен ли движку релей.
+    fn relayed(&self) -> bool {
+        matches!(self, Self::Warp | Self::Custom { .. })
+    }
+}
+
+/// Что сделали с новым выбором в настройках.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Reconf {
+    Applied,
+    /// Движок запущен без релея: Axiom перезапускается.
+    Restart,
 }
 
 /// Установка WARP.
@@ -161,6 +204,8 @@ pub struct TabProxy {
     setup: Setup,
     /// WARP поставлен, Axiom вот-вот перезапустится.
     restarting: bool,
+    /// IPv6 внутри туннеля WARP.
+    ipv6: bool,
 }
 
 /// Состояние для кнопки и её окошка.
@@ -176,10 +221,12 @@ pub struct View<'a> {
     pub step: Option<&'static str>,
     /// Что пошло не так при установке.
     pub error: Option<&'a str>,
-    /// `warp` или `custom` (`AXIOM_PROXY`).
+    /// `warp` или `custom`.
     pub kind: &'static str,
-    /// Адрес прокси из `AXIOM_PROXY`.
+    /// Адрес своего прокси.
     pub addr: &'a str,
+    /// Свой прокси задан переменной `AXIOM_PROXY`: настройки на этот запуск не действуют.
+    pub env: bool,
     /// Под эту систему есть WARP.
     pub supported: bool,
 }
@@ -190,39 +237,50 @@ fn send(events: &EventLoopProxy<UserEvent>, event: WarpEvent) {
 
 impl TabProxy {
     /// До первого webview: решает, с каким прокси запустится движок.
-    pub fn start(root: &Path, saved_on: bool, events: &EventLoopProxy<UserEvent>) -> Self {
-        let custom = std::env::var("AXIOM_PROXY")
+    pub fn start(
+        root: &Path,
+        saved_on: bool,
+        choice: &Choice,
+        events: &EventLoopProxy<UserEvent>,
+    ) -> Self {
+        let env = std::env::var("AXIOM_PROXY")
             .ok()
             .map(|raw| raw.trim().to_string())
             .filter(|raw| !raw.is_empty())
             .and_then(|raw| match address::parse(&raw) {
-                Ok(Some(route)) => Some(Source::Custom { addr: raw, route }),
+                Ok(Some(route)) => Some(Source::Custom {
+                    addr: raw,
+                    route,
+                    env: true,
+                }),
                 _ => {
-                    eprintln!("AXIOM_PROXY не подошёл ({raw}) — берём WARP");
+                    eprintln!("AXIOM_PROXY не подошёл ({raw}) — берём настройки");
                     None
                 }
             });
-        let (source, on) = match custom {
-            Some(custom) => (custom, true),
-            None if warp::installed(root) => (Source::Warp, saved_on),
-            None => (Source::Absent, false),
+        let (source, on) = match env {
+            Some(env) => (env, true),
+            None => {
+                let source = Self::source_for(root, choice);
+                let on = saved_on && source.relayed();
+                (source, on)
+            }
         };
-        let relay = match source {
-            Source::Absent => None,
-            _ => {
-                let events = Mutex::new(events.clone());
-                let notify = move |health| {
-                    let events = events.lock().unwrap_or_else(PoisonError::into_inner);
-                    let _ = events.send_event(UserEvent::Proxy(health));
-                };
-                match Relay::start(Route::Direct, notify) {
-                    Ok(relay) => Some(relay),
-                    Err(err) => {
-                        eprintln!("прокси: релей не запустился, вкладки идут напрямую: {err}");
-                        None
-                    }
+        let relay = if source.relayed() {
+            let events = Mutex::new(events.clone());
+            let notify = move |health| {
+                let events = events.lock().unwrap_or_else(PoisonError::into_inner);
+                let _ = events.send_event(UserEvent::Proxy(health));
+            };
+            match Relay::start(Route::Direct, notify) {
+                Ok(relay) => Some(relay),
+                Err(err) => {
+                    eprintln!("прокси: релей не запустился, вкладки идут напрямую: {err}");
+                    None
                 }
             }
+        } else {
+            None
         };
         let _ = ENGINE.set(relay.as_ref().map(Relay::addr));
         let mut proxy = Self {
@@ -236,19 +294,63 @@ impl TabProxy {
             tunnel: Tunnel::Connecting,
             setup: Setup::Idle,
             restarting: false,
+            ipv6: choice.ipv6,
         };
         proxy.engage();
         proxy
     }
 
+    fn source_for(root: &Path, choice: &Choice) -> Source {
+        match choice.mode {
+            Mode::Warp if warp::installed(root) => Source::Warp,
+            Mode::Warp => Source::Absent,
+            Mode::Custom => match address::parse(&choice.custom) {
+                Ok(Some(route)) => Source::Custom {
+                    addr: choice.custom.clone(),
+                    route,
+                    env: false,
+                },
+                _ => Source::Unset,
+            },
+        }
+    }
+
+    /// Новый выбор в «Настройки → Прокси». `on` — включён ли прокси по настройкам.
+    pub fn reconfigure(&mut self, choice: &Choice, on: bool) -> Reconf {
+        if matches!(self.source, Source::Custom { env: true, .. }) {
+            return Reconf::Applied;
+        }
+        if self.ipv6 != choice.ipv6 {
+            self.ipv6 = choice.ipv6;
+            // Запущенный WARP поднимется заново с новым IPv6.
+            self.sidecar = None;
+        }
+        let source = Self::source_for(&self.root, choice);
+        if source.relayed() && self.relay.is_none() {
+            self.source = source;
+            self.on = on;
+            self.restarting = true;
+            return Reconf::Restart;
+        }
+        self.on = on && source.relayed();
+        self.source = source;
+        self.engage();
+        Reconf::Applied
+    }
+
     /// Трафик сейчас идёт через прокси.
     pub fn active(&self) -> bool {
-        self.on && self.relay.is_some() && !matches!(self.source, Source::Absent)
+        self.on && self.relay.is_some() && self.source.relayed()
+    }
+
+    /// Свой прокси (из настроек или `AXIOM_PROXY`).
+    pub fn is_custom(&self) -> bool {
+        matches!(self.source, Source::Custom { .. })
     }
 
     /// Прокси из `AXIOM_PROXY`: его «включён» не сохраняется.
-    pub fn is_custom(&self) -> bool {
-        matches!(self.source, Source::Custom { .. })
+    pub fn is_env(&self) -> bool {
+        matches!(self.source, Source::Custom { env: true, .. })
     }
 
     /// Куда идут вкладки — для сообщений.
@@ -261,7 +363,7 @@ impl TabProxy {
 
     /// Нажатие кнопки.
     pub fn set_on(&mut self, on: bool) -> Toggle {
-        if matches!(self.source, Source::Absent) {
+        if matches!(self.source, Source::Absent | Source::Unset) {
             return if on { Toggle::NeedsSetup } else { Toggle::Same };
         }
         if self.relay.is_none() {
@@ -289,7 +391,7 @@ impl TabProxy {
                         let events = events.lock().unwrap_or_else(PoisonError::into_inner);
                         send(&events, WarpEvent::Tunnel { run, tunnel });
                     };
-                    match warp::Sidecar::start(&self.root, notify) {
+                    match warp::Sidecar::start(&self.root, self.ipv6, notify) {
                         Ok(sidecar) => self.sidecar = Some(sidecar),
                         Err(err) => {
                             eprintln!("warp: не запустился: {err}");
@@ -392,6 +494,7 @@ impl TabProxy {
         let health = self.relay.as_ref().map(Relay::health);
         let state = match (&self.source, &self.setup) {
             _ if self.restarting => "restarting",
+            (Source::Unset, _) => "unset",
             (Source::Absent, Setup::Running(_)) => "installing",
             (Source::Absent, Setup::Failed(_)) => "failed",
             (Source::Absent, Setup::Idle) => "absent",
@@ -414,18 +517,20 @@ impl TabProxy {
             Setup::Failed(err) => (None, Some(err.as_str())),
             Setup::Idle => (None, None),
         };
-        let (kind, addr) = match &self.source {
-            Source::Custom { addr, .. } => ("custom", addr.as_str()),
-            _ => ("warp", ""),
+        let (kind, addr, env) = match &self.source {
+            Source::Custom { addr, env, .. } => ("custom", addr.as_str(), *env),
+            Source::Unset => ("custom", "", false),
+            _ => ("warp", "", false),
         };
         View {
-            ready: !matches!(self.source, Source::Absent) && self.relay.is_some(),
+            ready: self.source.relayed() && self.relay.is_some(),
             on: self.on,
             state,
             step,
             error,
             kind,
             addr,
+            env,
             supported: warp::supported() || self.is_custom(),
         }
     }

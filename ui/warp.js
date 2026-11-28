@@ -12,7 +12,7 @@ function createWarp(ax) {
   const TERMS = 'https://www.cloudflare.com/application/terms/';
   const PRIVACY = 'https://www.cloudflare.com/application/privacypolicy/';
 
-  let V = { ready: false, on: false, state: 'absent', step: null, error: null, kind: 'warp', addr: '', supported: true };
+  let V = { ready: false, on: false, state: 'absent', step: null, error: null, kind: 'warp', addr: '', env: false, supported: true };
 
   const custom = () => V.kind === 'custom';
   const via = () => (custom() ? V.addr.replace(/^[a-z0-9]+:\/\//i, '') : 'Cloudflare WARP');
@@ -27,6 +27,7 @@ function createWarp(ax) {
     btn.setAttribute('aria-pressed', String(on));
     btn.title = ({
       absent: 'Прокси WARP: сайты увидят адрес Cloudflare, а не ваш. Нажмите, чтобы включить',
+      unset: 'Свой прокси не задан — нажмите, чтобы открыть настройки',
       failed: 'WARP не поставился — нажмите, чтобы попробовать ещё раз',
       installing: 'Готовлю WARP…',
       restarting: 'Перезапускаю Axiom…',
@@ -85,9 +86,10 @@ function createWarp(ax) {
 
   const HEAD = {
     absent: ['WARP — прокси одной кнопкой', 'Бесплатно, от Cloudflare. Сайты увидят их адрес, а не ваш'],
+    unset: ['Свой прокси не задан', 'Впишите его адрес в настройках — или выберите там WARP'],
     failed: ['WARP не поставился', ''],
     installing: ['Готовлю WARP…', ''],
-    restarting: ['WARP готов', 'Перезапускаю Axiom — вкладки останутся'],
+    restarting: ['Подключаю прокси', 'Перезапускаю Axiom — вкладки останутся'],
     restart: ['Нужен перезапуск', 'Прокси заработает, когда Axiom запустится снова'],
     off: ['Прокси выключен', 'Вкладки идут напрямую'],
     connecting: ['Прокси включается…', 'Секунду — соединяюсь'],
@@ -117,9 +119,10 @@ function createWarp(ax) {
         <button class="btn primary netc-go" data-net="setup">${s === 'failed' ? 'Попробовать ещё раз' : 'Включить WARP'}</button>
         <p class="netc-fine">Нажимая «Включить», вы принимаете <button class="netc-a" data-url="${TERMS}">условия</button> и <button class="netc-a" data-url="${PRIVACY}">политику конфиденциальности</button> Cloudflare WARP.</p>`
         : '<p class="netc-text">WARP пока есть только для Windows и Linux на x64 и ARM64.</p>') : ''}
+      ${s === 'unset' ? '<button class="btn primary netc-go" data-net="settings">Открыть настройки прокси</button>' : ''}
       ${V.ready ? `
         <label class="trp-row netc-row"><span class="pm-name">Прокси для всех вкладок</span><input type="checkbox" class="tg" data-net="toggle" ${V.on ? 'checked' : ''} ${s === 'restart' ? 'disabled' : ''}></label>
-        <div class="pm-foot"><span class="netc-note">Локальная сеть — напрямую</span>${custom() ? '' : `<button class="lnk" data-url="${TERMS}">Условия Cloudflare</button>`}</div>` : ''}`;
+        <div class="pm-foot"><span class="netc-note">Локальная сеть — напрямую</span><button class="lnk" data-net="settings">Настройки прокси</button></div>` : ''}`;
   }
 
   function place() {
@@ -158,6 +161,7 @@ function createWarp(ax) {
   card.addEventListener('click', (e) => {
     const link = e.target.closest('[data-url]');
     if (link) { close(); ax.send({ cmd: 'new_tab', input: link.dataset.url }); return; }
+    if (e.target.closest('[data-net=settings]')) { close(); ax.openSettings('proxy'); return; }
     const go = e.target.closest('[data-net=setup]');
     if (go) {
       V = { ...V, state: 'installing', step: 'download', error: null };
@@ -190,7 +194,7 @@ function createWarp(ax) {
     const was = V.state;
     V = {
       ready: !!m.ready, on: !!m.on, state: String(m.state || 'absent'), step: m.step || null,
-      error: m.error || null, kind: m.kind === 'custom' ? 'custom' : 'warp', addr: String(m.addr || ''),
+      error: m.error || null, kind: m.kind === 'custom' ? 'custom' : 'warp', addr: String(m.addr || ''), env: !!m.env,
       supported: m.supported !== false,
     };
     renderBtn();

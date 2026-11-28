@@ -36,6 +36,7 @@ impl IpcError {
             }
             Self::Invalid("input" | "query" | "report") => Some("Слишком длинный текст"),
             Self::Invalid("report_empty") => Some("Опишите, что не работает"),
+            Self::Invalid("proxy") => Some("Слишком длинный адрес прокси"),
             _ => None,
         }
     }
@@ -173,6 +174,14 @@ pub struct SettingsIn {
     /// Отрисовка страниц на Linux. Нет поля — не менять.
     #[serde(default)]
     pub gpu: Option<crate::system::gpu::Gpu>,
+    /// Прокси: через что, адрес своего (проверяет приложение) и IPv6 в WARP.
+    /// Нет поля — не менять.
+    #[serde(default, deserialize_with = "crate::tabs::identity::lenient")]
+    pub proxy_mode: Option<crate::net::Mode>,
+    #[serde(default)]
+    pub proxy_custom: Option<String>,
+    #[serde(default)]
+    pub warp_ipv6: Option<bool>,
     /// Подмена User-Agent и Referer; нет поля — не менять, неизвестный выбор — тоже.
     #[serde(default, deserialize_with = "crate::tabs::identity::lenient")]
     pub user_agent: Option<crate::tabs::identity::Agent>,
@@ -591,6 +600,9 @@ fn validate(cmd: &UiCmd) -> Result<(), IpcError> {
                 crate::tabs::omnibox::MAX_TEMPLATE,
                 "search",
             )?;
+            if let Some(custom) = &settings.proxy_custom {
+                short(custom, 512, "proxy")?;
+            }
             // С запасом на пробелы по краям: точную проверку делают настройки.
             if let Some(ua) = &settings.user_agent_custom {
                 short(ua, 2 * crate::tabs::identity::MAX_AGENT, "user_agent")?;

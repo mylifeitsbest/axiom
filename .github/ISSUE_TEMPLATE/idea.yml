@@ -1,0 +1,21 @@
+name: Идея или задача
+description: Новая возможность, улучшение или задача в работу
+labels: [enhancement]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: Что сделать
+      description: Что должно появиться или поменяться — так, как это увидит человек в браузере.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Зачем
+      description: Какую проблему это решает, кому и когда пригодится.
+  - type: textarea
+    id: how
+    attributes:
+      label: Как сделать и что учесть
+      description: Если уже есть мысли — где в коде, что может сломаться, как проверить, что всё работает. Можно оставить пустым.

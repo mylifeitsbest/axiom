@@ -268,6 +268,10 @@ assets/            логотип, иконка и скрипт, который 
 - [ ] macOS пока не поддерживается сборками.
 - [x] Свой репозиторий APT и pacman для обновлений через `apt upgrade` и `pacman -Syu`.
 
+## Участие в разработке
+
+Ошибки, идеи и вся работа над браузером — в открытых [Issues](https://github.com/mylifeitsbest/axiom/issues). Как мы работаем: [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Лицензия
 
 [MIT](LICENSE).

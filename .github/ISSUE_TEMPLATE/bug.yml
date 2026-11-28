@@ -1,0 +1,49 @@
+name: Ошибка
+description: Что-то сломалось или работает не так, как должно
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Спасибо, что пишете! Нашли уязвимость — не пишите сюда, это открытая страница: как сообщить, сказано в [SECURITY.md](https://github.com/mylifeitsbest/axiom/blob/main/SECURITY.md#нашли-уязвимость).
+  - type: textarea
+    id: what
+    attributes:
+      label: Что случилось
+      description: Что вы делали, что произошло и что ожидали увидеть. Снимок экрана или видео можно перетащить прямо сюда.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Как повторить
+      description: По шагам, если получается. Если ошибка бывает только иногда, так и напишите.
+      placeholder: |
+        1. Открыть …
+        2. Нажать …
+        3. …
+  - type: input
+    id: version
+    attributes:
+      label: Версия Axiom
+      description: Внизу «Настройки → Система», например 0.6.3 или 0.6.3-beta.412
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Система
+      options:
+        - Windows 11
+        - Windows 10
+        - Ubuntu, Debian, Kali
+        - Arch, Manjaro, EndeavourOS
+        - Другой Linux
+        - macOS
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: Ещё что-нибудь
+      description: Журнал, сайт, на котором ломается, прокси или VPN, что угодно ещё, что может помочь. Адреса с личными данными лучше не вставлять.

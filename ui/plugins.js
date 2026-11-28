@@ -13,7 +13,6 @@ function createPlugins(ax) {
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
   const { esc } = ax;
-  const setOverlay = typeof ax.setOverlay === 'function' ? ax.setOverlay : () => {};
   const sheet = $('#sheet');
   const bar = $('#plActs');
   const noteEl = $('#pnote');
@@ -214,11 +213,7 @@ function createPlugins(ax) {
     clearTimeout(noteTimer);
     noteEl.textContent = String(text ?? '');
     noteEl.classList.add('on');
-    setOverlay('plugin-note', true);
-    noteTimer = setTimeout(() => {
-      noteEl.classList.remove('on');
-      setOverlay('plugin-note', false);
-    }, 4200);
+    noteTimer = setTimeout(() => noteEl.classList.remove('on'), 4200);
   }
 
   function setValue(el, value) {

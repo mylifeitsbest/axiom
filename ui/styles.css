@@ -1157,9 +1157,13 @@ button.trp-row .i{width:15px;height:15px;color:var(--t2)}
 .note .lnk:hover{background:none;color:var(--acc)}
 .pl-acts{display:flex;gap:1px}
 .pl-acts[hidden]{display:none}
-/* Сообщение плагина (кнопка на панели): полным текстом внизу окна, поверх страницы. */
-.pnote{position:fixed;left:50%;bottom:18px;z-index:30;max-width:min(620px,calc(100vw - 32px));padding:9px 14px;border-radius:10px;background:var(--s2);color:var(--t1);font-size:13px;line-height:1.35;overflow-wrap:anywhere;box-shadow:0 8px 28px rgba(0,0,0,.32),inset 0 0 0 1px var(--line);opacity:0;visibility:hidden;pointer-events:none;transform:translate(-50%,10px);transition:opacity calc(140ms*var(--k)) var(--e),transform calc(140ms*var(--k)) var(--e),visibility 0s calc(140ms*var(--k))}
+/* Сообщение плагина (кнопка на панели): только в хроме — страницу не прячет. */
+.pnote{position:fixed;left:50%;top:var(--gap);z-index:30;max-width:min(720px,calc(100vw - 32px));height:32px;padding:0 14px;border-radius:10px;background:var(--s2);color:var(--t1);font:13px/32px var(--font);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:0 8px 28px rgba(0,0,0,.32),inset 0 0 0 1px var(--line);opacity:0;visibility:hidden;pointer-events:none;transform:translate(-50%,-6px);transition:opacity calc(140ms*var(--k)) var(--e),transform calc(140ms*var(--k)) var(--e),visibility 0s calc(140ms*var(--k))}
 .pnote.on{opacity:1;visibility:visible;transform:translate(-50%,0);transition:opacity calc(120ms*var(--k)) var(--e),transform calc(120ms*var(--k)) var(--e),visibility 0s}
+.app[data-bar=bottom]:not([data-layout=side]) .pnote{top:auto;bottom:var(--gap);transform:translate(-50%,6px)}
+.app[data-bar=bottom]:not([data-layout=side]) .pnote.on{transform:translate(-50%,0)}
+.app[data-layout=side] .pnote{left:var(--gap);top:auto;bottom:var(--gap);width:var(--side-w);max-width:none;height:auto;min-height:32px;padding:8px 12px;font:13px/1.35 var(--font);white-space:normal;overflow-wrap:anywhere;text-align:left;transform:translate(0,6px)}
+.app[data-layout=side] .pnote.on{transform:translate(0,0)}
 .pl-bi{display:grid;place-items:center;width:18px;height:18px;font-weight:700;font-size:11px;line-height:1}
 .pl-bi img{width:18px;height:18px;object-fit:contain}
 .pl-bi.letter{border-radius:5px;background:color-mix(in oklab,var(--acc) 20%,transparent);color:var(--acc)}

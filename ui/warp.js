@@ -55,7 +55,7 @@ function createWarp(ax) {
       // Сразу видно нажатие; настоящее состояние Rust пришлёт следом.
       V = { ...V, on: !V.on, state: V.on ? 'off' : 'connecting' };
       renderBtn();
-      if (cardOpen()) fillCard();
+      if (cardOpen()) refresh();
       flip();
       ax.send({ cmd: 'proxy', on: V.on });
       return;
@@ -85,7 +85,7 @@ function createWarp(ax) {
   };
 
   const HEAD = {
-    absent: ['WARP — прокси одной кнопкой', 'Бесплатно, от Cloudflare. Сайты увидят их адрес, а не ваш'],
+    absent: ['WARP от Cloudflare', 'Бесплатный прокси одной кнопкой'],
     unset: ['Свой прокси не задан', 'Впишите его адрес в настройках — или выберите там WARP'],
     failed: ['WARP не поставился', ''],
     installing: ['Готовлю WARP…', ''],
@@ -115,14 +115,26 @@ function createWarp(ax) {
         <span class="trp-t"><b>${ax.esc(title)}</b><small>${ax.esc(subText)}</small></span></div>
       ${busy ? '<i class="netc-bar"></i>' : ''}
       ${setup ? (V.supported ? `
-        <p class="netc-text">Axiom один раз скачает usque — клиент WARP — и перезапустится, вкладки останутся. Дальше щит включает и выключает прокси сразу. Локальная сеть и localhost — всегда напрямую.</p>
+        <div class="netc-list">
+          <span>${icon('globe')}Сайты видят адрес Cloudflare, а не ваш</span>
+          <span>${icon('download')}Один раз скачается клиент WARP — 5 МБ</span>
+          <span>${icon('reload')}Axiom перезапустится, вкладки останутся</span>
+        </div>
         <button class="btn primary netc-go" data-net="setup">${s === 'failed' ? 'Попробовать ещё раз' : 'Включить WARP'}</button>
-        <p class="netc-fine">Нажимая «Включить», вы принимаете <button class="netc-a" data-url="${TERMS}">условия</button> и <button class="netc-a" data-url="${PRIVACY}">политику конфиденциальности</button> Cloudflare WARP.</p>`
+        <p class="netc-fine">Нажимая, вы принимаете <button class="netc-a" data-url="${TERMS}">условия</button> и <button class="netc-a" data-url="${PRIVACY}">политику конфиденциальности</button> Cloudflare</p>`
         : '<p class="netc-text">WARP пока есть только для Windows и Linux на x64 и ARM64.</p>') : ''}
       ${s === 'unset' ? '<button class="btn primary netc-go" data-net="settings">Открыть настройки прокси</button>' : ''}
       ${V.ready ? `
         <label class="trp-row netc-row"><span class="pm-name">Прокси для всех вкладок</span><input type="checkbox" class="tg" data-net="toggle" ${V.on ? 'checked' : ''} ${s === 'restart' ? 'disabled' : ''}></label>
         <div class="pm-foot"><span class="netc-note">Локальная сеть — напрямую</span><button class="lnk" data-net="settings">Настройки прокси</button></div>` : ''}`;
+  }
+
+  // Содержимое поменялось — окошко другой высоты: место и дыра в странице — заново.
+  function refresh() {
+    fillCard();
+    if (!cardOpen() || card.dataset.closing) return;
+    place();
+    sendHole(holeRect());
   }
 
   function place() {
@@ -166,7 +178,7 @@ function createWarp(ax) {
     if (go) {
       V = { ...V, state: 'installing', step: 'download', error: null };
       renderBtn();
-      fillCard();
+      refresh();
       ax.send({ cmd: 'proxy_setup' });
     }
   });
@@ -177,7 +189,7 @@ function createWarp(ax) {
     renderBtn();
     flip();
     ax.send({ cmd: 'proxy', on });
-    fillCard();
+    refresh();
   });
   document.addEventListener('mousedown', (e) => {
     if (cardOpen() && !e.target.closest('#netc') && !e.target.closest('#netBtn')) close();
@@ -198,10 +210,7 @@ function createWarp(ax) {
       supported: m.supported !== false,
     };
     renderBtn();
-    if (cardOpen() && !card.dataset.closing) {
-      fillCard();
-      requestAnimationFrame(() => { place(); sendHole(holeRect()); });
-    }
+    if (cardOpen() && !card.dataset.closing) refresh();
     // Поставили WARP, пока окошко было закрыто, — показать, что идёт перезапуск.
     if (V.state === 'restarting' && was !== 'restarting') openCard();
   }

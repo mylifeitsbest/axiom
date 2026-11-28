@@ -649,6 +649,14 @@ kbd{display:inline-grid;place-items:center;min-width:24px;height:22px;padding:0 
 .app.no-net-btn #netBtn{display:none}
 
 /* ---------- окошко прокси (WARP) ---------- */
+/* Как у окошка блокировки: под ним в странице прорезана дыра ровно по нему, поэтому
+   окошко появляется без сдвига и масштаба (иначе дыра и окошко не совпали бы). */
+.dlp.netc,.dlp.netc.on{padding:12px 6px 8px;transform:none;transition:none}
+.netc.on>*{animation:rise var(--d2) var(--e) both}
+.netc.on>:nth-child(n+2){animation-delay:calc(30ms*var(--k))}
+.netc-list{display:flex;flex-direction:column;gap:7px;margin:12px 8px 0;color:var(--t2)}
+.netc-list span{display:flex;align-items:flex-start;gap:9px;line-height:1.35}
+.netc-list .i{width:15px;height:15px;flex:none;margin-top:1px;color:var(--t3)}
 .netc.bad .trp-ic{background:color-mix(in oklab,#e5484d 16%,transparent);color:#e5484d}
 .netc-text{margin:10px 8px 0;color:var(--t2);line-height:1.45}
 .netc-go{display:flex;justify-content:center;width:calc(100% - 16px);margin:12px 8px 0}

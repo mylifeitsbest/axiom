@@ -477,6 +477,9 @@ impl App {
                 self.net.begin_setup();
                 self.push_proxy();
             }
+            UiCmd::WarpLog => self.send(&ToUi::WarpLog {
+                text: self.net.warp_log(),
+            }),
             UiCmd::SettingsLeft => self.settings_left(),
             UiCmd::OpenHistory => self.open_history(),
             UiCmd::History { q, offset, limit } => self.send_history(&q, offset, limit),

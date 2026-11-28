@@ -146,7 +146,11 @@
   const ab = createAdblock({ esc, send, isPage, activeTab: () => activeTab(), tabs: () => S.tabs, openSettings: (s) => openSettings(s), closeZoom: () => { zm.close(); wp.close(); } });
 
   // ---------- прокси WARP (ui/warp.js) ----------
-  const wp = createWarp({ esc, send, closeOthers: () => { zm.close(); ab.close(); }, openSettings: (s) => openSettings(s) });
+  const wp = createWarp({
+    esc, send, closeOthers: () => { zm.close(); ab.close(); }, openSettings: (s) => openSettings(s),
+    copyText: (t) => copyText(t), toast: (t) => toast(t),
+    report: () => { panels.bugSoon(); openSettings('system'); },
+  });
 
   // ---------- иконки и фавиконки ----------
   const fillIcons = (scope = document) => $$('[data-i]', scope).forEach((el) => { el.innerHTML = icon(el.dataset.i); });
@@ -1335,6 +1339,7 @@
       if (!sugNav) renderSug();
     },
     proxy(m) { wp.onState(m); panels.onProxy(m); },
+    warp_log(m) { wp.onLog(m); },
     hotkey(m) { hotkey(m.action); },
     find(m) { omni.classList.toggle('nf', !m.found); },
     toast(m) { toast(m.text); },

@@ -16,7 +16,15 @@
 //!   без zapret, root и nfqueue. `AXIOM_DPI=off` выключает релей для проверок.
 //! - IPv6 внутри туннеля по умолчанию выключен (`-S`): WARP у многих теряет IPv6-пакеты,
 //!   и соединение с IPv6-адресом сайта не падает, а висит до таймаута. Без IPv6 usque
-//!   сразу идёт по IPv4. DNS туннеля тогда тоже только по IPv4 (Quad9).
+//!   сразу идёт по IPv4. DNS туннеля тогда тоже только по IPv4 (Quad9). Включили IPv6,
+//!   а проверка туннеля не прошла — на этот запуск WARP сам возвращается к IPv4.
+//! - «Connected to MASQUE server» ещё не значит, что данные идут: DPI может пропустить
+//!   рукопожатие и оборвать поток после ~16 КБ. Поэтому после подключения Axiom
+//!   скачивает через туннель 256 КБ с `speed.cloudflare.com` (тот же Cloudflare).
+//!   Не вышло — следующая стратегия ciadpi; рабочая запоминается в `warp/dpi-strategy`.
+//! - Без zapret GitHub и регистрация WARP тоже могут не открываться: скачивание идёт
+//!   сначала напрямую, потом через ciadpi, потом через собственный TLS-split релея;
+//!   регистрация — так же. Каждая попытка с причиной неудачи пишется в журнал.
 
 use std::{
     fs,
@@ -26,7 +34,7 @@ use std::{
     process::{Child, ChildStderr, Command, Stdio},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -133,37 +141,248 @@ fn config(root: &Path) -> PathBuf {
 }
 
 /// Локальный ByeDPI/ciadpi: `AXIOM_CIADPI` или `warp/ciadpi` рядом с usque.
-/// Пока это локальный файл для теста; закреплённую загрузку добавим отдельно.
 fn ciadpi(root: &Path) -> Option<PathBuf> {
-    let name = if cfg!(windows) {
-        "ciadpi.exe"
-    } else {
-        "ciadpi"
-    };
     std::env::var_os("AXIOM_CIADPI")
         .map(PathBuf::from)
         .filter(|p| p.is_file())
         .or_else(|| {
-            let path = dir(root).join(name);
+            let path = dir(root).join(CIADPI_EXE);
             path.is_file().then_some(path)
         })
 }
 
-/// Поднимает ciadpi на случайном порту. Он делает fake/split, а наш релей
-/// только подменяет authority на endpoint и ходит к нему через SOCKS ciadpi.
-fn start_ciadpi(root: &Path) -> Option<(Child, SocketAddr)> {
-    let exe = ciadpi(root)?;
-    let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .ok()?
-        .local_addr()
-        .ok()?
-        .port();
-    let mut cmd = Command::new(exe);
-    cmd.args(["-i", "127.0.0.1", "-p"])
-        .arg(port.to_string())
-        .args(["--fake", "-1", "--ttl", "8", "--fake-sni", "www.google.com"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
+/// Стратегия ciadpi: имя для журнала и аргументы.
+struct Strategy {
+    name: &'static str,
+    args: &'static [&'static str],
+}
+
+/// Стратегии по порядку. Fake с «разрешённым» SNI нужен против обрыва потока к
+/// Cloudflare после ~16 КБ; одного split хватает лишь против блокировки по SNI.
+/// Порядок и сами наборы — из README ByeDPI: на Linux fake надёжнее всего с TTL
+/// или md5sig, на Windows — вместе с disorder (fake там бывает нестабилен).
+#[cfg(not(windows))]
+const STRATEGIES: &[Strategy] = &[
+    Strategy {
+        name: "fake-ttl8",
+        args: &["--fake", "-1", "--ttl", "8", "--fake-sni", "www.google.com"],
+    },
+    Strategy {
+        name: "fake-md5sig",
+        args: &["--fake", "-1", "--md5sig", "--fake-sni", "www.google.com"],
+    },
+    Strategy {
+        name: "disorder-fake",
+        args: &[
+            "--disorder",
+            "1",
+            "--fake",
+            "-1",
+            "--fake-sni",
+            "www.google.com",
+        ],
+    },
+    Strategy {
+        name: "fake-ttl4",
+        args: &["--fake", "-1", "--ttl", "4", "--fake-sni", "www.google.com"],
+    },
+    Strategy {
+        name: "disorder-tlsrec",
+        args: &["--disorder", "1", "--tlsrec", "1+s"],
+    },
+];
+
+#[cfg(windows)]
+const STRATEGIES: &[Strategy] = &[
+    Strategy {
+        name: "disorder-fake",
+        args: &[
+            "--disorder",
+            "1",
+            "--fake",
+            "-1",
+            "--fake-sni",
+            "www.google.com",
+        ],
+    },
+    Strategy {
+        name: "split-disorder-fake",
+        args: &[
+            "--split",
+            "1+s",
+            "--disorder",
+            "3+s",
+            "--fake",
+            "-1",
+            "--ttl",
+            "5",
+            "--fake-sni",
+            "www.google.com",
+        ],
+    },
+    Strategy {
+        name: "fake-ttl8",
+        args: &["--fake", "-1", "--ttl", "8", "--fake-sni", "www.google.com"],
+    },
+    Strategy {
+        name: "split-disorder-tlsrec",
+        args: &["--split", "1+s", "--disorder", "3+s", "--tlsrec", "3+s"],
+    },
+];
+
+/// Где помним стратегию, с которой туннель прошёл проверку.
+fn saved_strategy(root: &Path) -> PathBuf {
+    dir(root).join("dpi-strategy")
+}
+
+/// Запущенный ciadpi со сменой стратегии. Убит, когда объект уничтожен.
+struct Engine {
+    root: PathBuf,
+    exe: PathBuf,
+    index: usize,
+    /// Сколько стратегий подряд уже не подошло.
+    tried: usize,
+    child: Option<Child>,
+    slot: dpi::EngineSlot,
+}
+
+impl Engine {
+    /// `None` — ciadpi нет (не скачался или нет сборки под систему).
+    fn new(root: &Path) -> Option<Self> {
+        let exe = ciadpi(root)?;
+        let saved = fs::read_to_string(saved_strategy(root)).unwrap_or_default();
+        let index = STRATEGIES
+            .iter()
+            .position(|s| s.name == saved.trim())
+            .unwrap_or(0);
+        Some(Self {
+            root: root.to_path_buf(),
+            exe,
+            index,
+            tried: 0,
+            child: None,
+            slot: dpi::no_engine(),
+        })
+    }
+
+    fn name(&self) -> &'static str {
+        STRATEGIES[self.index].name
+    }
+
+    fn set_slot(&self, addr: Option<SocketAddr>) {
+        *lock(&self.slot) = addr;
+    }
+
+    /// Поднимает ciadpi с текущей стратегией на новом случайном порту.
+    fn start(&mut self) -> bool {
+        self.kill();
+        let port = match TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).and_then(|l| l.local_addr()) {
+            Ok(addr) => addr.port(),
+            Err(err) => {
+                eprintln!("warp: ciadpi: нет свободного порта: {err}");
+                return false;
+            }
+        };
+        let strategy = &STRATEGIES[self.index];
+        let mut cmd = Command::new(&self.exe);
+        cmd.args(["-i", "127.0.0.1", "-p"])
+            .arg(port.to_string())
+            .args(strategy.args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        hide_and_tie(&mut cmd);
+        let mut child = match cmd.spawn() {
+            Ok(child) => child,
+            Err(err) => {
+                eprintln!("warp: ciadpi не запустился: {err}");
+                return false;
+            }
+        };
+        tie_to_axiom(&child);
+        if let Some(stderr) = child.stderr.take() {
+            thread::spawn(move || {
+                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                    eprintln!("warp: ciadpi: {}", strip_time(&line));
+                }
+            });
+        }
+        // ciadpi слушает не мгновенно: ждём порт, иначе первое соединение — 502.
+        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        let until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < until {
+            if let Ok(Some(status)) = child.try_wait() {
+                eprintln!(
+                    "warp: ciadpi сразу завершился ({status}), стратегия {}",
+                    strategy.name
+                );
+                return false;
+            }
+            if std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        eprintln!(
+            "warp: ciadpi {CIADPI_VERSION} 127.0.0.1:{port}, стратегия {} ({}/{}): {}",
+            strategy.name,
+            self.index + 1,
+            STRATEGIES.len(),
+            strategy.args.join(" ")
+        );
+        self.child = Some(child);
+        self.set_slot(Some(addr));
+        true
+    }
+
+    /// Следующая стратегия. `false` — перебрали все (счёт начнётся заново).
+    fn rotate(&mut self) -> bool {
+        self.tried += 1;
+        self.index = (self.index + 1) % STRATEGIES.len();
+        let more = self.tried < STRATEGIES.len();
+        if !more {
+            self.tried = 0;
+        }
+        eprintln!(
+            "warp: ciadpi — меняю стратегию на {}{}",
+            self.name(),
+            if more {
+                ""
+            } else {
+                " (все перепробованы, иду по кругу)"
+            }
+        );
+        self.start();
+        more
+    }
+
+    /// Туннель прошёл проверку: эту стратегию берём первой в следующий раз.
+    fn remember(&mut self) {
+        self.tried = 0;
+        let path = saved_strategy(&self.root);
+        if fs::read_to_string(&path).unwrap_or_default().trim() != self.name() {
+            let _ = fs::write(&path, self.name());
+            eprintln!("warp: стратегия {} запомнена", self.name());
+        }
+    }
+
+    fn kill(&mut self) {
+        self.set_slot(None);
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+/// Без окна консоли (Windows) и с сигналом при смерти запустившего потока (Linux).
+fn hide_and_tie(cmd: &mut Command) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -180,22 +399,8 @@ fn start_ciadpi(root: &Path) -> Option<(Child, SocketAddr)> {
             });
         }
     }
-    let mut child = match cmd.spawn() {
-        Ok(child) => child,
-        Err(err) => {
-            eprintln!("warp: ciadpi не запустился: {err}");
-            return None;
-        }
-    };
-    if let Some(stderr) = child.stderr.take() {
-        thread::spawn(move || {
-            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                eprintln!("warp: ciadpi: {}", strip_time(&line));
-            }
-        });
-    }
-    eprintln!("warp: DPI-движок ciadpi 127.0.0.1:{port}");
-    Some((child, SocketAddr::from((Ipv4Addr::LOCALHOST, port))))
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let _ = cmd;
 }
 
 fn h2_endpoints(root: &Path) -> Vec<SocketAddr> {
@@ -261,24 +466,45 @@ pub fn install(root: &Path, step: &dyn Fn(Step)) -> Result<(), String> {
         .ok_or("WARP есть только для Windows и Linux на x64 и ARM64")?;
     let dir = dir(root);
     crate::storage::private_dir(&dir).map_err(|e| format!("не удалось создать папку WARP: {e}"))?;
+    eprintln!(
+        "warp: установка · Axiom {} · {} {} · usque {VERSION} · ciadpi {CIADPI_VERSION}{}",
+        crate::update::current_string(),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        if dpi_off() { " · AXIOM_DPI=off" } else { "" }
+    );
     step(Step::Download);
-    let zip = download(&dir, asset)?;
-    let body = unzip(&zip, EXE).ok_or("в архиве usque нет программы")?;
-    put_exe(&dir, &body)?;
-    // ciadpi нужен для fake-стратегии; без него останется слабый TLS-split.
-    if let Err(err) = install_ciadpi(&dir) {
+    // ciadpi — первым: он маленький, а без zapret GitHub часто открывается только
+    // через него. Не скачался — останется TLS-split релея.
+    if !dpi_off()
+        && let Err(err) = install_ciadpi(&dir)
+    {
         eprintln!("warp: ciadpi не поставлен ({err}) — останется TLS-split");
     }
+    let mut engine = if dpi_off() { None } else { Engine::new(root) };
+    let zip = download(&dir, asset, engine.as_mut())?;
+    let body = unzip(&zip, EXE).ok_or("в архиве usque нет программы")?;
+    put_exe(&dir, &body)?;
     step(Step::Register);
-    register(root)
+    register(root, engine.as_mut())
 }
 
-fn download(dir: &Path, asset: &Asset) -> Result<Vec<u8>, String> {
+fn dpi_off() -> bool {
+    std::env::var("AXIOM_DPI").is_ok_and(|v| v.eq_ignore_ascii_case("off"))
+}
+
+fn download(dir: &Path, asset: &Asset, engine: Option<&mut Engine>) -> Result<Vec<u8>, String> {
     let url = format!(
         "https://github.com/Diniboy1123/usque/releases/download/v{VERSION}/{}",
         asset.file
     );
-    fetch(&url, &dir.join("usque.zip.part"), asset.sha256, "usque")
+    fetch(
+        &url,
+        &dir.join("usque.zip.part"),
+        asset.sha256,
+        "usque",
+        engine,
+    )
 }
 
 fn install_ciadpi(dir: &Path) -> Result<(), String> {
@@ -298,6 +524,7 @@ fn install_ciadpi(dir: &Path) -> Result<(), String> {
         &dir.join("ciadpi.part"),
         asset.sha256,
         "ByeDPI/ciadpi",
+        None,
     )?;
     let body = if asset.zip {
         unzip(&body, asset.member)
@@ -305,15 +532,140 @@ fn install_ciadpi(dir: &Path) -> Result<(), String> {
         gunzip(&body).and_then(|tar| untar(&tar, asset.member))
     }
     .ok_or("в архиве ByeDPI нет программы")?;
-    put_program(dir, CIADPI_EXE, &body)
+    put_program(dir, CIADPI_EXE, &body)?;
+    eprintln!("warp: ciadpi {CIADPI_VERSION} поставлен");
+    Ok(())
 }
 
-fn fetch(url: &str, part: &Path, sha256: &str, what: &str) -> Result<Vec<u8>, String> {
+/// Ciadpi не скачался при установке — докачать фоном (пригодится со следующего включения).
+fn ciadpi_later(root: &Path) {
+    if dpi_off() || CIADPI.is_none() || ciadpi(root).is_some() {
+        return;
+    }
+    let dir = dir(root);
+    let _ = thread::Builder::new()
+        .name("axiom-ciadpi-get".into())
+        .spawn(move || match install_ciadpi(&dir) {
+            Ok(()) => eprintln!("warp: ciadpi докачан — заработает со следующего включения WARP"),
+            Err(err) => eprintln!("warp: ciadpi всё ещё не скачивается: {err}"),
+        });
+}
+
+/// Как идёт запрос к GitHub.
+#[derive(Clone, Copy)]
+enum Route {
+    Direct,
+    /// Через ciadpi (SOCKS5) с текущей стратегией.
+    Engine,
+    /// Через свой релей: он режет ClientHello на TLS-записи.
+    Split,
+}
+
+impl Route {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Direct => "напрямую",
+            Self::Engine => "через ciadpi",
+            Self::Split => "через TLS-split",
+        }
+    }
+}
+
+/// Скачивает с проверкой SHA-256. Пути по очереди: напрямую, через ciadpi (с
+/// разными стратегиями), через TLS-split. Каждая неудача — строка в журнале.
+fn fetch(
+    url: &str,
+    part: &Path,
+    sha256: &str,
+    what: &str,
+    mut engine: Option<&mut Engine>,
+) -> Result<Vec<u8>, String> {
+    let mut routes = vec![Route::Direct];
+    if !dpi_off() {
+        if engine.is_some() {
+            routes.extend([Route::Engine; 3]);
+        }
+        // Релей сам меняет способ резки от соединения к соединению.
+        routes.extend([Route::Split; 2]);
+    }
+    let mut last = String::new();
+    for (n, route) in routes.into_iter().enumerate() {
+        let attempt = match route {
+            Route::Direct => fetch_once(url, part, None, route),
+            Route::Engine => {
+                let Some(engine) = engine.as_deref_mut() else {
+                    continue;
+                };
+                // Первая попытка через ciadpi — с запомненной стратегией, дальше — следующие.
+                let ready = if lock(&engine.slot).is_some() {
+                    engine.rotate();
+                    lock(&engine.slot).is_some()
+                } else {
+                    engine.start()
+                };
+                if !ready {
+                    continue;
+                }
+                let addr = (*lock(&engine.slot)).map(|a| format!("socks5h://{a}"));
+                fetch_once(url, part, addr.as_deref(), route)
+            }
+            Route::Split => match dpi::Proxy::start(vec![], dpi::no_engine()) {
+                Ok(proxy) => fetch_once(url, part, Some(&proxy.url()), route),
+                Err(err) => Err(format!("релей не запустился: {err}")),
+            },
+        };
+        match attempt {
+            Ok(body) => {
+                if !hex(&Sha256::digest(&body)).eq_ignore_ascii_case(sha256) {
+                    return Err(format!(
+                        "скачанный {what} не совпал с проверочной суммой — попробуйте ещё раз"
+                    ));
+                }
+                eprintln!(
+                    "warp: {what} скачан {} ({} КБ, попытка {})",
+                    route.name(),
+                    body.len() / 1024,
+                    n + 1
+                );
+                if matches!(route, Route::Engine)
+                    && let Some(engine) = engine.as_deref_mut()
+                {
+                    engine.remember();
+                }
+                return Ok(body);
+            }
+            Err(err) => {
+                eprintln!("warp: {what} {} не скачался: {err}", route.name());
+                last = err;
+            }
+        }
+    }
+    Err(if last.contains("код 22") {
+        format!("не удалось скачать {what}: {last}")
+    } else {
+        "GitHub не отвечает — похоже, его режет провайдер. Попробуйте ещё раз; \
+         не выйдет — включите на время установки zapret или VPN (дальше WARP обойдётся без них)"
+            .into()
+    })
+}
+
+/// Один заход curl. `proxy` — `http://…` (свой релей) или `socks5h://…` (ciadpi).
+fn fetch_once(
+    url: &str,
+    part: &Path,
+    proxy: Option<&str>,
+    route: Route,
+) -> Result<Vec<u8>, String> {
     let _ = fs::remove_file(part);
-    let out = crate::update::curl()
-        .args(["--fail", "--location", "--max-time", "300"])
+    let started = Instant::now();
+    let mut cmd = crate::update::curl();
+    cmd.args(["--fail", "--location", "--max-time", "120"])
         .args(["--proto", "=https", "--proto-redir", "=https"])
-        .args(["--max-filesize", &MAX_ZIP.to_string()])
+        .args(["--max-filesize", &MAX_ZIP.to_string()]);
+    if let Some(proxy) = proxy {
+        cmd.arg("--proxy").arg(proxy);
+    }
+    let out = cmd
         .arg("--output")
         .arg(part)
         .arg(url)
@@ -322,21 +674,18 @@ fn fetch(url: &str, part: &Path, sha256: &str, what: &str) -> Result<Vec<u8>, St
     let body = fs::read(part);
     let _ = fs::remove_file(part);
     if !out.status.success() {
-        return Err(match out.status.code() {
-            Some(5 | 6 | 7 | 28 | 35 | 56) => "нет связи с GitHub — проверьте интернет".into(),
-            _ => format!(
-                "не удалось скачать {what}: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ),
-        });
-    }
-    let body = body.map_err(|e| format!("скачанный архив не прочитан: {e}"))?;
-    if !hex(&Sha256::digest(&body)).eq_ignore_ascii_case(sha256) {
+        let stderr = String::from_utf8_lossy(&out.stderr);
         return Err(format!(
-            "скачанный {what} не совпал с проверочной суммой — попробуйте ещё раз"
+            "curl код {} за {} с ({}): {}",
+            out.status
+                .code()
+                .map_or_else(|| "?".into(), |c| c.to_string()),
+            started.elapsed().as_secs(),
+            route.name(),
+            stderr.trim().lines().last().unwrap_or("")
         ));
     }
-    Ok(body)
+    body.map_err(|e| format!("скачанный архив не прочитан: {e}"))
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -460,26 +809,111 @@ fn unzip(zip: &[u8], want: &str) -> Option<Vec<u8>> {
     None
 }
 
+/// Один заход регистрации — не дольше этого.
+const REGISTER_ATTEMPT: Duration = Duration::from_secs(35);
+
 /// `usque register -a`: бесплатный аккаунт WARP и ключ устройства в `config.json`.
-fn register(root: &Path) -> Result<(), String> {
+/// Регистрация идёт в `api.cloudflareclient.com`, которую без zapret тоже режут:
+/// пробуем напрямую, через ciadpi (несколько стратегий) и через TLS-split релея.
+fn register(root: &Path, mut engine: Option<&mut Engine>) -> Result<(), String> {
+    let mut routes = vec![Route::Direct];
+    if !dpi_off() {
+        if engine.is_some() {
+            routes.extend([Route::Engine; 3]);
+        }
+        routes.push(Route::Split);
+    }
+    let until = Instant::now() + REGISTER_TIMEOUT.saturating_mul(2);
+    let mut last = String::new();
+    let mut first_engine = true;
+    for route in routes {
+        if Instant::now() >= until {
+            break;
+        }
+        let slot = match route {
+            Route::Direct => None,
+            Route::Split => Some(dpi::no_engine()),
+            Route::Engine => {
+                let Some(engine) = engine.as_deref_mut() else {
+                    continue;
+                };
+                let ready = if first_engine && lock(&engine.slot).is_some() {
+                    true
+                } else if lock(&engine.slot).is_some() {
+                    engine.rotate();
+                    lock(&engine.slot).is_some()
+                } else {
+                    engine.start()
+                };
+                first_engine = false;
+                if !ready {
+                    continue;
+                }
+                Some(Arc::clone(&engine.slot))
+            }
+        };
+        match register_once(root, slot, route) {
+            Ok(()) => {
+                eprintln!("warp: зарегистрирован {}", route.name());
+                if matches!(route, Route::Engine)
+                    && let Some(engine) = engine.as_deref_mut()
+                {
+                    engine.remember();
+                }
+                return Ok(());
+            }
+            Err(err) => {
+                eprintln!("warp: регистрация {} не прошла: {err}", route.name());
+                // Cloudflare ответил «подождите» — связь есть, перебирать пути незачем.
+                if err.contains("подождать") {
+                    return Err(err);
+                }
+                last = err;
+            }
+        }
+    }
+    Err(if last.is_empty() {
+        "Cloudflare не ответил вовремя — попробуйте ещё раз".into()
+    } else {
+        last
+    })
+}
+
+fn register_once(root: &Path, slot: Option<dpi::EngineSlot>, route: Route) -> Result<(), String> {
     let cfg = config(root);
     let _ = fs::remove_file(&cfg);
-    // Регистрация идёт в api.cloudflareclient.com. Без zapret DPI может резать
-    // и её, поэтому тот же локальный релей, что и для HTTP/2, ставим и сюда.
-    let dpi = dpi::Proxy::start(h2_endpoints(root), None).ok();
+    let dpi = match slot {
+        Some(slot) => Some(
+            dpi::Proxy::start(h2_endpoints(root), slot)
+                .map_err(|e| format!("релей не запустился: {e}"))?,
+        ),
+        None => None,
+    };
     let mut cmd = command(root);
     if let Some(proxy) = &dpi {
         let url = proxy.url();
-        eprintln!("warp: DPI-релей для регистрации {}", proxy.addr());
         cmd.env("HTTPS_PROXY", &url)
             .env("HTTP_PROXY", &url)
             .env("NO_PROXY", "");
+    } else {
+        // Напрямую — значит напрямую: чужой прокси из окружения не подхватываем.
+        for var in [
+            "HTTPS_PROXY",
+            "HTTP_PROXY",
+            "https_proxy",
+            "http_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+        ] {
+            cmd.env_remove(var);
+        }
     }
     cmd.arg("-c")
         .arg(&cfg)
         .args(["register", "-a"])
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
+    let started = Instant::now();
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("usque не запустился: {e}"))?;
@@ -490,7 +924,7 @@ fn register(root: &Path) -> Result<(), String> {
             text
         })
     });
-    let until = Instant::now() + REGISTER_TIMEOUT;
+    let until = started + REGISTER_ATTEMPT;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
@@ -504,11 +938,14 @@ fn register(root: &Path) -> Result<(), String> {
     };
     let log = reader.and_then(|r| r.join().ok()).unwrap_or_default();
     for line in log.lines().filter(|l| !l.trim().is_empty()) {
-        eprintln!("warp: {}", strip_time(line));
+        eprintln!("warp: usque ({}): {}", route.name(), strip_time(line));
     }
     match status {
         Some(status) if status.success() && cfg.is_file() => Ok(()),
-        None => Err("Cloudflare не ответил вовремя — попробуйте ещё раз".into()),
+        None => Err(format!(
+            "Cloudflare не ответил за {} с",
+            started.elapsed().as_secs()
+        )),
         Some(_) => Err(explain(&log)),
     }
 }
@@ -565,27 +1002,12 @@ fn strip_time(line: &str) -> &str {
 }
 
 /// `usque` из профиля: без окна консоли и с папкой WARP рабочей.
+/// На Linux сигнал придёт, когда завершится поток, запустивший процесс: это поток
+/// `Sidecar` (или установки), он живёт, пока жив процесс, и сам Axiom.
 fn command(root: &Path) -> Command {
     let mut cmd = Command::new(exe(root));
     cmd.current_dir(dir(root)).stdin(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::unix::process::CommandExt;
-        // SAFETY: между fork и exec — только prctl, он безопасен для этого места.
-        // Сигнал придёт, когда завершится поток, запустивший процесс: это поток
-        // `Sidecar`, он живёт, пока жив процесс, и сам Axiom.
-        unsafe {
-            cmd.pre_exec(|| {
-                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-                Ok(())
-            });
-        }
-    }
+    hide_and_tie(&mut cmd);
     cmd
 }
 
@@ -635,7 +1057,76 @@ fn tie_to_axiom(child: &Child) {
 #[cfg(not(windows))]
 fn tie_to_axiom(_child: &Child) {}
 
+// ---------- журнал ----------
+
+/// Сколько журнала читать, чтобы найти строки WARP.
+const LOG_READ: u64 = 1024 * 1024;
+/// Больше строк в буфер обмена не кладём: в чат влезет, и последние запуски видны.
+const LOG_LINES: usize = 400;
+
+/// Строки журнала, относящиеся к WARP, — для кнопки «Скопировать журнал WARP».
+/// В начале — сводка: система, версии, настройки, что лежит в `warp/`.
+pub fn log_text(root: &Path, ipv6: bool, state: &str) -> String {
+    let saved = fs::read_to_string(saved_strategy(root)).unwrap_or_default();
+    let mut out = format!(
+        "Журнал WARP · Axiom {} · {} {}\n\
+         состояние: {state} · IPv6 через WARP: {} · AXIOM_DPI: {}\n\
+         usque {VERSION}: {} · config.json: {} · ciadpi {CIADPI_VERSION}: {} · стратегия: {}\n\n",
+        crate::update::current_string(),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        if ipv6 { "вкл" } else { "выкл" },
+        if dpi_off() { "off" } else { "вкл" },
+        if exe(root).is_file() {
+            "есть"
+        } else {
+            "нет"
+        },
+        if config(root).is_file() {
+            "есть"
+        } else {
+            "нет"
+        },
+        if ciadpi(root).is_some() {
+            "есть"
+        } else if CIADPI.is_none() {
+            "нет сборки под систему"
+        } else {
+            "нет"
+        },
+        if saved.trim().is_empty() {
+            "—"
+        } else {
+            saved.trim()
+        },
+    );
+    let journal = crate::reports::clean_tail(LOG_READ);
+    let lines: Vec<&str> = journal
+        .lines()
+        .filter(|l| {
+            l.starts_with("warp:")
+                || l.starts_with("dpi:")
+                || l.starts_with("прокси:")
+                || l.starts_with("=== Axiom")
+        })
+        .collect();
+    if lines.is_empty() {
+        out.push_str("(в журнале пока нет строк WARP)\n");
+    }
+    for line in &lines[lines.len().saturating_sub(LOG_LINES)..] {
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
 // ---------- работа ----------
+
+/// Сколько скачать через туннель для проверки: больше порога (~16 КБ), после
+/// которого DPI обрывает поток к Cloudflare, но немного.
+const PROBE_BYTES: usize = 256 * 1024;
+const PROBE_URL: &str = "https://speed.cloudflare.com/__down?bytes=262144";
+const PROBE_TIMEOUT: &str = "25";
 
 /// Запущенный `usque socks`. Уничтожили — процесс остановлен.
 pub struct Sidecar {
@@ -644,8 +1135,6 @@ pub struct Sidecar {
     child: Arc<Mutex<Option<Child>>>,
     /// Локальный DPI-релей для HTTP/2; живёт, пока жив WARP.
     _dpi: Option<dpi::Proxy>,
-    /// ByeDPI/ciadpi, если он нашёлся; убиваем вместе с WARP.
-    _ciadpi: Option<Child>,
 }
 
 impl Sidecar {
@@ -666,13 +1155,18 @@ impl Sidecar {
         let stop = Arc::new(AtomicBool::new(false));
         let child = Arc::new(Mutex::new(None));
         // Откат без пересборки: AXIOM_DPI=off возвращает прежний путь (QUIC/HTTP2).
-        let dpi_off = std::env::var("AXIOM_DPI").is_ok_and(|v| v.eq_ignore_ascii_case("off"));
-        let engine = if dpi_off { None } else { start_ciadpi(root) };
-        let engine_addr = engine.as_ref().map(|(_, addr)| *addr);
-        let dpi = if dpi_off {
+        let off = dpi_off();
+        let engine = if off { None } else { Engine::new(root) };
+        if !off && engine.is_none() {
+            ciadpi_later(root);
+        }
+        let dpi = if off {
             None
         } else {
-            match dpi::Proxy::start(h2_endpoints(root), engine_addr) {
+            let slot = engine
+                .as_ref()
+                .map_or_else(dpi::no_engine, |e| Arc::clone(&e.slot));
+            match dpi::Proxy::start(h2_endpoints(root), slot) {
                 Ok(proxy) => {
                     eprintln!("warp: DPI-релей {} (HTTP/2)", proxy.addr());
                     Some(proxy)
@@ -683,14 +1177,30 @@ impl Sidecar {
                 }
             }
         };
-        let dpi_url = dpi.as_ref().map(dpi::Proxy::url);
+        eprintln!(
+            "warp: включаю · Axiom {} · {} {} · usque {VERSION} · IPv6 {} · обход DPI: {}",
+            crate::update::current_string(),
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            if ipv6 { "вкл" } else { "выкл" },
+            if off {
+                "выключен (AXIOM_DPI=off)".to_string()
+            } else if let Some(engine) = &engine {
+                format!("ciadpi {CIADPI_VERSION}, стратегия {}", engine.name())
+            } else {
+                "только TLS-split (ciadpi нет)".to_string()
+            }
+        );
         let run = Run {
             root: root.to_path_buf(),
             ipv6,
             upstream: upstream.clone(),
             stop: Arc::clone(&stop),
             child: Arc::clone(&child),
-            dpi_url,
+            dpi_url: dpi.as_ref().map(dpi::Proxy::url),
+            engine,
+            generation: Arc::new(AtomicU64::new(0)),
+            probe: Arc::new(Mutex::new(Probe::Waiting)),
         };
         thread::Builder::new()
             .name("axiom-warp".into())
@@ -700,7 +1210,6 @@ impl Sidecar {
             stop,
             child,
             _dpi: dpi,
-            _ciadpi: engine.map(|(child, _)| child),
         })
     }
 
@@ -712,14 +1221,13 @@ impl Sidecar {
 impl Drop for Sidecar {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        // ciadpi принадлежит потоку `axiom-warp`: он выйдет, как только usque
+        // умрёт, и уберёт ciadpi за собой.
         if let Some(mut child) = lock(&self.child).take() {
             let _ = child.kill();
             let _ = child.wait();
         }
-        if let Some(mut child) = self._ciadpi.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        eprintln!("warp: выключен");
     }
 }
 
@@ -738,6 +1246,24 @@ fn token() -> String {
     format!("{:016x}{:016x}", part(), part())
 }
 
+/// Проверка туннеля в текущем запуске usque.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Probe {
+    Waiting,
+    Passed,
+    Failed,
+}
+
+/// Чем кончился запуск usque.
+enum Outcome {
+    /// Сам завершился.
+    Exited,
+    /// Подряд не подключается.
+    Failing,
+    /// Подключился, но данные через туннель не идут.
+    ProbeFailed,
+}
+
 struct Run {
     root: PathBuf,
     /// IPv6 внутри туннеля (настройка «IPv6 через WARP»).
@@ -747,6 +1273,11 @@ struct Run {
     child: Arc<Mutex<Option<Child>>>,
     /// URL локального DPI-релея для HTTP/2; `None` — идём напрямую, как раньше.
     dpi_url: Option<String>,
+    /// ciadpi, если он есть; живёт в этом потоке и умирает с ним.
+    engine: Option<Engine>,
+    /// Номер запуска usque: проверка прежнего запуска не трогает новый.
+    generation: Arc<AtomicU64>,
+    probe: Arc<Mutex<Probe>>,
 }
 
 impl Run {
@@ -755,21 +1286,39 @@ impl Run {
     }
 
     /// Держит `usque` запущенным, пока прокси включён: упал — поднимаем снова
-    /// с паузой, не подключается — пробуем другой транспорт.
-    fn supervise(&self, notify: &dyn Fn(Tunnel)) {
-        // С DPI-релеем сначала HTTP/2: только этот путь можно фрагментировать
-        // без root. Если не выйдет — вернёмся к QUIC.
+    /// с паузой, не подключается или данные не идут — пробуем другой путь.
+    fn supervise(mut self, notify: &dyn Fn(Tunnel)) {
+        if let Some(engine) = &mut self.engine
+            && !engine.start()
+        {
+            // Не поднялся с этой стратегией — попробуем следующие.
+            let mut ok = false;
+            for _ in 1..STRATEGIES.len() {
+                if engine.rotate() && lock(&engine.slot).is_some() {
+                    ok = true;
+                    break;
+                }
+            }
+            if !ok {
+                eprintln!("warp: ciadpi не запускается — остаётся TLS-split релея");
+                self.engine = None;
+            }
+        }
+        // С DPI-релеем сначала HTTP/2: только этот путь можно обойти без root.
         let mut http2 = self.dpi_url.is_some();
+        let mut ipv6 = self.ipv6;
         let mut pause = Duration::from_secs(1);
         while !self.stopped() {
             notify(Tunnel::Connecting);
-            let Some(stderr) = self.spawn(http2) else {
+            let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+            *lock(&self.probe) = Probe::Waiting;
+            let Some(stderr) = self.spawn(http2, ipv6) else {
                 notify(Tunnel::Down);
                 self.sleep(pause);
                 pause = (pause * 2).min(Duration::from_secs(30));
                 continue;
             };
-            let switch = self.watch(stderr, notify);
+            let outcome = self.watch(stderr, notify, generation, http2);
             if let Some(mut child) = lock(&self.child).take() {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -777,26 +1326,66 @@ impl Run {
             if self.stopped() {
                 break;
             }
-            if switch {
-                http2 = !http2;
-                eprintln!(
-                    "warp: не подключается — пробую {}",
-                    if http2 {
-                        "HTTP/2 (TCP, DPI-релей)"
-                    } else {
-                        "QUIC (UDP 443)"
-                    }
-                );
-                self.sleep(Duration::from_secs(1));
-            } else {
-                notify(Tunnel::Down);
-                self.sleep(pause);
-                pause = (pause * 2).min(Duration::from_secs(30));
+            if *lock(&self.probe) == Probe::Passed {
+                pause = Duration::from_secs(1);
+                if http2 && let Some(engine) = &mut self.engine {
+                    engine.remember();
+                }
             }
+            match outcome {
+                Outcome::ProbeFailed => {
+                    notify(Tunnel::Down);
+                    if ipv6 {
+                        ipv6 = false;
+                        eprintln!(
+                            "warp: с IPv6 данные через туннель не идут — до выключения WARP иду по IPv4"
+                        );
+                    } else {
+                        self.next_path(&mut http2);
+                    }
+                    self.sleep(Duration::from_secs(1));
+                }
+                Outcome::Failing => {
+                    self.next_path(&mut http2);
+                    self.sleep(Duration::from_secs(1));
+                }
+                Outcome::Exited => {
+                    eprintln!(
+                        "warp: usque завершился — перезапуск через {} с",
+                        pause.as_secs()
+                    );
+                    notify(Tunnel::Down);
+                    self.sleep(pause);
+                    pause = (pause * 2).min(Duration::from_secs(30));
+                }
+            }
+        }
+        if let Some(engine) = &mut self.engine {
+            engine.kill();
         }
     }
 
-    fn spawn(&self, http2: bool) -> Option<ChildStderr> {
+    /// Другой путь: следующая стратегия ciadpi, а когда перепробованы все — QUIC
+    /// и обратно.
+    fn next_path(&mut self, http2: &mut bool) {
+        if *http2
+            && let Some(engine) = &mut self.engine
+            && engine.rotate()
+        {
+            return;
+        }
+        *http2 = !*http2;
+        eprintln!(
+            "warp: не подключается — пробую {}",
+            if *http2 {
+                "HTTP/2 (TCP, DPI-релей)"
+            } else {
+                "QUIC (UDP 443)"
+            }
+        );
+    }
+
+    fn spawn(&self, http2: bool, ipv6: bool) -> Option<ChildStderr> {
         let Some((user, pass)) = &self.upstream.auth else {
             return None;
         };
@@ -808,19 +1397,29 @@ impl Run {
             .args(["-u", user, "-w", pass, "--always-reconnect"])
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
+        let mut via = "QUIC (UDP 443)".to_string();
         if http2 {
+            via = "HTTP/2 напрямую".into();
             if let Some(url) = &self.dpi_url {
                 // usque (Go) читает HTTPS_PROXY/HTTP_PROXY; NO_PROXY очищаем,
                 // чтобы чужой NO_PROXY не увёл запрос мимо нашего релея.
                 cmd.env("HTTPS_PROXY", url)
                     .env("HTTP_PROXY", url)
                     .env("NO_PROXY", "");
+                via = match &self.engine {
+                    Some(engine) => format!("HTTP/2 через ciadpi ({})", engine.name()),
+                    None => "HTTP/2 через TLS-split релея".into(),
+                };
             }
             cmd.arg("--http2");
         }
-        if !self.ipv6 {
+        if !ipv6 {
             cmd.args(["-S", "-d", "9.9.9.9", "-d", "149.112.112.112"]);
         }
+        eprintln!(
+            "warp: запускаю usque: {via}, IPv6 {}",
+            if ipv6 { "вкл" } else { "выкл" }
+        );
         let mut child = match cmd.spawn() {
             Ok(child) => child,
             Err(err) => {
@@ -841,9 +1440,16 @@ impl Run {
         stderr
     }
 
-    /// Читает журнал `usque`, пока тот жив. `true` — пора сменить транспорт.
-    fn watch(&self, stderr: ChildStderr, notify: &dyn Fn(Tunnel)) -> bool {
+    /// Читает журнал `usque`, пока тот жив.
+    fn watch(
+        &self,
+        stderr: ChildStderr,
+        notify: &dyn Fn(Tunnel),
+        generation: u64,
+        http2: bool,
+    ) -> Outcome {
         let mut fails = 0;
+        let mut probing = false;
         for line in BufReader::new(stderr).lines() {
             let Ok(line) = line else { break };
             let text = strip_time(&line);
@@ -852,17 +1458,76 @@ impl Run {
             if text.contains("Connected to MASQUE server") {
                 fails = 0;
                 notify(Tunnel::Up);
+                // Проверяем один раз на запуск: дальше usque переподключается сам.
+                if !probing {
+                    probing = true;
+                    // Через ciadpi — запомнить стратегию, как только проверка пройдёт.
+                    let strategy = (self.dpi_url.is_some() && http2)
+                        .then(|| self.engine.as_ref().map(Engine::name))
+                        .flatten();
+                    self.probe_later(generation, strategy);
+                }
             } else if text.contains("Failed to connect tunnel")
                 || text.contains("Tunnel connection failed")
             {
                 fails += 1;
                 notify(Tunnel::Down);
                 if fails >= SWITCH_AFTER && !self.stopped() {
-                    return true;
+                    eprintln!("warp: {fails} неудачи подряд");
+                    return Outcome::Failing;
                 }
             }
         }
-        false
+        if *lock(&self.probe) == Probe::Failed {
+            Outcome::ProbeFailed
+        } else {
+            Outcome::Exited
+        }
+    }
+
+    /// Фоном скачивает через туннель [`PROBE_BYTES`]. Не вышло — убивает этот
+    /// запуск usque, и `supervise` берёт другой путь.
+    fn probe_later(&self, generation: u64, strategy: Option<&'static str>) {
+        let saved = saved_strategy(&self.root);
+        let (upstream, stop, child) = (
+            self.upstream.clone(),
+            Arc::clone(&self.stop),
+            Arc::clone(&self.child),
+        );
+        let (current, probe) = (Arc::clone(&self.generation), Arc::clone(&self.probe));
+        let _ = thread::Builder::new()
+            .name("axiom-warp-probe".into())
+            .spawn(move || {
+                // HTTP/2-туннелю нужна секунда, чтобы поднять стек.
+                thread::sleep(Duration::from_secs(1));
+                if stop.load(Ordering::SeqCst) {
+                    return;
+                }
+                let result = probe_tunnel(&upstream);
+                if stop.load(Ordering::SeqCst) || current.load(Ordering::SeqCst) != generation {
+                    return;
+                }
+                match result {
+                    Ok(text) => {
+                        eprintln!("warp: проверка туннеля пройдена: {text}");
+                        *lock(&probe) = Probe::Passed;
+                        if let Some(name) = strategy
+                            && fs::read_to_string(&saved).unwrap_or_default().trim() != name
+                        {
+                            let _ = fs::write(&saved, name);
+                            eprintln!("warp: стратегия {name} запомнена");
+                        }
+                    }
+                    Err(err) => {
+                        eprintln!("warp: проверка туннеля не прошла: {err}");
+                        *lock(&probe) = Probe::Failed;
+                        if let Some(mut child) = lock(&child).take() {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                        }
+                    }
+                }
+            });
     }
 
     /// Пауза, которую прерывает выключение.
@@ -872,6 +1537,50 @@ impl Run {
             thread::sleep(Duration::from_millis(100));
         }
     }
+}
+
+/// Скачать через SOCKS5 самого usque [`PROBE_BYTES`] с `speed.cloudflare.com`.
+fn probe_tunnel(upstream: &Upstream) -> Result<String, String> {
+    let Some((user, pass)) = &upstream.auth else {
+        return Err("нет логина SOCKS".into());
+    };
+    let started = Instant::now();
+    let out = crate::update::curl()
+        .args(["--max-time", PROBE_TIMEOUT])
+        .arg("--proxy")
+        .arg(format!(
+            "socks5h://{user}:{pass}@{}:{}",
+            upstream.host, upstream.port
+        ))
+        .arg(PROBE_URL)
+        .stdout(Stdio::piped())
+        .output()
+        .map_err(|e| format!("не удалось запустить curl: {e}"))?;
+    let took = started.elapsed();
+    let got = out.stdout.len();
+    let code = out.status.code();
+    // 22 — сайт ответил ошибкой HTTP: значит, данные через туннель ходят.
+    if code == Some(22) || (out.status.success() && got >= PROBE_BYTES) {
+        #[allow(clippy::cast_precision_loss)]
+        let speed = got as f64 / 1024.0 / took.as_secs_f64().max(0.001);
+        return Ok(format!(
+            "{} КБ за {:.1} с ({speed:.0} КБ/с)",
+            got / 1024,
+            took.as_secs_f32()
+        ));
+    }
+    Err(format!(
+        "получено {} из {} КБ за {:.1} с, curl код {}: {}",
+        got / 1024,
+        PROBE_BYTES / 1024,
+        took.as_secs_f32(),
+        code.map_or_else(|| "?".into(), |c| c.to_string()),
+        String::from_utf8_lossy(&out.stderr)
+            .trim()
+            .lines()
+            .last()
+            .unwrap_or("")
+    ))
 }
 
 #[cfg(test)]

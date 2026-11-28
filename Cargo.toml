@@ -91,6 +91,7 @@ assets = [
     ["assets/linux/axiom-128.png", "usr/share/icons/hicolor/128x128/apps/axiom-browser.png", "644"],
     ["assets/linux/axiom-256.png", "usr/share/icons/hicolor/256x256/apps/axiom-browser.png", "644"],
     ["assets/linux/axiom-512.png", "usr/share/icons/hicolor/512x512/apps/axiom-browser.png", "644"],
+    ["LICENSES/byedpi.txt", "usr/share/doc/axiom-browser/byedpi-LICENSE", "644"],
 ]
 
 [lints.clippy]

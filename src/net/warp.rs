@@ -70,6 +70,48 @@ const ASSET: Option<Asset> = if cfg!(all(windows, target_arch = "x86_64")) {
 };
 
 const EXE: &str = if cfg!(windows) { "usque.exe" } else { "usque" };
+
+/// Закреплённая версия ByeDPI/ciadpi: user-space DPI-движок без root.
+const CIADPI_VERSION: &str = "0.17.3";
+
+struct DpiAsset {
+    file: &'static str,
+    sha256: &'static str,
+    member: &'static str,
+    zip: bool,
+}
+
+const CIADPI: Option<DpiAsset> = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+    Some(DpiAsset {
+        file: "byedpi-17.3-x86_64.tar.gz",
+        sha256: "98f73c32eacb571ebd88d790f6376ed9e70f02d44c1fe862472ecea75cd7117d",
+        member: "ciadpi-x86_64",
+        zip: false,
+    })
+} else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+    Some(DpiAsset {
+        file: "byedpi-17.3-aarch64.tar.gz",
+        sha256: "d5806504e159e8119ede5af1164a609251b0520cd4483a7db611b6d238b9404b",
+        member: "ciadpi-aarch64",
+        zip: false,
+    })
+} else if cfg!(all(windows, target_arch = "x86_64")) {
+    Some(DpiAsset {
+        file: "byedpi-17.3-x86_64-w64.zip",
+        sha256: "70d2c94147193cb915f9c6eb5144b8d404dacbcfa90bda2383b6b211afafa456",
+        member: "ciadpi.exe",
+        zip: true,
+    })
+} else {
+    // На Windows ARM64 готовой сборки ByeDPI нет: останется только TLS-split.
+    None
+};
+
+const CIADPI_EXE: &str = if cfg!(windows) {
+    "ciadpi.exe"
+} else {
+    "ciadpi"
+};
 /// Архив — около 5 МБ, программа в нём — около 15.
 const MAX_ZIP: usize = 32 << 20;
 const MAX_EXE: usize = 96 << 20;
@@ -223,6 +265,10 @@ pub fn install(root: &Path, step: &dyn Fn(Step)) -> Result<(), String> {
     let zip = download(&dir, asset)?;
     let body = unzip(&zip, EXE).ok_or("в архиве usque нет программы")?;
     put_exe(&dir, &body)?;
+    // ciadpi нужен для fake-стратегии; без него останется слабый TLS-split.
+    if let Err(err) = install_ciadpi(&dir) {
+        eprintln!("warp: ciadpi не поставлен ({err}) — останется TLS-split");
+    }
     step(Step::Register);
     register(root)
 }
@@ -232,31 +278,63 @@ fn download(dir: &Path, asset: &Asset) -> Result<Vec<u8>, String> {
         "https://github.com/Diniboy1123/usque/releases/download/v{VERSION}/{}",
         asset.file
     );
-    let part = dir.join("usque.zip.part");
-    let _ = fs::remove_file(&part);
+    fetch(&url, &dir.join("usque.zip.part"), asset.sha256, "usque")
+}
+
+fn install_ciadpi(dir: &Path) -> Result<(), String> {
+    let Some(asset) = CIADPI.as_ref() else {
+        return Ok(());
+    };
+    let path = dir.join(CIADPI_EXE);
+    if path.is_file() {
+        return Ok(());
+    }
+    let url = format!(
+        "https://github.com/hufrea/byedpi/releases/download/v{CIADPI_VERSION}/{}",
+        asset.file
+    );
+    let body = fetch(
+        &url,
+        &dir.join("ciadpi.part"),
+        asset.sha256,
+        "ByeDPI/ciadpi",
+    )?;
+    let body = if asset.zip {
+        unzip(&body, asset.member)
+    } else {
+        gunzip(&body).and_then(|tar| untar(&tar, asset.member))
+    }
+    .ok_or("в архиве ByeDPI нет программы")?;
+    put_program(dir, CIADPI_EXE, &body)
+}
+
+fn fetch(url: &str, part: &Path, sha256: &str, what: &str) -> Result<Vec<u8>, String> {
+    let _ = fs::remove_file(part);
     let out = crate::update::curl()
         .args(["--fail", "--location", "--max-time", "300"])
         .args(["--proto", "=https", "--proto-redir", "=https"])
         .args(["--max-filesize", &MAX_ZIP.to_string()])
         .arg("--output")
-        .arg(&part)
-        .arg(&url)
+        .arg(part)
+        .arg(url)
         .output()
         .map_err(|e| format!("не удалось запустить curl: {e}"))?;
-    let body = fs::read(&part);
-    let _ = fs::remove_file(&part);
+    let body = fs::read(part);
+    let _ = fs::remove_file(part);
     if !out.status.success() {
         return Err(match out.status.code() {
             Some(5 | 6 | 7 | 28 | 35 | 56) => "нет связи с GitHub — проверьте интернет".into(),
             _ => format!(
-                "не удалось скачать usque: {}",
+                "не удалось скачать {what}: {}",
                 String::from_utf8_lossy(&out.stderr).trim()
             ),
         });
     }
     let body = body.map_err(|e| format!("скачанный архив не прочитан: {e}"))?;
-    if !hex(&Sha256::digest(&body)).eq_ignore_ascii_case(asset.sha256) {
-        return Err("скачанный usque не совпал с проверочной суммой — попробуйте ещё раз".into());
+    if !hex(&Sha256::digest(&body)).eq_ignore_ascii_case(sha256) {
+        return Err(format!(
+            "скачанный {what} не совпал с проверочной суммой — попробуйте ещё раз"
+        ));
     }
     Ok(body)
 }
@@ -266,17 +344,73 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn put_exe(dir: &Path, body: &[u8]) -> Result<(), String> {
-    let path = dir.join(EXE);
-    let part = dir.join(format!("{EXE}.part"));
-    fs::write(&part, body).map_err(|e| format!("usque не записан: {e}"))?;
+    put_program(dir, EXE, body)
+}
+
+fn put_program(dir: &Path, name: &str, body: &[u8]) -> Result<(), String> {
+    let path = dir.join(name);
+    let part = dir.join(format!("{name}.part"));
+    fs::write(&part, body).map_err(|e| format!("{name} не записан: {e}"))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&part, fs::Permissions::from_mode(0o700))
-            .map_err(|e| format!("usque не сделан запускаемым: {e}"))?;
+            .map_err(|e| format!("{name} не сделан запускаемым: {e}"))?;
     }
     let _ = fs::remove_file(&path);
-    fs::rename(&part, &path).map_err(|e| format!("usque не записан: {e}"))
+    fs::rename(&part, &path).map_err(|e| format!("{name} не записан: {e}"))
+}
+
+/// gzip → tar; tar-файлы ByeDPI маленькие, поэтому без внешних программ.
+fn gunzip(data: &[u8]) -> Option<Vec<u8>> {
+    if data.len() < 18 || data[0] != 0x1f || data[1] != 0x8b {
+        return None;
+    }
+    let flags = *data.get(3)?;
+    let mut p = 10;
+    if flags & 0x04 != 0 {
+        let len = usize::from(u16::from_le_bytes([*data.get(p)?, *data.get(p + 1)?]));
+        p = p.checked_add(2 + len)?;
+    }
+    for bit in [0x08, 0x10] {
+        if flags & bit != 0 {
+            while *data.get(p)? != 0 {
+                p += 1;
+            }
+            p += 1;
+        }
+    }
+    if flags & 0x02 != 0 {
+        p = p.checked_add(2)?;
+    }
+    let end = data.len().checked_sub(8)?;
+    miniz_oxide::inflate::decompress_to_vec_with_limit(data.get(p..end)?, MAX_EXE).ok()
+}
+
+fn untar(tar: &[u8], want: &str) -> Option<Vec<u8>> {
+    let mut p = 0usize;
+    while p.checked_add(512)? <= tar.len() {
+        let head = tar.get(p..p + 512)?;
+        if head.iter().all(|b| *b == 0) {
+            break;
+        }
+        let name = head.get(..100)?;
+        let name = name.split(|b| *b == 0).next()?;
+        let name = std::str::from_utf8(name).ok()?;
+        let size = std::str::from_utf8(head.get(124..136)?)
+            .ok()?
+            .trim_matches(['\0', ' '])
+            .trim();
+        let size = usize::from_str_radix(size, 8).ok()?;
+        let start = p.checked_add(512)?;
+        let body = tar.get(start..start.checked_add(size)?)?;
+        let base = name.rsplit('/').next().unwrap_or(name);
+        if base == want {
+            return Some(body.to_vec());
+        }
+        p = start.checked_add(size.div_ceil(512) * 512)?;
+    }
+    None
 }
 
 /// Один файл из zip по имени (в любой папке архива). Сжатие — без него или deflate.
@@ -531,9 +665,11 @@ impl Sidecar {
         };
         let stop = Arc::new(AtomicBool::new(false));
         let child = Arc::new(Mutex::new(None));
-        let engine = start_ciadpi(root);
+        // Откат без пересборки: AXIOM_DPI=off возвращает прежний путь (QUIC/HTTP2).
+        let dpi_off = std::env::var("AXIOM_DPI").is_ok_and(|v| v.eq_ignore_ascii_case("off"));
+        let engine = if dpi_off { None } else { start_ciadpi(root) };
         let engine_addr = engine.as_ref().map(|(_, addr)| *addr);
-        let dpi = if std::env::var("AXIOM_DPI").is_ok_and(|v| v.eq_ignore_ascii_case("off")) {
+        let dpi = if dpi_off {
             None
         } else {
             match dpi::Proxy::start(h2_endpoints(root), engine_addr) {
@@ -837,6 +973,46 @@ mod tests {
             .contains("нет связи")
         );
         assert_eq!(explain(""), "usque завершился с ошибкой");
+    }
+
+    fn tar_one(name: &str, body: &[u8]) -> Vec<u8> {
+        let mut tar = vec![0u8; 512];
+        tar[..name.len()].copy_from_slice(name.as_bytes());
+        tar[100..108].copy_from_slice(b"0000644\0");
+        tar[124..136].copy_from_slice(format!("{o:011o}\0", o = body.len()).as_bytes());
+        tar[156] = b'0';
+        tar.extend_from_slice(body);
+        tar.resize(512 + body.len().div_ceil(512) * 512, 0);
+        tar.extend_from_slice(&[0u8; 1024]);
+        tar
+    }
+
+    fn gzip(data: &[u8]) -> Vec<u8> {
+        let mut out = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255];
+        out.extend_from_slice(&miniz_oxide::deflate::compress_to_vec(data, 6));
+        out.extend_from_slice(&[0u8; 8]);
+        out
+    }
+
+    #[test]
+    fn reads_ciadpi_from_tar_gz() {
+        let body = b"ELF ciadpi ".repeat(100);
+        let tgz = gzip(&tar_one("ciadpi-x86_64", &body));
+        let tar = gunzip(&tgz).unwrap();
+        assert_eq!(
+            untar(&tar, "ciadpi-x86_64").as_deref(),
+            Some(body.as_slice())
+        );
+        assert_eq!(untar(&tar, "missing"), None);
+    }
+
+    #[test]
+    fn pinned_ciadpi_asset() {
+        if let Some(asset) = &CIADPI {
+            assert!(asset.file.contains("17.3"));
+            assert_eq!(asset.sha256.len(), 64);
+            assert!(asset.member.starts_with("ciadpi"));
+        }
     }
 
     #[test]

@@ -56,6 +56,7 @@ pub fn watch(webview: &WebView, source: Source) {
             }
         }
         let context_lost = gpu_context_lost(kind.0, code);
+        let killed = killed_from_outside(kind.0, reason.0);
         let (kind, important) = kind_name(kind.0);
         let reason = reason_name(reason.0);
         let mut what = format!(
@@ -70,7 +71,9 @@ pub fn watch(webview: &WebView, source: Source) {
         }
         // Служебные процессы (звук, сеть) перезапускаются сами; о них — только если упали.
         // Сброс видеокарты — тоже не сбой Axiom (отчёт №65): только строка в журнале.
+        // И процесс страницы, снятый снаружи (диспетчер задач Windows, №70, №78).
         let report = !context_lost
+            && !killed
             && (important || matches!(reason, "вылет" | "нехватка памяти" | "не запустился"));
         super::process_failed(source.name(), &what, report);
         Ok(())
@@ -92,6 +95,19 @@ fn gpu_context_lost(kind: i32, code: i32) -> bool {
     const GPU_PROCESS: i32 = 6;
     const EXIT_ON_CONTEXT_LOST: i32 = 34;
     kind == GPU_PROCESS && code == EXIT_ON_CONTEXT_LOST
+}
+
+/// Процесс страницы или фрейма завершён снаружи
+/// (`COREWEBVIEW2_PROCESS_FAILED_REASON_TERMINATED`): например, «Снять задачу» в
+/// диспетчере задач Windows — он завершает процесс с кодом 1. Axiom сам процессы
+/// страниц не завершает, так что это не вылет: страница покажет ошибку, и её
+/// можно обновить.
+#[cfg(windows)]
+fn killed_from_outside(kind: i32, reason: i32) -> bool {
+    const RENDER_PROCESS: i32 = 1;
+    const FRAME_RENDER_PROCESS: i32 = 3;
+    const TERMINATED: i32 = 2;
+    matches!(kind, RENDER_PROCESS | FRAME_RENDER_PROCESS) && reason == TERMINATED
 }
 
 /// Название вида процесса и важно ли его падение само по себе.
@@ -166,5 +182,17 @@ mod tests {
         // Тот же код у процесса страницы и другой код у GPU — по-прежнему сбой.
         assert!(!gpu_context_lost(1, 0x22));
         assert!(!gpu_context_lost(6, 0xC000_0005_u32 as i32));
+    }
+
+    #[test]
+    fn page_killed_from_outside_is_not_a_crash() {
+        // Отчёты №70, №78: процесс страницы, причина «завершён», код 0x1.
+        assert!(killed_from_outside(1, 2));
+        assert!(killed_from_outside(3, 2));
+        // Вылет и нехватка памяти у страницы — по-прежнему в отчёт.
+        assert!(!killed_from_outside(1, 3));
+        assert!(!killed_from_outside(1, 5));
+        // Браузерный процесс, снятый снаружи, — всё равно важно: окно мертво.
+        assert!(!killed_from_outside(0, 2));
     }
 }

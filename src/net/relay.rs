@@ -130,6 +130,8 @@ pub struct Relay {
 
 struct Shared {
     route: Mutex<Route>,
+    /// Домены, которые идут напрямую (нижний регистр, без `www.`-сокращений).
+    bypass: Mutex<Vec<String>>,
     /// Растёт при каждой смене маршрута: соединение, начатое по старому, не доживёт.
     epoch: AtomicU64,
     /// Сокеты открытых соединений: при смене маршрута их закрывают.
@@ -155,6 +157,7 @@ impl Relay {
         let addr = listener.local_addr()?;
         let shared = Arc::new(Shared {
             route: Mutex::new(route),
+            bypass: Mutex::new(Vec::new()),
             epoch: AtomicU64::new(0),
             live: Mutex::new(HashMap::new()),
             next: AtomicU64::new(0),
@@ -194,6 +197,20 @@ impl Relay {
         self.shared.cut_all();
     }
 
+    /// Новый список исключений. Соединения рвутся, чтобы страница не осталась
+    /// на старом маршруте: следующая загрузка уже пойдёт напрямую.
+    pub fn set_bypass(&self, bypass: Vec<String>) {
+        {
+            let mut current = lock(&self.shared.bypass);
+            if *current == bypass {
+                return;
+            }
+            *current = bypass;
+            self.shared.epoch.fetch_add(1, Ordering::SeqCst);
+        }
+        self.shared.cut_all();
+    }
+
     /// Проверяет в фоне, отвечает ли прокси текущего маршрута; итог — через `notify`.
     pub fn check(&self) {
         let shared = Arc::clone(&self.shared);
@@ -201,7 +218,7 @@ impl Relay {
             .name("axiom-relay-check".into())
             .stack_size(512 * 1024)
             .spawn(move || {
-                let (route, epoch) = shared.snapshot();
+                let (route, _, epoch) = shared.snapshot();
                 let upstream = match &route {
                     Route::Direct => return,
                     Route::Socks5(up) | Route::Http(up) => up,
@@ -232,10 +249,11 @@ impl Drop for Relay {
 }
 
 impl Shared {
-    /// Маршрут и его номер — согласованно.
-    fn snapshot(&self) -> (Route, u64) {
+    /// Маршрут, исключения и номер — согласованно.
+    fn snapshot(&self) -> (Route, Vec<String>, u64) {
         let route = lock(&self.route);
-        (route.clone(), self.epoch.load(Ordering::SeqCst))
+        let bypass = lock(&self.bypass).clone();
+        (route.clone(), bypass, self.epoch.load(Ordering::SeqCst))
     }
 
     /// Берёт соединение на учёт, если маршрут с `epoch` не сменился.
@@ -318,7 +336,12 @@ fn serve(shared: &Shared, mut client: TcpStream) {
     let id = shared.next.fetch_add(1, Ordering::SeqCst);
     // Маршрут сменился, пока соединялись, — пробуем уже по новому.
     for _ in 0..3 {
-        let (route, epoch) = shared.snapshot();
+        let (route, bypass, epoch) = shared.snapshot();
+        let route = if route != Route::Direct && bypassed(&target, &bypass) {
+            Route::Direct
+        } else {
+            route
+        };
         let opened = open(&route, &target);
         if route != Route::Direct {
             let health = if matches!(opened, Err(Fail::Proxy)) {
@@ -433,6 +456,17 @@ fn host_from(name: &str) -> Option<Host> {
 
 fn answer(c: &mut TcpStream, code: u8) -> io::Result<()> {
     c.write_all(&[5, code, 0, 1, 0, 0, 0, 0, 0, 0])
+}
+
+/// Домен из списка или его поддомен. IP-адреса сюда не попадают: список — про имена.
+fn bypassed(target: &Target, list: &[String]) -> bool {
+    let Host::Name(name) = &target.host else {
+        return false;
+    };
+    let host = name.trim_end_matches('.').to_ascii_lowercase();
+    list.iter().any(|domain| {
+        host == *domain || (host.len() > domain.len() + 1 && host.ends_with(&format!(".{domain}")))
+    })
 }
 
 /// Соединение с сайтом по маршруту; второе — байты, которые прокси прислал сразу
@@ -816,6 +850,32 @@ mod tests {
             (3, "example.com".to_string(), 443)
         );
         assert_eq!(relay.health(), Health::Up);
+    }
+
+    #[test]
+    fn bypass_goes_direct_instead_of_socks5() {
+        let echo = echo();
+        let (proxy, asked) = fake_socks(echo);
+        let relay = Relay::start(Route::Socks5(upstream(proxy)), |_| {}).unwrap();
+        relay.set_bypass(vec!["localhost".into()]);
+        let (mut s, code) = connect(relay.addr(), "localhost", echo.port());
+        assert_eq!(code, reply::OK);
+        assert!(roundtrip(&mut s));
+        // Прокси не должен был участвовать.
+        assert!(asked.recv_timeout(Duration::from_millis(200)).is_err());
+    }
+
+    #[test]
+    fn bypass_matches_domain_and_subdomains() {
+        let target = |name: &str| Target {
+            host: Host::Name(name.into()),
+            port: 443,
+        };
+        let list = vec!["yandex.ru".to_string()];
+        assert!(bypassed(&target("yandex.ru"), &list));
+        assert!(bypassed(&target("www.yandex.ru"), &list));
+        assert!(!bypassed(&target("notyandex.ru"), &list));
+        assert!(!bypassed(&target("yandex.ru.evil"), &list));
     }
 
     #[test]

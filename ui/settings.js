@@ -287,6 +287,11 @@ function createPanels(ax) {
             <span class="inline"><input type="text" id="pxIn" placeholder="socks5://127.0.0.1:18080" spellcheck="false" maxlength="512"><button class="btn primary" data-act="px-apply">Применить</button></span></div>
           ${row('IPv6 через WARP', 'Выключено — сайты открываются по IPv4: WARP у многих теряет IPv6-пакеты, и страницы висят. Включите, если нужен сайт, который есть только в IPv6', toggle('data-bkey', 'warp_ipv6'), 'id="pxV6Row" data-kw="ipv6 warp пакеты висит"')}
         </div>
+        <h4>Сайты напрямую</h4><div class="card">
+          ${row('Не пускать через прокси', 'Эти сайты и их поддомены пойдут напрямую — полезно для российских сайтов, которые не работают через VPN. Сайт увидит ваш IP, а DNS спросит системный резолвер.', '', 'data-kw="исключения blacklist whitelist напрямую без прокси vpn russian сайты домены"')}
+          <div class="srow" data-kw="добавить сайт напрямую домен"><span class="inline"><input type="text" id="pxBypassIn" placeholder="yandex.ru" spellcheck="false" maxlength="2048"><button class="btn primary" data-act="px-bypass-add">Добавить</button></span></div>
+          <div class="ns-list" id="pxBypassList"></div>
+        </div>
         <div class="note">${icon('net')}<span>Включает и выключает щит на панели — сразу, без перезапуска; правый клик по нему показывает, что с прокси. WARP ставится сам по первому нажатию. Через прокси идут вкладки и панель ИИ, а остальные программы на компьютере — напрямую, как и локальная сеть (роутер, localhost). Свой прокси в первый раз подключится после перезапуска Axiom — он произойдёт сам.</span></div>`,
       plugins: ax.plugins.sectionHtml(),
       memory: `
@@ -558,6 +563,53 @@ function createPanels(ax) {
     ax.refresh();
   }
 
+  // Сайты напрямую: тот же список, но маршрут решает SOCKS-релей.
+  const bypassSites = (b) => (Array.isArray(b?.proxy_bypass) ? b.proxy_bypass : []);
+  let bpKey = '';
+  function syncBypass(box) {
+    const el = $('#pxBypassList', box);
+    if (!el) return;
+    const list = bypassSites(ax.B);
+    const key = JSON.stringify(list);
+    if (key === bpKey) return;
+    bpKey = key;
+    el.innerHTML = list.length
+      ? list.slice().reverse().map((s) => row(esc(s), '', `<button class="ib sm" data-pxb-rm="${esc(s)}" title="Снова через прокси">${icon('x')}</button>`)).join('')
+      : row('Пока ни одного сайта', 'Например: yandex.ru, vk.com, gosuslugi.ru', '');
+  }
+  function addBypassSite() {
+    const input = $('#pxBypassIn');
+    const v = input.value.trim();
+    const site = sleepSite(v);
+    input.classList.toggle('bad', !site);
+    if (!site) {
+      ax.toast(v ? 'Не похоже на адрес сайта' : 'Впишите сайт, например yandex.ru');
+      input.focus();
+      return;
+    }
+    const list = bypassSites(ax.B);
+    const has = list.find((s) => site === s || site.endsWith(`.${s}`));
+    if (has) {
+      input.value = '';
+      ax.toast(has === site ? `${site} уже идёт напрямую` : `${site} уже покрыт: ${has}`);
+      return;
+    }
+    if (list.length >= 200) {
+      ax.toast('Не больше 200 сайтов: уберите лишние');
+      return;
+    }
+    ax.B.proxy_bypass = [...list, site];
+    input.value = '';
+    ax.saveSettings(true);
+    ax.refresh();
+    ax.toast(`${site} теперь идёт напрямую, мимо прокси`);
+  }
+  function removeBypassSite(site) {
+    ax.B.proxy_bypass = bypassSites(ax.B).filter((s) => s !== site);
+    ax.saveSettings(true);
+    ax.refresh();
+  }
+
   // Выбранная поисковая система: пилюли, поле своего адреса и подписи с её именем.
   function syncSearch(box) {
     const B = ax.B;
@@ -739,6 +791,7 @@ function createPanels(ax) {
     if (b.dataset.ua) { pickAgent(b.dataset.ua); return; }
     if (b.dataset.ref) { pickReferer(b.dataset.ref); return; }
     if (b.dataset.nsRm) { removeSleepSite(b.dataset.nsRm); return; }
+    if (b.dataset.pxbRm) { removeBypassSite(b.dataset.pxbRm); return; }
     if (b.dataset.px) { pickProxy(b.dataset.px); return; }
     switch (b.dataset.act) {
       case 'close': close(); break;
@@ -746,6 +799,7 @@ function createPanels(ax) {
       case 'ua-custom': applyCustomAgent(); break;
       case 'ref-custom': applyCustomReferer(); break;
       case 'ns-add': addSleepSite(); break;
+      case 'px-bypass-add': addBypassSite(); break;
       case 'px-apply': applyProxy(); break;
       case 'copy': ax.copyText(JSON.stringify(ax.A, null, 2)); ax.toast('Тема скопирована'); break;
       case 'import-toggle': { const box = $('.import-box', sheet); box.hidden = !box.hidden; break; }
@@ -1024,6 +1078,7 @@ function createPanels(ax) {
     if (v6) v6.hidden = mode !== 'warp';
     const input = $('#pxIn', box);
     if (input && document.activeElement !== input) input.value = ax.B.proxy_custom || '';
+    syncBypass(box);
     const note = $('#pxNote', box);
     if (!note) return;
     const s = PX.state;
@@ -1111,6 +1166,7 @@ function createPanels(ax) {
       if (e.target.id === 'uaCustomIn' && e.key === 'Enter') applyCustomAgent();
       if (e.target.id === 'refCustomIn' && e.key === 'Enter') applyCustomReferer();
       if (e.target.id === 'nsIn' && e.key === 'Enter') addSleepSite();
+      if (e.target.id === 'pxBypassIn' && e.key === 'Enter') addBypassSite();
     });
     sheet.addEventListener('pointerdown', dragBar);
     sheet.addEventListener('keydown', (e) => {

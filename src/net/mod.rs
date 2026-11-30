@@ -126,6 +126,8 @@ pub struct Choice {
     pub custom: String,
     /// IPv6 внутри туннеля WARP.
     pub ipv6: bool,
+    /// Домены, которые идут напрямую, мимо прокси.
+    pub bypass: Vec<String>,
 }
 
 /// Откуда прокси.
@@ -274,7 +276,10 @@ impl TabProxy {
                 let _ = events.send_event(UserEvent::Proxy(health));
             };
             match Relay::start(Route::Direct, notify) {
-                Ok(relay) => Some(relay),
+                Ok(relay) => {
+                    relay.set_bypass(choice.bypass.clone());
+                    Some(relay)
+                }
                 Err(err) => {
                     eprintln!("прокси: релей не запустился, вкладки идут напрямую: {err}");
                     None
@@ -319,6 +324,9 @@ impl TabProxy {
     /// Новый выбор в «Настройки → Прокси». `on` — включён ли прокси по настройкам.
     pub fn reconfigure(&mut self, choice: &Choice, on: bool) -> Reconf {
         if matches!(self.source, Source::Custom { env: true, .. }) {
+            if let Some(relay) = &self.relay {
+                relay.set_bypass(choice.bypass.clone());
+            }
             return Reconf::Applied;
         }
         if self.ipv6 != choice.ipv6 {
@@ -335,6 +343,9 @@ impl TabProxy {
         }
         self.on = on && source.relayed();
         self.source = source;
+        if let Some(relay) = &self.relay {
+            relay.set_bypass(choice.bypass.clone());
+        }
         self.engage();
         Reconf::Applied
     }

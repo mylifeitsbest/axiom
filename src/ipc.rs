@@ -180,6 +180,9 @@ pub struct SettingsIn {
     pub proxy_mode: Option<crate::net::Mode>,
     #[serde(default)]
     pub proxy_custom: Option<String>,
+    /// Домены напрямую; нет поля — не менять.
+    #[serde(default)]
+    pub proxy_bypass: Option<Vec<String>>,
     #[serde(default)]
     pub warp_ipv6: Option<bool>,
     /// Подмена User-Agent и Referer; нет поля — не менять, неизвестный выбор — тоже.

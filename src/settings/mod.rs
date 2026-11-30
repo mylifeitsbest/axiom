@@ -18,6 +18,8 @@ pub const FILE: &str = "settings.json";
 const MAX_SLEEP_MINUTES: u32 = 24 * 60;
 /// Ползунок «Фоновых вкладок в памяти»: 1–30 и «без ограничения» (0).
 const MAX_LIVE_TABS: u32 = 30;
+/// Сколько доменов можно увести напрямую мимо прокси.
+const MAX_BYPASS: usize = 200;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -71,6 +73,9 @@ pub struct Settings {
     pub proxy_mode: crate::net::Mode,
     /// Адрес своего прокси: `socks5://host:port` или `http://host:port`.
     pub proxy_custom: String,
+    /// Домены, которые идут напрямую, мимо WARP/своего прокси. `yandex.ru`
+    /// покрывает и поддомены (`www.yandex.ru`); DNS у них — системный.
+    pub proxy_bypass: Vec<String>,
     /// IPv6 внутри туннеля WARP. Выключен: WARP у многих теряет IPv6, и сайты висят.
     pub warp_ipv6: bool,
     /// Прежний «прокси только для ИИ»: читается, чтобы перенести адрес в `proxy`,
@@ -145,6 +150,7 @@ impl Default for Settings {
             proxy_on: false,
             proxy_mode: crate::net::Mode::Warp,
             proxy_custom: String::new(),
+            proxy_bypass: Vec::new(),
             warp_ipv6: false,
             ai_proxy: String::new(),
             moved_ai_proxy: false,
@@ -190,6 +196,7 @@ impl Settings {
             mode: self.proxy_mode,
             custom: self.proxy_custom.clone(),
             ipv6: self.warp_ipv6,
+            bypass: self.proxy_bypass.clone(),
         }
     }
 
@@ -207,6 +214,9 @@ impl Settings {
                 self.proxy_on = true;
             }
             self.proxy_custom = custom;
+        }
+        if let Some(list) = incoming.proxy_bypass {
+            self.proxy_bypass = clean_bypass(&list);
         }
         if let Some(on) = incoming.warp_ipv6 {
             self.warp_ipv6 = on;
@@ -340,6 +350,7 @@ impl Settings {
         self.sleep_minutes = self.sleep_minutes.min(MAX_SLEEP_MINUTES);
         self.live_tabs = self.live_tabs.min(MAX_LIVE_TABS);
         self.no_sleep_sites = sleep::clean_sites(&self.no_sleep_sites);
+        self.proxy_bypass = clean_bypass(&self.proxy_bypass);
         self.adblock_sites = sleep::clean_sites(&self.adblock_sites);
         self.translate = self.translate.sanitized();
         self.fix_identity();
@@ -356,6 +367,47 @@ impl Settings {
         }
         self
     }
+}
+
+/// Домены для прямого маршрута: нижний регистр, без схемы/пути/порта,
+/// без `*.`; `yandex.ru` покрывает поддомены. Битые и IP-адреса отбрасываем.
+pub fn clean_bypass(list: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in list {
+        let mut text = raw.trim();
+        if text.is_empty() {
+            continue;
+        }
+        if let Some(rest) = text.strip_prefix("*.") {
+            text = rest;
+        }
+        let with_scheme = if text.contains("://") {
+            text.to_owned()
+        } else {
+            format!("https://{text}")
+        };
+        let Ok(url) = url::Url::parse(&with_scheme) else {
+            continue;
+        };
+        let Some(host) = url.host_str() else {
+            continue;
+        };
+        let host = host.trim_end_matches('.').to_ascii_lowercase();
+        if host.is_empty()
+            || host.len() > 253
+            || host.parse::<std::net::IpAddr>().is_ok()
+            || (!host.contains('.') && host != "localhost")
+        {
+            continue;
+        }
+        if !out.contains(&host) {
+            out.push(host);
+            if out.len() >= MAX_BYPASS {
+                break;
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -557,6 +609,21 @@ mod tests {
         let plain = serde_json::from_str::<Settings>(r#"{"ai_proxy":""}"#)?.sanitized();
         assert!(!plain.moved_ai_proxy && !plain.proxy_on);
         Ok(())
+    }
+
+    #[test]
+    fn bypass_cleans_and_normalizes() {
+        let list = vec![
+            " Yandex.RU ".into(),
+            "https://vk.com/path".into(),
+            "*.gosuslugi.ru".into(),
+            "127.0.0.1".into(),
+            "bad host".into(),
+        ];
+        assert_eq!(
+            clean_bypass(&list),
+            vec!["yandex.ru", "vk.com", "gosuslugi.ru"]
+        );
     }
 
     #[test]

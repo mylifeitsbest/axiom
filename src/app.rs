@@ -209,7 +209,7 @@ impl App {
                 }
             });
         }
-        let ai = AiPanel::new();
+        let ai = AiPanel::new(paths.ai_webview_data());
 
         let mut app = Self {
             tabs: TabStore::default(),
@@ -1202,7 +1202,8 @@ impl App {
         Ok(())
     }
 
-    /// Открепляет панель во вкладку (тот же прокси и куки).
+    /// Открепляет панель во вкладку. Вкладка — в профиле вкладок, не панели:
+    /// там свой вход в Google, и разговор продолжится только через адрес.
     fn pop_out_ai(&mut self) {
         let url = self
             .ai

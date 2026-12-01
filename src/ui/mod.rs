@@ -115,6 +115,11 @@ const ASSETS: &[Asset] = &[
         bytes: include_bytes!("../../ui/tabmenu.js"),
     },
     Asset {
+        path: "/bookmarks.js",
+        mime: "text/javascript; charset=utf-8",
+        bytes: include_bytes!("../../ui/bookmarks.js"),
+    },
+    Asset {
         path: "/plugins.js",
         mime: "text/javascript; charset=utf-8",
         bytes: include_bytes!("../../ui/plugins.js"),

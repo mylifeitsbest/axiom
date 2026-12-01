@@ -3,6 +3,7 @@
 mod adblock;
 mod ai_tabs;
 mod app_links;
+mod bookmarks_bar;
 mod history_page;
 mod permissions;
 mod plugins;
@@ -402,6 +403,7 @@ impl App {
                     });
                 }
                 self.push_downloads();
+                self.push_bookmarks();
                 self.push_permissions();
                 self.push_plugins();
                 self.push_adblock();
@@ -498,6 +500,8 @@ impl App {
             }
             UiCmd::Suggest { q } => self.suggest(&q),
             UiCmd::ToggleBookmark => self.toggle_bookmark(),
+            UiCmd::BookmarkOpen { url, how } => self.bookmark_open(url, how)?,
+            UiCmd::BookmarkRemove { url } => self.bookmark_remove(&url),
             UiCmd::ToggleNoSleep { id } => self.toggle_no_sleep(id),
             UiCmd::ToggleSiteNoSleep { id } => self.toggle_site_no_sleep(id),
             UiCmd::HideSite { url, hidden } => {
@@ -1355,6 +1359,7 @@ impl App {
             "Закладка удалена"
         };
         self.send(&ToUi::Toast { text });
+        self.push_bookmarks();
         self.push_state();
     }
 
@@ -1380,6 +1385,9 @@ impl App {
                 let history = self.history.merge(data.history);
                 let _ = self.bookmarks.save(&self.paths);
                 let _ = self.history.save_if_dirty(&self.paths);
+                if bookmarks > 0 {
+                    self.push_bookmarks();
+                }
                 if bookmarks + history > 0 {
                     crate::stats::imported();
                 }

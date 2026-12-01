@@ -51,7 +51,7 @@
   const DEFAULTS = {
     preset: 'graphite', mode: 'dark', hue: 265, tint: 0.012, oled: false, accent: '#8b9cff',
     layout: 'one', barPos: 'top', radius: 10, gap: 6, font: 'system', customFont: '', fontSize: 12.5, speed: 1,
-    showNav: true, showAiBtn: true, showNetBtn: true, fullUrl: false, customCss: '', aiWidth: 400, island: true, islandVideo: true, islandPip: true, islandCollapsed: false, islandSide: 'panel',
+    showNav: true, showAiBtn: true, showNetBtn: true, bookmarksBar: true, fullUrl: false, customCss: '', aiWidth: 400, island: true, islandVideo: true, islandPip: true, islandCollapsed: false, islandSide: 'panel',
   };
   const FAV_COLORS = ['#7F77DD', '#1D9E75', '#D85A30', '#378ADD', '#D4537E', '#BA7517', '#639922', '#534AB7'];
 
@@ -135,6 +135,19 @@
       else if (what === 'tasks') send({ cmd: 'open_tasks' });
     },
   });
+  // ---------- панель закладок (ui/bookmarks.js) ----------
+  // favHtml и toast объявлены ниже через function: к первому вызову они уже есть.
+  const bm = createBookmarks({
+    esc, send, ms, setOverlay, barDown: () => barDown(), favHtml: (u) => favHtml(u), toast: (t) => toast(t), copyText: (t) => copyText(t),
+    // Панель появилась или пропала: страница под ней сдвигается.
+    onToggle: () => queueLayout(),
+    setShown: (on) => setBookmarksBar(on),
+  });
+  function setBookmarksBar(on) {
+    setA('bookmarksBar', !!on);
+    if (on && !bm.count()) toast('Закладок пока нет: добавьте страницу звёздочкой (Ctrl+D)');
+    else toast(on ? 'Панель закладок показана' : 'Панель закладок скрыта — вернуть: Ctrl+Shift+B');
+  }
   // ---------- ссылки на приложения (ui/applink.js) ----------
   const xap = createAppLink({ esc, send, setOverlay });
   // ---------- разрешения сайтов (ui/permissions.js) ----------
@@ -186,12 +199,16 @@
       $('#row1').append(tabs, wc);
       $('#row2').append(nav, omni, acts);
       $('#parts').append(grow);
+      $('#row2').after($('#bmbar'));
     } else if (l === 'side') {
       $('#sideTop').append(nav, grow, wc);
       $('#side').append(omni, tabs, acts);
+      // Вкладки сбоку: панель закладок — над страницей, а не над всем окном.
+      $('#main').prepend($('#bmbar'));
     } else {
       $('#row1').append(nav, tabs, omni, acts, wc);
       $('#parts').append(grow);
+      $('#row2').after($('#bmbar'));
     }
     queueLayout();
   }
@@ -351,6 +368,7 @@
     app.classList.toggle('no-nav', !A.showNav);
     app.classList.toggle('no-ai-btn', !A.showAiBtn);
     app.classList.toggle('no-net-btn', A.showNetBtn === false);
+    bm.configure(A.bookmarksBar !== false);
     applyUserCss(A.customCss);
     renderDs();
     place();
@@ -1166,6 +1184,7 @@
     if (mod && c === 'KeyK') return 'toggle_ai';
     if (mod && c === 'KeyF') return 'find';
     if (mod && c === 'KeyD') return 'bookmark';
+    if (mod && e.shiftKey && c === 'KeyB') return 'bookmarks_bar';
     if (mod && c === 'KeyJ') return 'downloads';
     if (mod && !e.shiftKey && c === 'KeyH') return 'history';
     if ((mod && e.shiftKey && c === 'KeyR') || (c === 'F5' && (mod || e.shiftKey))) return 'hard_reload';
@@ -1199,6 +1218,7 @@
   }, true);
   function hotkey(a) {
     tm.close();
+    bm.close();
     if (a !== 'downloads' && dl.isOpen()) dl.close();
     if (upd.isOpen()) upd.close();
     switch (a) {
@@ -1209,6 +1229,7 @@
       case 'settings': openSettings(); break;
       case 'history': if (!overlayReasons.has('onb')) openHistory(); break;
       case 'downloads': if (!overlayReasons.has('onb')) dl.toggle(); break;
+      case 'bookmarks_bar': bm.close(); setBookmarksBar(A.bookmarksBar === false); break;
       default: send({ cmd: 'hotkey', action: a });
     }
   }
@@ -1379,6 +1400,7 @@
     history(m) { hist.onPage(m); },
     tasks(m) { tk.onData(m); tmem.onData(m); },
     history_count(m) { hist.onCount(m); },
+    bookmarks(m) { bm.onList(m); },
   };
   window.axiom = Object.freeze({
     recv(msg) {

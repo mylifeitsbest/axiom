@@ -15,6 +15,10 @@
 <div id="app" class="app" data-layout="one">
   <header class="bar" id="row1" data-drag></header>
   <div class="bar row2" id="row2" data-drag></div>
+  <nav class="bmbar" id="bmbar" aria-label="Панель закладок" data-drag hidden>
+    <div class="bm-list" id="bmList" data-drag></div>
+    <button class="ib sm bm-more off" id="bmMore" aria-label="Остальные закладки" data-i="chevrons"></button>
+  </nav>
 
   <div class="main" id="main">
     <aside class="side" id="side" data-drag>
@@ -158,6 +162,7 @@
 <script src="history.js"></script>
 <script src="tasks.js"></script>
 <script src="tabmenu.js"></script>
+<script src="bookmarks.js"></script>
 <script src="applink.js"></script>
 <script src="permissions.js"></script>
 <script src="adblock.js"></script>

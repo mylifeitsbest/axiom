@@ -15,6 +15,10 @@
 <div id="app" class="app" data-layout="one">
   <header class="bar" id="row1" data-drag></header>
   <div class="bar row2" id="row2" data-drag></div>
+  <nav class="bmbar" id="bmbar" aria-label="Панель закладок" data-drag hidden>
+    <div class="bm-list" id="bmList" data-drag></div>
+    <button class="ib sm bm-more off" id="bmMore" aria-label="Остальные закладки" data-i="chevrons"></button>
+  </nav>
 
   <div class="main" id="main">
     <aside class="side" id="side" data-drag>
@@ -77,6 +81,8 @@
 
   <div class="dlp upp ansp" id="ansp" role="dialog" aria-label="Ответ разработчика"></div>
 
+  <div class="dlp upp ansp bivp" id="bivp" role="dialog" aria-label="Бета-тест"></div>
+
   <div class="dlp trp" id="trp" role="dialog" aria-label="Перевод страницы"></div>
 
   <div class="dlp xap" id="xap" role="dialog" aria-label="Открыть приложение"></div>
@@ -122,6 +128,7 @@
     <button class="ib ds" id="dsBtn" title="Двойной поиск" data-i="spark" aria-pressed="false"></button>
   </div>
   <div class="acts" id="acts">
+    <button class="upd ans" id="bivBtn" hidden><span data-i="chat"></span><span class="upd-t">Бета-тест</span></button>
     <button class="upd ans" id="ansBtn" hidden><span data-i="chat"></span><span class="upd-t">Вам ответили</span></button>
     <button class="upd" id="updBtn" hidden><span data-i="up"></span><span class="upd-t">Обновить</span></button>
     <button class="ib dl" id="dlBtn" title="Загрузки (Ctrl+J)" hidden>
@@ -146,11 +153,13 @@
 </div>
 
 <script src="icons.js"></script>
+<script src="motion.js"></script>
 <script src="settings.js"></script>
 <script src="downloads.js"></script>
 <script src="island.js"></script>
 <script src="update.js"></script>
 <script src="answers.js"></script>
+<script src="betainvite.js"></script>
 <script src="translate.js"></script>
 <script src="zoom.js"></script>
 <script src="snapshot.js"></script>
@@ -158,6 +167,7 @@
 <script src="history.js"></script>
 <script src="tasks.js"></script>
 <script src="tabmenu.js"></script>
+<script src="bookmarks.js"></script>
 <script src="applink.js"></script>
 <script src="permissions.js"></script>
 <script src="adblock.js"></script>

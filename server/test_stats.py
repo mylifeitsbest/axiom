@@ -10,6 +10,7 @@ import http.client
 import io
 import json
 import os
+import secrets
 import socket
 import sqlite3
 import struct
@@ -56,6 +57,7 @@ class Server(unittest.TestCase):
         con = stats.db()
         with con:
             con.execute("DELETE FROM reports")
+            con.execute("DELETE FROM beta")
             stats.prune_files(con)
         con.close()
         self.ip = 0
@@ -134,9 +136,164 @@ class Server(unittest.TestCase):
         self.assertEqual(len(json.dumps(payload).encode()), stats.MAX_REPORT_BODY)
         self.assertEqual(self.request("POST", "/r", payload)[0], 204)
 
+    def test_github_downloads_count_only_axiom_files(self):
+        releases = [
+            {"prerelease": False, "assets": [
+                {"name": "Axiom-windows-x64.exe", "download_count": 62},
+                {"name": "axiom_amd64.deb", "download_count": 4},
+                {"name": "axiom-x86_64.pkg.tar.zst", "download_count": 8},
+                {"name": "SHA256SUMS.txt", "download_count": 14}]},
+            {"prerelease": True, "assets": [
+                {"name": "Axiom-windows-x64.exe", "download_count": 4},
+                {"name": "VERSION", "download_count": 71},
+                {"name": "bad.exe", "download_count": "много"}]},
+            "мусор",
+        ]
+        got = stats.count_downloads(releases)
+        self.assertEqual((got["total"], got["release"], got["beta"]), (78, 74, 4))
+        self.assertEqual(got["kinds"], {"Windows": 66, ".deb": 4, "Arch": 8})
+        stats.DOWNLOADS.clear()
+        self.assertIn("Скачали с GitHub", self.request("GET", f"/d/{KEY}")[1])
+        stats.DOWNLOADS.update(got)
+        self.addCleanup(stats.DOWNLOADS.clear)
+        page = self.request("GET", f"/d/{KEY}")[1]
+        self.assertIn(">78<", page)
+        self.assertIn("Windows 66", page)
+
     def test_unknown_paths(self):
         self.assertEqual(self.request("POST", "/x", report())[0], 404)
         self.assertEqual(self.request("GET", "/r")[0], 404)
+        # Лимит скачивания бета-файлов — не путь: отчёт туда не примут.
+        self.assertEqual(self.request("POST", "/b", report())[0], 404)
+        self.assertEqual(self.request("POST", "/beta-files", report())[0], 404)
+        self.assertEqual(self.rows(), [])
+
+    # ---------- закрытая бета ----------
+
+    def beta_app(self, token="b" * 32, **over):
+        app = {"t": token, "contact": "@tester", "about": "Хочу помочь", "v": "0.6.3", "os": "windows"}
+        app.update(over)
+        return app
+
+    def beta_files(self, files):
+        root = tempfile.mkdtemp(dir=self.tmp.name)
+        os.environ["AXIOM_STATS_BETA"] = root
+        self.addCleanup(os.environ.pop, "AXIOM_STATS_BETA", None)
+        for name, data in files.items():
+            with open(os.path.join(root, name), "wb") as f:
+                f.write(data)
+        return root
+
+    def beta_id(self, contact="@tester"):
+        con = stats.db()
+        row = con.execute("SELECT id FROM beta WHERE contact=?", (contact,)).fetchone()
+        con.close()
+        return row[0]
+
+    def decide(self, id_, action):
+        return self.request("POST", f"/d/{KEY}/beta", f"id={id_}&do={action}",
+                            headers={"Content-Type": "application/x-www-form-urlencoded"})[0]
+
+    def test_beta_application_is_approved_from_the_dashboard(self):
+        token = secrets.token_hex(16)
+        self.beta_files({"VERSION": b"0.6.3-beta.400\nabc\n", "Axiom-windows-x64.exe": b"MZ beta"})
+        auth = {"Authorization": f"Bearer {token}"}
+        # До заявки: ключа сервер не знает.
+        self.assertEqual(json.loads(self.request("POST", "/bs", {"t": token})[1]), {"status": "none"})
+        self.assertEqual(self.request("GET", "/b/VERSION", headers=auth)[0], 401)
+        st, body, _ = self.request("POST", "/ba", self.beta_app(token, contact="@one"))
+        self.assertEqual((st, json.loads(body)), (200, {"status": "pending"}))
+        # Ждёт решения — сборок не дают.
+        self.assertEqual(self.request("GET", "/b/VERSION", headers=auth)[0], 403)
+        # Ключ в базе — только хэшем.
+        con = stats.db()
+        keys = [r[0] for r in con.execute("SELECT key FROM beta")]
+        con.close()
+        self.assertNotIn(token, keys)
+        page = self.request("GET", f"/d/{KEY}/beta")[1]
+        self.assertIn("@one", page)
+        self.assertNotIn(token, page)
+        self.assertEqual(self.decide(self.beta_id("@one"), "approve"), 303)
+        self.assertEqual(json.loads(self.request("POST", "/bs", {"t": token})[1]), {"status": "approved"})
+        st, body, _ = self.request("GET", "/b/VERSION", headers=auth)
+        self.assertEqual((st, body), (200, "0.6.3-beta.400\nabc\n"))
+        self.assertEqual(self.request("GET", "/b/Axiom-windows-x64.exe", headers=auth)[1], "MZ beta")
+        # Чужой ключ и файл не из списка — нет.
+        self.assertEqual(self.request("GET", "/b/VERSION",
+                                      headers={"Authorization": "Bearer " + "c" * 32})[0], 401)
+        self.assertEqual(self.request("GET", "/b/stats.db", headers=auth)[0], 404)
+        self.assertEqual(self.request("GET", "/b/..%2Fstats.db", headers=auth)[0], 404)
+        # Одобренную заявку повторной подачей не сбросить в «ждёт».
+        self.request("POST", "/ba", self.beta_app(token, contact="@one"))
+        self.assertEqual(json.loads(self.request("POST", "/bs", {"t": token})[1]), {"status": "approved"})
+        # Отозвали — снова 403.
+        self.assertEqual(self.decide(self.beta_id("@one"), "revoke"), 303)
+        self.assertEqual(self.request("GET", "/b/VERSION", headers=auth)[0], 403)
+
+    def test_former_tester_leaves_a_telegram_nick(self):
+        token = secrets.token_hex(16)
+        app = self.beta_app(token, contact="@old_tester", about="Был в открытой бете", former=True)
+        self.assertEqual(self.request("POST", "/ba", app)[0], 200)
+        page = self.request("GET", f"/d/{KEY}/beta")[1]
+        self.assertIn('href="https://t.me/old_tester"', page)
+        self.assertIn("был в открытой бете", page)
+        # Не ник — без ссылки; «former» — только настоящий true.
+        self.request("POST", "/ba", self.beta_app(secrets.token_hex(16), contact='"><script>',
+                                                  former="yes"))
+        page = self.request("GET", f"/d/{KEY}/beta")[1]
+        self.assertNotIn("<script>", page.split("<script nonce")[0])
+        self.assertEqual(page.count("был в открытой бете</span>"), 1)
+
+    def test_rejected_can_apply_again_revoked_cannot(self):
+        a, b = secrets.token_hex(16), secrets.token_hex(16)
+        self.request("POST", "/ba", self.beta_app(a, contact="@a"))
+        self.request("POST", "/ba", self.beta_app(b, contact="@b"))
+        self.decide(self.beta_id("@a"), "reject")
+        self.decide(self.beta_id("@b"), "revoke")
+        self.assertEqual(json.loads(self.request("POST", "/ba", self.beta_app(a, contact="@a"))[1]),
+                         {"status": "pending"})
+        self.assertEqual(json.loads(self.request("POST", "/ba", self.beta_app(b, contact="@b"))[1]),
+                         {"status": "revoked"})
+
+    def test_bad_beta_requests_are_refused(self):
+        for bad in (self.beta_app("short"), self.beta_app(contact=""), self.beta_app(contact=5),
+                    self.beta_app(v="latest"), self.beta_app(os="dos"), ["x"]):
+            self.assertEqual(self.request("POST", "/ba", bad)[0], 400, bad)
+        self.assertEqual(self.request("POST", "/bs", {"t": "zz"})[0], 400)
+        # Длинное обрезается, а не ломает заявку.
+        token = secrets.token_hex(16)
+        st, _, _ = self.request("POST", "/ba", self.beta_app(token, contact="x" * 900, about="я" * 2500))
+        self.assertEqual(st, 200)
+        con = stats.db()
+        contact, about = con.execute("SELECT contact, about FROM beta WHERE key=?",
+                                     (stats.beta_key(token),)).fetchone()
+        con.close()
+        self.assertEqual((len(contact), len(about)), (stats.MAX_BETA_CONTACT, stats.MAX_BETA_ABOUT))
+        # Решения — только с ключом панели.
+        self.assertEqual(self.request("POST", "/d/wrong/beta", "id=1&do=approve",
+                                      headers={"Content-Type": "application/x-www-form-urlencoded"})[0], 404)
+        self.assertEqual(self.request("GET", "/d/wrong/beta")[0], 404)
+
+    def test_beta_applications_are_rate_limited(self):
+        codes = [self.request("POST", "/ba", self.beta_app(secrets.token_hex(16)), ip="203.0.113.9")[0]
+                 for _ in range(7)]
+        self.assertEqual(codes.count(200), 5)
+        self.assertEqual(codes[-1], 429)
+
+    def test_ci_uploads_beta_files_with_its_key(self):
+        root = self.beta_files({})
+        stats.BETA_UPLOAD = "u" * 40
+        self.addCleanup(setattr, stats, "BETA_UPLOAD", "")
+        good = {"Authorization": "Bearer " + "u" * 40, "Content-Type": "application/octet-stream"}
+        self.assertEqual(self.request("PUT", "/bu/VERSION", "0.6.3-beta.401\n", headers=good)[0], 204)
+        with open(os.path.join(root, "VERSION"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), "0.6.3-beta.401\n")
+        self.assertEqual(self.request("GET", "/bu/VERSION", headers=good)[1], "0.6.3-beta.401\n")
+        bad = dict(good, Authorization="Bearer " + "x" * 40)
+        self.assertEqual(self.request("PUT", "/bu/VERSION", "evil", headers=bad)[0], 404)
+        self.assertEqual(self.request("GET", "/bu/VERSION", headers=bad)[0], 404)
+        self.assertEqual(self.request("PUT", "/bu/evil.sh", "x", headers=good)[0], 404)
+        self.assertEqual(os.listdir(root), ["VERSION"])
 
     # ---------- панель ----------
 

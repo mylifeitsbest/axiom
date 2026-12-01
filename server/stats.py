@@ -10,6 +10,11 @@
 (IP живёт лишь в памяти ограничителя частоты, и то в виде хэша с солью).
 Зависимостей нет: всё из стандартной библиотеки, запускается на голой Ubuntu.
 
+Закрытая бета: заявки из браузера (`POST /ba`), их статус (`POST /bs`), решение —
+на панели (`/d/<ключ>/beta`). Бета-сборки лежат здесь же (`beta/` рядом с базой),
+их заливает CI (`PUT /bu/<файл>` с ключом загрузки) и отдаёт `GET /b/<файл>` —
+только браузеру, чью заявку одобрили (его ключ — в заголовке Authorization).
+
 Отчёт из «Сообщить о проблеме» может прийти с файлами (`POST /rf`): снимки экрана,
 фото, видео, текст. Они лежат на диске рядом с базой (`files/<номер отчёта>/<n>`),
 на панели картинки и видео показываются прямо в отчёте.
@@ -22,8 +27,13 @@
   AXIOM_STATS_FILES     папка для файлов к отчётам (по умолчанию files рядом с базой)
   AXIOM_STATS_FILES_MB  сколько места им можно занять, МБ (по умолчанию 2048):
                         больше — самые старые файлы удаляются, отчёты остаются
+  AXIOM_STATS_BETA      папка бета-сборок (по умолчанию beta рядом с базой)
+  AXIOM_STATS_BETA_UPLOAD  ключ, с которым CI заливает бета-сборки. Без него — не заливает.
+  AXIOM_STATS_REPO      репозиторий, чьи скачивания с GitHub показывать (по умолчанию
+                        mylifeitsbest/axiom; пусто — не спрашивать GitHub)
 """
 
+import contextlib
 import hashlib
 import hmac
 import json
@@ -39,6 +49,7 @@ from datetime import datetime, timedelta, timezone
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlsplit
+from urllib.request import Request, urlopen
 
 DB = os.environ.get("AXIOM_STATS_DB", "stats.db")
 HOST = os.environ.get("AXIOM_STATS_HOST", "127.0.0.1")
@@ -105,7 +116,10 @@ KEEP_TEXT = 600
 # а отчёты шлёт редко — больше бывает только у накрутки. Об ответах спрашивает
 # раз в 20 минут; запас — на несколько браузеров за одним адресом. Отчёты с файлами
 # ещё и по байтам: не больше 300 МБ файлов в час с одного адреса.
-LIMITS = {"/p": (30, 3600), "/r": (20, 3600), "/a": (120, 3600), "/rf": (10, 3600)}
+LIMITS = {"/p": (30, 3600), "/r": (20, 3600), "/a": (120, 3600), "/rf": (10, 3600),
+          # Заявка на бету — по кнопке, статус — раз в 20 минут, сборки — пара файлов
+          # на проверку обновления (VERSION каждые полчаса) и сам exe.
+          "/ba": (5, 3600), "/bs": (120, 3600), "beta-files": (240, 3600)}
 FILE_BYTES_LIMIT = (300 * 1024 * 1024, 3600)
 MAX_BUCKETS = 50_000
 # Бетатестеры: флаг пинга → столбец hits.
@@ -122,6 +136,36 @@ SLOT_MIN = 10
 # Одновременных соединений не больше: каждое — свой поток, и медленные клиенты
 # (прислали Content-Length и молчат до таймаута) иначе съели бы память сервера.
 MAX_CONNECTIONS = 64
+
+# ---------- скачивания с GitHub ----------
+REPO = os.environ.get("AXIOM_STATS_REPO", "mylifeitsbest/axiom")
+# Раз в час: GitHub без токена даёт 60 запросов в час, нам хватает пары.
+DOWNLOADS_EVERY = 3600
+# Что из файлов релиза считать скачиванием Axiom (суммы, VERSION и NOTES — нет).
+DOWNLOAD_KINDS = ((".exe", "Windows"), (".zip", "Windows .zip"), (".deb", ".deb"),
+                  (".pkg.tar.zst", "Arch"), (".tar.gz", "архив Linux"))
+# Последний ответ GitHub: {"total", "release", "beta", "kinds": {вид: число}, "at"}.
+DOWNLOADS = {}
+
+# ---------- закрытая бета ----------
+BETA_UPLOAD = os.environ.get("AXIOM_STATS_BETA_UPLOAD", "")
+# Файлы бета-сборки: только эти имена, со своим типом. VERSION CI заливает последним.
+BETA_FILES = {
+    "VERSION": "text/plain; charset=utf-8",
+    "SHA256SUMS.txt": "text/plain; charset=utf-8",
+    "NOTES.txt": "text/plain; charset=utf-8",
+    "Axiom-windows-x64.exe": "application/octet-stream",
+    "axiom-linux-x86_64.tar.gz": "application/gzip",
+    "axiom-browser-bin-x86_64.pkg.tar.zst": "application/octet-stream",
+}
+MAX_BETA_FILE = 400 * 1024 * 1024
+BETA_STATUSES = {"pending": "ждёт решения", "approved": "в бете",
+                 "rejected": "отклонена", "revoked": "доступ отозван"}
+MAX_BETA_CONTACT = 200
+MAX_BETA_ABOUT = 2000
+MAX_BETA_BODY = 16 * 1024
+# Больше заявок, ждущих решения, не принимаем: база не растёт от спама.
+MAX_BETA_PENDING = 2000
 
 
 def db():
@@ -204,7 +248,30 @@ def init():
                 gone INTEGER NOT NULL DEFAULT 0)"""
         )
         con.execute("CREATE INDEX IF NOT EXISTS report_files_report ON report_files(report)")
+        # beta — заявки на бету. Ключ браузера хранится только хэшем (key): по базе
+        # чужой ключ не узнать и сборки по нему не скачать. contact и about — что
+        # человек написал в заявке; v и os — с какой версии и системы подана.
+        # seen — когда браузер последний раз спрашивал о заявке или качал бету.
+        con.execute(
+            """CREATE TABLE IF NOT EXISTS beta(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                key TEXT NOT NULL UNIQUE,
+                at TEXT NOT NULL, v TEXT NOT NULL, os TEXT NOT NULL,
+                contact TEXT NOT NULL, about TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'pending',
+                decided TEXT, seen TEXT)"""
+        )
+        # former — заявку подал бывший бета-тестер открытой беты (ник в Telegram
+        # из приглашения в группу бета-тестеров).
+        bcols = {r[1] for r in con.execute("PRAGMA table_info(beta)")}
+        if "former" not in bcols:
+            con.execute("ALTER TABLE beta ADD COLUMN former INTEGER NOT NULL DEFAULT 0")
     con.close()
+
+
+def beta_root():
+    return os.environ.get("AXIOM_STATS_BETA") or os.path.join(
+        os.path.dirname(os.path.abspath(DB)), "beta")
 
 
 def files_root():
@@ -636,6 +703,245 @@ def set_answer(id_, form):
 
 # ---------- ограничение частоты ----------
 
+# ---------- скачивания с GitHub ----------
+
+def count_downloads(releases):
+    """Сумма скачиваний файлов Axiom по релизам GitHub: всего, по выпускам и бете, по видам."""
+    out = {"total": 0, "release": 0, "beta": 0, "kinds": {}}
+    for rel in releases:
+        if not isinstance(rel, dict):
+            continue
+        for asset in rel.get("assets") or ():
+            name, n = asset.get("name", ""), asset.get("download_count", 0)
+            kind = next((k for ext, k in DOWNLOAD_KINDS if name.endswith(ext)), None)
+            if kind is None or not isinstance(n, int) or n < 0:
+                continue
+            out["total"] += n
+            out["beta" if rel.get("prerelease") else "release"] += n
+            out["kinds"][kind] = out["kinds"].get(kind, 0) + n
+    return out
+
+
+def fetch_downloads():
+    """Все релизы репозитория со счётчиками скачиваний (API GitHub, по 100 на страницу)."""
+    releases = []
+    for page in range(1, 11):
+        req = Request(f"https://api.github.com/repos/{REPO}/releases?per_page=100&page={page}",
+                      headers={"Accept": "application/vnd.github+json", "User-Agent": "axiom-stats"})
+        with urlopen(req, timeout=30) as resp:
+            batch = json.loads(resp.read(8 * 1024 * 1024))
+        if not isinstance(batch, list):
+            break
+        releases += batch
+        if len(batch) < 100:
+            break
+    return count_downloads(releases)
+
+
+def downloads_loop():
+    while True:
+        try:
+            got = fetch_downloads()
+            got["at"] = utcnow()
+            DOWNLOADS.clear()
+            DOWNLOADS.update(got)
+        except Exception as err:  # нет сети, лимит GitHub — покажем прежнее число
+            print(f"скачивания с GitHub не обновлены: {err}", file=sys.stderr, flush=True)
+        time.sleep(DOWNLOADS_EVERY)
+
+
+# ---------- закрытая бета ----------
+
+def beta_key(token):
+    """Хэш ключа браузера: в базе только он."""
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def clean_text(value, limit):
+    if not isinstance(value, str):
+        return None
+    value = "".join(ch for ch in value if ch in "\n\t" or ch.isprintable()).strip()
+    return value[:limit]
+
+
+def check_beta_apply(payload):
+    """(ключ, контакт, о себе, версия, система, бывший тестер) или None."""
+    if not isinstance(payload, dict):
+        return None
+    token, v, os_ = payload.get("t"), payload.get("v"), payload.get("os")
+    contact = clean_text(payload.get("contact"), MAX_BETA_CONTACT)
+    about = clean_text(payload.get("about", ""), MAX_BETA_ABOUT)
+    if not (isinstance(token, str) and TOKEN_RE.fullmatch(token)):
+        return None
+    if not (isinstance(v, str) and REPORT_VERSION_RE.fullmatch(v)) or os_ not in OSES:
+        return None
+    if not contact or about is None:
+        return None
+    return token, contact, about, v, os_, payload.get("former") is True
+
+
+def beta_apply(token, contact, about, v, os_, former=False):
+    """Новая заявка или правка своей. Одобренную и отозванную не трогаем, отклонённую
+    можно подать снова. Возвращает статус заявки или None (заявок слишком много)."""
+    key = beta_key(token)
+    at = utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
+    con = db()
+    try:
+        with con:
+            row = con.execute("SELECT status FROM beta WHERE key=?", (key,)).fetchone()
+            if row and row[0] in ("approved", "revoked"):
+                return row[0]
+            if not row and q1(con, "SELECT COUNT(*) FROM beta WHERE status='pending'") >= MAX_BETA_PENDING:
+                return None
+            if row:
+                con.execute(
+                    """UPDATE beta SET at=?, v=?, os=?, contact=?, about=?, status='pending',
+                       decided=NULL, seen=?, former=MAX(former, ?) WHERE key=?""",
+                    (at, v, os_, contact, about, at, int(former), key))
+            else:
+                con.execute(
+                    """INSERT INTO beta(key, at, v, os, contact, about, seen, former)
+                       VALUES(?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (key, at, v, os_, contact, about, at, int(former)))
+            return "pending"
+    finally:
+        con.close()
+
+
+def beta_status(token):
+    """Статус заявки браузера с этим ключом: pending, approved, rejected, revoked или none."""
+    if not (isinstance(token, str) and TOKEN_RE.fullmatch(token)):
+        return None
+    key = beta_key(token)
+    con = db()
+    try:
+        with con:
+            row = con.execute("SELECT status FROM beta WHERE key=?", (key,)).fetchone()
+            if not row:
+                return "none"
+            con.execute("UPDATE beta SET seen=? WHERE key=?",
+                        (utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"), key))
+            return row[0]
+    finally:
+        con.close()
+
+
+def bearer(header):
+    m = re.fullmatch(r"Bearer ([0-9a-f]{32})", (header or "").strip())
+    return m[1] if m else None
+
+
+def set_beta_status(id_, action):
+    """Решение с панели: approve, reject, revoke, delete. True — сделано."""
+    to = {"approve": "approved", "reject": "rejected", "revoke": "revoked"}.get(action)
+    con = db()
+    try:
+        with con:
+            if action == "delete":
+                return con.execute("DELETE FROM beta WHERE id=?", (id_,)).rowcount > 0
+            if to is None:
+                return False
+            return con.execute(
+                "UPDATE beta SET status=?, decided=? WHERE id=?",
+                (to, utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"), id_)).rowcount > 0
+    finally:
+        con.close()
+
+
+def beta_published():
+    """Какая бета-версия лежит на сервере (первая строка VERSION) или ''."""
+    try:
+        with open(os.path.join(beta_root(), "VERSION"), encoding="utf-8") as f:
+            return f.readline().strip()[:40]
+    except OSError:
+        return ""
+
+
+def beta_href():
+    return f"/d/{escape(KEY)}/beta"
+
+
+BETA_CSS = """
+  .apps { display:grid; gap:12px; }
+  .app { background:var(--surface); border:1px solid var(--line); border-radius:14px; padding:14px 16px; }
+  .app-top { display:flex; gap:10px; align-items:baseline; flex-wrap:wrap; }
+  .app-top b { font-size:16px; word-break:break-word; }
+  .app-meta { color:var(--muted); font-size:13px; }
+  .app p { margin:8px 0 10px; white-space:pre-wrap; word-break:break-word; color:var(--ink2); }
+  .st { padding:2px 9px; border-radius:99px; font-size:12px; border:1px solid var(--line); color:var(--ink2); }
+  .st.pending { border-color:#b58a2a; color:#f0c35a; }
+  .st.approved { border-color:#2f8a52; color:#6fd89a; }
+  .st.former { border-color:#3a5e8c; color:#86b6ef; }
+  .acts { display:flex; gap:8px; flex-wrap:wrap; }
+  .acts form { display:inline; }
+  .acts button { background:var(--bg); color:var(--ink); border:1px solid var(--line); border-radius:10px;
+    padding:6px 12px; font:inherit; cursor:pointer; }
+  .acts button.go { background:var(--acc); border-color:var(--acc); color:#fff; }
+  .acts button.no { color:#f08a8a; }
+"""
+
+
+def beta_page(nonce=""):
+    con = db()
+    rows = con.execute(
+        """SELECT id, at, v, os, contact, about, status, decided, seen, former FROM beta
+           ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END,
+                    id DESC LIMIT 500""").fetchall()
+    counts = dict(con.execute("SELECT status, COUNT(*) FROM beta GROUP BY status").fetchall())
+    con.close()
+    published = beta_published()
+    href = beta_href()
+
+    def button(id_, action, label, cls=""):
+        return (f'<form method="post" action="{href}"><input type="hidden" name="id" value="{int(id_)}">'
+                f'<input type="hidden" name="do" value="{action}">'
+                f'<button class="{cls}">{label}</button></form>')
+
+    cards = []
+    for id_, at, v, os_, contact, about, status, decided, seen, former in rows:
+        acts = {
+            "pending": [("approve", "Пустить в бету", "go"), ("reject", "Отклонить", "no")],
+            "approved": [("revoke", "Отозвать доступ", "no")],
+            "rejected": [("approve", "Всё-таки пустить", "go"), ("delete", "Удалить", "")],
+            "revoked": [("approve", "Вернуть доступ", "go"), ("delete", "Удалить", "")],
+        }.get(status, [])
+        when = f'<time data-utc="{escape(at)}">{escape(at)}</time>'
+        seen_txt = f' · браузер заходил <time data-utc="{escape(seen)}">{escape(seen)}</time>' if seen else ""
+        # Ник в Telegram — ссылкой: по ней удобно добавить человека в группу.
+        tg = re.fullmatch(r"@([A-Za-z][A-Za-z0-9_]{4,31})", contact)
+        who = (f'<a href="https://t.me/{tg[1]}" target="_blank" rel="noopener noreferrer">'
+               f'{escape(contact)}</a>' if tg else escape(contact))
+        badge = '<span class="st former">был в открытой бете</span>' if former else ""
+        cards.append(
+            f'<div class="app"><div class="app-top"><b>{who}</b>'
+            f'<span class="st {escape(status)}">{escape(BETA_STATUSES.get(status, status))}</span>{badge}</div>'
+            f'<div class="app-meta">№{int(id_)} · {when} · {escape(v)} · {escape(os_)}{seen_txt}</div>'
+            f'<p>{escape(about) or "<i>без пояснения</i>"}</p>'
+            f'<div class="acts">{"".join(button(id_, a, l, c) for a, l, c in acts)}</div></div>')
+    summary = ", ".join(f"{BETA_STATUSES[k]}: {counts.get(k, 0)}" for k in BETA_STATUSES)
+    body = "".join(cards) or '<div class="app">Заявок пока нет.</div>'
+    return f"""<!doctype html><html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Axiom — бета</title><style>{REPORT_CSS}{BETA_CSS}</style></head><body><div class="wrap">
+  <a href="/d/{escape(KEY)}#overview">← к статистике</a>
+  <h1>Закрытая бета</h1>
+  <div class="top-sub">{escape(summary)}. На сервере сейчас бета
+    {escape(published) or "— ещё не залита"}.</div>
+  <p class="app-meta">Заявку подают из Axiom: Настройки → Система → «Бета-версии». Пустили — у человека
+    бета включится сама в течение 20 минут, отозвали — его Axiom вернётся на обычную версию.
+    Кто был в открытой бете, получил приглашение и оставил ник в Telegram — добавьте его в группу
+    бета-тестеров по ссылке на нике.</p>
+  <div class="apps">{body}</div>
+</div>
+<script nonce="{escape(nonce)}">
+for (const el of document.querySelectorAll("[data-utc]")) {{
+  const d = new Date(el.dataset.utc);
+  if (!isNaN(d)) el.textContent = d.toLocaleString("ru-RU", {{dateStyle: "short", timeStyle: "short"}});
+}}
+</script>
+</body></html>"""
+
+
 class Limiter:
     """Ведро с жетонами на каждый IP: `rate` запросов за `per` секунд, с запасом
     на всплеск того же размера. IP хранится только хэшем с солью этого процесса.
@@ -802,6 +1108,7 @@ def dashboard(nonce=""):
                   (SELECT COUNT(*) FROM report_files f WHERE f.report = r.id)
            FROM reports r ORDER BY r.id DESC LIMIT 30""").fetchall()
     s["waiting"] = q1(con, "SELECT COUNT(*) FROM reports WHERE kind='user' AND (ans IS NULL OR ans='')")
+    s["beta_pending"] = q1(con, "SELECT COUNT(*) FROM beta WHERE status='pending'")
     s["reports_day"] = dict(con.execute(
         "SELECT kind, COUNT(*) FROM reports WHERE at>=? GROUP BY kind",
         ((now - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),)).fetchall())
@@ -1208,6 +1515,16 @@ for (const el of document.querySelectorAll("[data-utc]")) {{
 </body></html>"""
 
 
+def downloads_tile(tile):
+    """Скачивания с GitHub за всё время: Windows-exe считает и автообновления."""
+    d = dict(DOWNLOADS)
+    if not d:
+        return tile("—", "Скачали с GitHub", "ещё не спрашивали GitHub" if REPO else "выключено")
+    kinds = " · ".join(f"{k} {n}" for k, n in sorted(d["kinds"].items(), key=lambda kv: -kv[1]))
+    return tile(d["total"], "Скачали с GitHub за всё время",
+                f'{escape(kinds)}; из них бета {d["beta"]}. Windows-файл качают и автообновления')
+
+
 def render(s, nonce=""):
     def tile(n, label, sub, accent=False):
         cls = "tile accent" if accent else "tile"
@@ -1229,6 +1546,7 @@ def render(s, nonce=""):
     ])
     small = "".join([
         tile(f'+{s["inst_today"]}', "Новые установки сегодня", f'всего за всё время: {s["inst_all"]}'),
+        downloads_tile(tile),
         tile(s["upd_today"], "Обновились сегодня", f'всего за всё время: {s["upd_all"]}'),
         tile(s["imp_all"], "Переехали за всё время",
              f'перенесли закладки и историю; сегодня +{s["imp_today"]}'),
@@ -1370,6 +1688,7 @@ def render(s, nonce=""):
     <a href="#charts" data-tab="charts">Графики</a>
     <a href="#versions" data-tab="versions">Версии и системы</a>
     <a href="#how" data-tab="how">Как считается</a>
+    <a class="ext" href="{beta_href()}" title="Заявки на закрытую бету">Бета{f"<i>{s['beta_pending']}</i>" if s["beta_pending"] else ""}</a>
     <a class="ext" href="{escape(STORE_ADMIN_URL)}" target="_blank" rel="noopener noreferrer"
       title="Админка магазина плагинов: заявки, проверка, плагины">Плагины ↗</a>
   </nav></header>
@@ -1437,6 +1756,10 @@ def render(s, nonce=""):
       же отметкой после обновления — и в «сегодня», и в неделю, и в месяц. Кто включил бету посреди
       недели, тоже попадает в эту неделю, хотя уже заходил на ней. Кто в бете, но выключил статистику
       или больше не открывает Axiom, остаётся в счёте, как и в «новых установках».</li>
+    <li>«Скачали с GitHub» — сумма счётчиков скачиваний файлов Axiom (exe, zip, .deb, пакет Arch,
+      архив) во всех релизах, включая бету; сервер спрашивает GitHub раз в час. Это скачивания, а не
+      люди: Windows-файл качают и автообновления, архив — сборка из AUR. Установки из репозитория APT
+      и pacman сюда не попадают — они идут не с релизов.</li>
     <li>«Переехали» — сколько людей перенесли в Axiom закладки или историю из другого браузера.
       Каждый считается один раз, повторный импорт не добавляет. Какой это был браузер и что именно
       перенесли, не отправляется.</li>
@@ -1560,7 +1883,12 @@ class Handler(BaseHTTPRequestHandler):
         m = re.fullmatch(r"/d/([^/?#]+)/r/(\d{1,12})/?", path)
         if m:
             return self.post_answer(m)
-        if path not in LIMITERS:
+        m = re.fullmatch(r"/d/([^/?#]+)/beta/?", path)
+        if m:
+            return self.post_beta_decision(m)
+        if path in ("/ba", "/bs"):
+            return self.post_beta(path)
+        if path not in ("/p", "/r", "/a", "/rf"):
             return self._send(404, b"not found")
         if path == "/rf":
             return self.post_files()
@@ -1626,6 +1954,125 @@ class Handler(BaseHTTPRequestHandler):
         if page is None:
             return self._send(404, b"not found")
         self._send(400, page.encode("utf-8"), "text/html; charset=utf-8", nonce, forms=True)
+    def post_beta(self, path):
+        """Заявка на бету (`/ba`) или вопрос о ней (`/bs`)."""
+        raw = self.body(MAX_BETA_BODY)
+        if raw is None:
+            return
+        ip = client_ip(self.client_address[0], self.headers.get("X-Forwarded-For", ""))
+        if not LIMITERS[path].allow(ip):
+            return self._send(429, b"too many")
+        try:
+            payload = json.loads(raw) if raw else None
+        except (ValueError, UnicodeDecodeError):
+            payload = None
+        if path == "/ba":
+            app = check_beta_apply(payload)
+            status = beta_apply(*app) if app else None
+            if app and status is None:
+                return self._send(503, b"busy")
+        else:
+            status = beta_status(payload.get("t")) if isinstance(payload, dict) else None
+        if status is None:
+            return self._send(400, b"bad")
+        out = json.dumps({"status": status}).encode()
+        self._send(200, out, "application/json; charset=utf-8")
+
+    def post_beta_decision(self, m):
+        """Кнопки на странице заявок: пустить, отклонить, отозвать, удалить."""
+        raw = self.body(4096)
+        if raw is None:
+            return
+        if not KEY or not hmac.compare_digest(m[1].encode(), KEY.encode()):
+            return self._send(404, b"not found")
+        try:
+            form = {k: v[0] for k, v in parse_qs(raw.decode("utf-8"), max_num_fields=4).items()}
+            id_ = int(form.get("id", ""))
+        except (UnicodeDecodeError, ValueError):
+            return self._send(400, b"bad")
+        if not set_beta_status(id_, form.get("do", "")):
+            return self._send(400, b"bad")
+        self.send_response(303)
+        self.send_header("Location", beta_href())
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_PUT(self):
+        """CI заливает файл бета-сборки: `PUT /bu/<имя>` с ключом загрузки.
+        Файл пишется рядом и встаёт на место целиком — полузалитый никто не скачает."""
+        m = re.fullmatch(r"/bu/([A-Za-z0-9._-]+)", self.path)
+        try:
+            length = int(self.headers.get("Content-Length", -1))
+        except ValueError:
+            length = -1
+        auth = self.headers.get("Authorization", "")
+        ok_key = BETA_UPLOAD and hmac.compare_digest(auth.encode(), f"Bearer {BETA_UPLOAD}".encode())
+        if not m or m[1] not in BETA_FILES or not ok_key:
+            self.drain(max(length, 0))
+            return self._send(404, b"not found")
+        if not 0 < length <= MAX_BETA_FILE:
+            self.drain(max(length, 0))
+            return self._send(413, b"too large")
+        root = beta_root()
+        os.makedirs(root, exist_ok=True)
+        final = os.path.join(root, m[1])
+        tmp = final + ".part"
+        self.connection.settimeout(120)
+        left = length
+        try:
+            with open(tmp, "wb") as f:
+                while left > 0:
+                    chunk = self.rfile.read(min(left, 1 << 20))
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    left -= len(chunk)
+            if left:
+                raise OSError("обрыв")
+            os.replace(tmp, final)
+        except OSError:
+            with contextlib.suppress(OSError):
+                os.remove(tmp)
+            return self._send(400, b"bad")
+        self._send(204)
+
+    def send_beta(self, name, upload=False):
+        """Файл бета-сборки — только одобренному браузеру (или CI с ключом загрузки)."""
+        auth = self.headers.get("Authorization", "")
+        if upload:
+            if not (BETA_UPLOAD and hmac.compare_digest(auth.encode(), f"Bearer {BETA_UPLOAD}".encode())):
+                return self._send(404, b"not found")
+        else:
+            ip = client_ip(self.client_address[0], self.headers.get("X-Forwarded-For", ""))
+            if not LIMITERS["beta-files"].allow(ip):
+                return self._send(429, b"too many")
+            status = beta_status(bearer(auth))
+            if status != "approved":
+                # Нет ключа — 401, ключ не пустили (ждёт, отклонён, отозван) — 403.
+                code = 401 if status in (None, "none") else 403
+                body = json.dumps({"status": status or "none"}).encode()
+                return self._send(code, body, "application/json; charset=utf-8")
+        try:
+            f = open(os.path.join(beta_root(), name), "rb")
+        except OSError:
+            return self._send(404, b"not found")
+        with f:
+            size = os.fstat(f.fileno()).st_size
+            self.send_response(200)
+            self.send_header("Content-Type", BETA_FILES[name])
+            self.send_header("Content-Length", str(size))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+            self.end_headers()
+            if self.command == "HEAD":
+                return
+            self.connection.settimeout(120)
+            try:
+                shutil.copyfileobj(f, self.wfile, 1 << 20)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
     def post_files(self):
         """Отчёт с файлами: строка JSON (отчёт и список файлов), `\\n`, файлы подряд.
         Файлы идут прямо на диск, в память целиком не читаются."""
@@ -1733,6 +2180,14 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         if url.path == "/health":
             return self._send(200, b"ok")
+        m = re.fullmatch(r"/(b|bu)/([A-Za-z0-9._-]+)", url.path)
+        if m and m[2] in BETA_FILES:
+            return self.send_beta(m[2], upload=m[1] == "bu")
+        m = re.fullmatch(r"/d/([^/?#]+)/beta/?", url.path)
+        if KEY and m and hmac.compare_digest(m[1].encode(), KEY.encode()):
+            nonce = secrets.token_urlsafe(16)
+            return self._send(200, beta_page(nonce).encode("utf-8"), "text/html; charset=utf-8",
+                              nonce, forms=True)
         m = re.fullmatch(r"/d/([^/?#]+)(?:/r/(\d{1,12})(?:/f/(\d{1,3}))?)?/?", url.path)
         if KEY and m and hmac.compare_digest(m[1].encode(), KEY.encode()):
             if m[3] is not None:
@@ -1782,6 +2237,8 @@ class Server(ThreadingHTTPServer):
 
 def main():
     init()
+    if REPO:
+        threading.Thread(target=downloads_loop, name="downloads", daemon=True).start()
     srv = Server((HOST, PORT), Handler)
     print(f"axiom-stats на http://{HOST}:{PORT} (база {DB})", flush=True)
     srv.serve_forever()

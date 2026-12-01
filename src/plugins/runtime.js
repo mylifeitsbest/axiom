@@ -31,7 +31,7 @@
   const queue = [];
   const wait = new Map();
   let seq = 0;
-  const on = { action: [], settings: [] };
+  const on = { action: [], settings: [], off: [] };
   let values = freeze(P.settings);
 
   const connect = () => {
@@ -61,6 +61,15 @@
     });
     return list.length > 0;
   };
+  // Стили плагина (ставятся ниже) и выключен ли он: после 'off' стили не возвращаем.
+  const sheets = [];
+  let offed = false;
+  const dropSheets = () => {
+    try {
+      const have = document.adoptedStyleSheets;
+      if (have.some((s) => sheets.includes(s))) document.adoptedStyleSheets = have.filter((s) => !sheets.includes(s));
+    } catch (err) { console.error(`[${P.name}] CSS`, err); }
+  };
   Object.defineProperty(g, '__axiomUp', { value: connect });
   // Ответы и события от браузера. true — было кому их отдать.
   Object.defineProperty(g, '__axiomRecv', {
@@ -71,6 +80,12 @@
         return fire('settings', values);
       }
       if (m.event === 'action') return fire('action');
+      // Плагин выключили: его стили снимаются сразу, а скрипт убирает за собой сам.
+      if (m.event === 'off') {
+        offed = true;
+        dropSheets();
+        return fire('off') || true;
+      }
       const w = wait.get(m.id);
       if (!w) return false;
       wait.delete(m.id);
@@ -139,7 +154,6 @@
 
   // ---------- стили ----------
   // Через adoptedStyleSheets: элемент <style> на сайтах со строгой CSP не применится.
-  const sheets = [];
   todo.forEach((i) => {
     if (!S[i].css) return;
     try {
@@ -150,6 +164,7 @@
   });
   if (sheets.length) {
     const adopt = () => {
+      if (offed) return;
       try {
         const have = document.adoptedStyleSheets;
         const miss = sheets.filter((s) => !have.includes(s));

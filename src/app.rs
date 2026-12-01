@@ -3,6 +3,8 @@
 mod adblock;
 mod ai_tabs;
 mod app_links;
+mod beta_access;
+mod bookmarks_bar;
 mod history_page;
 mod permissions;
 mod plugins;
@@ -160,7 +162,19 @@ impl App {
         updater.set_updated_from(updated_from);
         // Пакет обновили apt или pacman — Axiom узнаёт об этом по записи в профиле.
         let just_updated = just_updated || updated_from.is_some();
-        updater.set_beta(settings.beta_channel(crate::update::Version::current().is_beta()));
+        crate::update::beta::load(&paths.root);
+        // Был в бете, пока она была открытой (бета-сборка или включённый переключатель):
+        // ему — приглашение в группу бета-тестеров.
+        if crate::update::Version::current().is_beta() || settings.beta == Some(true) {
+            crate::update::beta::mark_former();
+        }
+        crate::update::beta::listen(events.clone());
+        // Бета — только с одобренной заявкой (см. `App::beta_wanted`).
+        let approved = crate::update::beta::status() == crate::update::beta::Status::Approved;
+        updater.set_beta(
+            settings.beta_channel(crate::update::Version::current().is_beta() && approved)
+                && approved,
+        );
         crate::stats::set_beta(updater.beta());
         let history = History::load(&paths);
         let bookmarks = Bookmarks::load(&paths);
@@ -208,7 +222,7 @@ impl App {
                 }
             });
         }
-        let ai = AiPanel::new();
+        let ai = AiPanel::new(paths.ai_webview_data());
 
         let mut app = Self {
             tabs: TabStore::default(),
@@ -402,11 +416,14 @@ impl App {
                     });
                 }
                 self.push_downloads();
+                self.push_bookmarks();
                 self.push_permissions();
                 self.push_plugins();
                 self.push_adblock();
                 self.push_update(false);
                 self.push_answers(false);
+                // Бета-сборка без доступа к бете — назад на выпуск (сообщение уже увидят).
+                self.check_beta_rollback();
                 self.push_window_state();
                 self.push_translate_all();
                 self.show_window();
@@ -498,6 +515,8 @@ impl App {
             }
             UiCmd::Suggest { q } => self.suggest(&q),
             UiCmd::ToggleBookmark => self.toggle_bookmark(),
+            UiCmd::BookmarkOpen { url, how } => self.bookmark_open(url, how)?,
+            UiCmd::BookmarkRemove { url } => self.bookmark_remove(&url),
             UiCmd::ToggleNoSleep { id } => self.toggle_no_sleep(id),
             UiCmd::ToggleSiteNoSleep { id } => self.toggle_site_no_sleep(id),
             UiCmd::HideSite { url, hidden } => {
@@ -634,6 +653,10 @@ impl App {
                 }
             }
             UiCmd::UpdateNotes { which } => self.updater.notes(which, &self.events),
+            UiCmd::BetaApply { contact, about } => {
+                crate::update::beta::apply(&contact, &about, false, &self.events);
+            }
+            UiCmd::BetaInvite { telegram } => self.beta_invite(telegram),
             UiCmd::Translate => self.translate_active(),
             UiCmd::TranslateOriginal => self.translate_original(),
             UiCmd::TranslatePrefs { prefs } => self.translate_prefs(prefs),
@@ -1198,7 +1221,8 @@ impl App {
         Ok(())
     }
 
-    /// Открепляет панель во вкладку (тот же прокси и куки).
+    /// Открепляет панель во вкладку. Вкладка — в профиле вкладок, не панели:
+    /// там свой вход в Google, и разговор продолжится только через адрес.
     fn pop_out_ai(&mut self) {
         let url = self
             .ai
@@ -1355,6 +1379,7 @@ impl App {
             "Закладка удалена"
         };
         self.send(&ToUi::Toast { text });
+        self.push_bookmarks();
         self.push_state();
     }
 
@@ -1380,6 +1405,9 @@ impl App {
                 let history = self.history.merge(data.history);
                 let _ = self.bookmarks.save(&self.paths);
                 let _ = self.history.save_if_dirty(&self.paths);
+                if bookmarks > 0 {
+                    self.push_bookmarks();
+                }
                 if bookmarks + history > 0 {
                     crate::stats::imported();
                 }
@@ -1489,9 +1517,7 @@ impl App {
         if !self.settings.search_suggest {
             self.suggest.forget();
         }
-        let beta = self
-            .settings
-            .beta_channel(crate::update::Version::current().is_beta());
+        let beta = self.beta_wanted();
         if self.updater.set_beta(beta) {
             self.push_update(false);
         }
@@ -1883,6 +1909,7 @@ impl App {
 
     fn on_tick(&mut self) {
         self.updater.tick(self.settings.check_updates, &self.events);
+        self.check_beta_rollback();
         if self.adblock.tick() {
             self.push_adblock();
         }
@@ -2188,6 +2215,7 @@ impl App {
                 let manual = self.updater.on_checked(latest, beta);
                 self.push_update(manual);
             }
+            UpdateEvent::Beta(result, apply) => self.on_beta(result, apply),
             UpdateEvent::Progress(received) => {
                 self.updater.on_progress(received);
                 self.push_update(false);

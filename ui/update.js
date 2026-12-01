@@ -41,7 +41,7 @@ function createUpdate(ax) {
     // Пока открыт список изменений после обновления, кнопка остаётся под ним.
     const show = update || fresh() || (isOpen() && view === 'notes' && which === 'current' && !!U?.updated_from);
     const appear = show && btn.hidden;
-    btn.hidden = !show;
+    setShown(btn, show);
     btn.classList.toggle('busy', !!busy());
     const ic = update ? 'up' : 'sparkles';
     if (ic !== btnIcon) { btnIcon = ic; btn.querySelector('[data-i]').innerHTML = icon(ic); }

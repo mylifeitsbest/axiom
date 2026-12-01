@@ -1,12 +1,17 @@
 name: Beta
 
-# Бета-версии: каждый коммит в main, прошедший CI, сразу уходит в пре-релиз
-# `beta` (Windows exe и пакет axiom-browser-bin для Arch). Номер — `X.Y.Z-beta.N`,
-# где X.Y.Z — версия из Cargo.toml (последний выпуск), N — число коммитов в main:
-# новее X.Y.Z, старее следующего выпуска, растёт с каждым коммитом.
-# releases/latest на пре-релиз не указывает: обычные копии Axiom его не видят.
-# Следят за ним копии, где в настройках включены «Бета-версии» (src/update.rs),
-# ставят его установщики с --beta (install.sh) и AXIOM_BETA=1 (install.ps1).
+# Бета-версии — закрытые, по заявке: каждый коммит в main, прошедший CI, собирается
+# (Windows exe и пакет axiom-browser-bin для Arch) и заливается на сервер статистики
+# (`PUT /bu/<файл>` с ключом из секрета AXIOM_BETA_UPLOAD_KEY, см. server/README.md).
+# Сервер отдаёт сборки только копиям Axiom с одобренной заявкой (src/update/beta.rs)
+# и установщикам с их ключом (install.sh --beta <ключ>, install.ps1 с AXIOM_BETA).
+# Номер — `X.Y.Z-beta.N`, где X.Y.Z — версия из Cargo.toml (последний выпуск),
+# N — число коммитов в main: новее X.Y.Z, старее следующего выпуска.
+#
+# Пре-релиз `beta` на GitHub, куда беты шли, пока бета была открытой, получает
+# ещё одну, последнюю сборку — с закрытой бетой: прежние бета-тестеры обновятся
+# на неё, увидят приглашение в группу бета-тестеров и вернутся на выпуск. Дальше
+# пре-релиз не меняется (файл CLOSED в нём — знак, что прощальная сборка уже там).
 on:
   workflow_run:
     workflows: [CI]
@@ -40,6 +45,8 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
       FORCE: ${{ github.event_name == 'workflow_dispatch' }}
+      STATS_URL: ${{ vars.AXIOM_STATS_URL || 'https://179-254-172-240.sslip.io' }}
+      UPLOAD_KEY: ${{ secrets.AXIOM_BETA_UPLOAD_KEY }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -56,7 +63,9 @@ jobs:
           # pacman: 0.5.4 < 0.5.4.beta312 < 0.5.5 (без точки перед beta было бы наоборот).
           echo "pkgver=$BASE.beta$N" >> "$GITHUB_OUTPUT"
           build=true
-          if gh release download beta --repo "$GITHUB_REPOSITORY" --pattern VERSION --output published.txt 2>/dev/null; then
+          # Что уже лежит на сервере беты. Без ключа загрузки (секрет не задан) — не знаем.
+          if [ -n "$UPLOAD_KEY" ] && curl -fsS --max-time 30 -H "Authorization: Bearer $UPLOAD_KEY" \
+            "$STATS_URL/bu/VERSION" -o published.txt 2>/dev/null; then
             PUB=$(sed -n 1p published.txt)
             PUB_SHA=$(sed -n 2p published.txt)
             PUB_N=${PUB##*-beta.}
@@ -187,6 +196,8 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       SHA: ${{ needs.plan.outputs.sha }}
       VERSION: ${{ needs.plan.outputs.version }}
+      STATS_URL: ${{ vars.AXIOM_STATS_URL || 'https://179-254-172-240.sslip.io' }}
+      UPLOAD_KEY: ${{ secrets.AXIOM_BETA_UPLOAD_KEY }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -197,33 +208,17 @@ jobs:
           path: dist
           pattern: beta-*
           merge-multiple: true
-      - name: Публикация
+      - name: Файлы сборки
         run: |
           cd dist
           sha256sum Axiom-windows-x64.exe axiom-linux-x86_64.tar.gz axiom-browser-bin-x86_64.pkg.tar.zst > SHA256SUMS.txt
           printf '%s\n%s\n' "$VERSION" "$SHA" > VERSION
           cat SHA256SUMS.txt VERSION
           cd ..
-          # Что нового с последнего выпуска: бета-тестерам видно, что проверять.
-          LAST=$(git tag --list 'v*' --sort=-v:refname --merged "$SHA" | head -n1)
-          {
-            echo "**Бета-версия $VERSION** — коммит ${SHA:0:7}. Всё новое раньше выхода версии, но возможны ошибки: о них — в Issues. Обычная версия — Latest."
-            echo
-            echo "Как попасть в бету: в Axiom откройте Настройки → Система и включите «Бета-версии». Или поставьте сразу бету:"
-            echo
-            echo "Windows: \`\$env:AXIOM_BETA=1; irm https://raw.githubusercontent.com/$GITHUB_REPOSITORY/main/install.ps1 | iex\`"
-            echo
-            echo "Arch: \`curl -fsSL https://raw.githubusercontent.com/$GITHUB_REPOSITORY/main/install.sh | sh -s -- --beta\`"
-            echo
-            echo "Дальше Axiom сам предложит каждую новую бета-версию."
-            echo
-            echo "### Изменения после ${LAST:-первого выпуска}"
-            git log --no-merges --format='- %s' "${LAST:+$LAST..}$SHA" \
-              | grep -vE '^- (AUR|CI|README)' | head -n 60 || true
-          } > notes.md
           # «Что нового» в самом Axiom (src/update/notes.rs): первая строка — эта версия,
           # дальше по коммиту после выпуска, «N<TAB>заголовок», где N — бета с этим коммитом.
           # Служебные коммиты Axiom отсеивает сам.
+          LAST=$(git tag --list 'v*' --sort=-v:refname --merged "$SHA" | head -n1)
           {
             echo "$VERSION"
             git log --no-merges --format='%H %s' "${LAST:+$LAST..}$SHA" | head -n 300 \
@@ -232,21 +227,47 @@ jobs:
                 done
           } > dist/NOTES.txt
           head -n 5 dist/NOTES.txt
+      - name: Прощальная сборка на GitHub (один раз)
+        # Прежние бета-тестеры следят за пре-релизом beta на GitHub. Последняя сборка
+        # там — с закрытой бетой: она пригласит их в группу и вернёт на выпуск.
+        run: |
+          if gh release download beta --repo "$GITHUB_REPOSITORY" --pattern CLOSED --output - > /dev/null 2>&1; then
+            echo "Прощальная сборка уже на GitHub — пре-релиз не трогаем"
+            exit 0
+          fi
+          printf '%s\n' "$VERSION" > dist/CLOSED
+          {
+            echo "**Бета-тест стал закрытым.** Это последняя бета-версия на GitHub ($VERSION)."
+            echo
+            echo "Если у вас стояла бета, Axiom предложит оставить ник в Telegram — добавим вас в группу бета-тестеров — и вернётся на обычную версию. Новые бета-версии — только по заявке: Настройки → Система → «Бета-тест»."
+          } > notes.md
           if ! gh release view beta --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             gh release create beta --repo "$GITHUB_REPOSITORY" --target "$SHA" --prerelease --latest=false \
               --title "Бета-версия" --notes-file notes.md
           fi
-          # Тег beta — на этот коммит (архивы исходников на странице совпадут со сборкой).
           git tag -f beta "$SHA"
           git push -f origin refs/tags/beta
           # Сначала файлы, потом суммы, последним VERSION: кто прочитал новый номер,
-          # найдёт и новые файлы. Копия, читавшая VERSION раньше, получит несовпадение
-          # суммы и просто проверит позже.
+          # найдёт и новые файлы.
           gh release upload beta --repo "$GITHUB_REPOSITORY" --clobber \
             dist/Axiom-windows-x64.exe dist/axiom-linux-x86_64.tar.gz dist/axiom-browser-bin-x86_64.pkg.tar.zst \
             dist/NOTES.txt
           gh release upload beta --repo "$GITHUB_REPOSITORY" --clobber dist/SHA256SUMS.txt
-          gh release upload beta --repo "$GITHUB_REPOSITORY" --clobber dist/VERSION
+          gh release upload beta --repo "$GITHUB_REPOSITORY" --clobber dist/VERSION dist/CLOSED
           gh release edit beta --repo "$GITHUB_REPOSITORY" --prerelease --latest=false \
-            --title "Бета-версия $VERSION" --notes-file notes.md
-          echo "### Опубликована $VERSION" >> "$GITHUB_STEP_SUMMARY"
+            --title "Бета-тест стал закрытым" --notes-file notes.md
+          echo "### Прощальная сборка $VERSION на GitHub" >> "$GITHUB_STEP_SUMMARY"
+      - name: На сервер беты
+        run: |
+          if [ -z "$UPLOAD_KEY" ]; then
+            echo "::error::Нет секрета AXIOM_BETA_UPLOAD_KEY: ключ печатает server/deploy.sh"
+            exit 1
+          fi
+          # Тем же порядком: файлы, суммы, последним VERSION — копия, прочитавшая
+          # новый номер, найдёт и новые файлы.
+          for f in Axiom-windows-x64.exe axiom-linux-x86_64.tar.gz axiom-browser-bin-x86_64.pkg.tar.zst NOTES.txt SHA256SUMS.txt VERSION; do
+            curl -fsS --retry 3 --max-time 900 -T "dist/$f" -H "Authorization: Bearer $UPLOAD_KEY" \
+              -H "Content-Type: application/octet-stream" "$STATS_URL/bu/$f"
+            echo "залит $f"
+          done
+          echo "### Бета $VERSION на сервере" >> "$GITHUB_STEP_SUMMARY"

@@ -1,13 +1,26 @@
 //! Боковая панель Google AI Mode.
 //!
-//! Панель живёт в общем окружении со вкладками (те же входы и тот же прокси —
-//! кнопка на панели, см. `net`): отдельное стоило бы целого набора служебных
-//! процессов WebView2 (~100 МБ).
+//! Панель отделена от вкладок: у неё свои куки, вход в Google, хранилище сайтов,
+//! кэш и service worker'ы. Сайты во вкладках не видят, что спрашивали у ИИ, а AI Mode
+//! не видит, где вы были и в какие аккаунты вошли во вкладках. Профиль постоянный,
+//! не «инкогнито»: вход в Google в панели и история запросов AI Mode остаются
+//! после перезапуска.
+//!
+//! Windows: отдельный профиль ([`PROFILE`]) в том же окружении WebView2 — без
+//! второго набора служебных процессов (~100 МБ), который стоило бы отдельное
+//! окружение. Linux: своё окружение WebKitGTK в своей папке
+//! ([`crate::storage::Paths::ai_webview_data`]).
+//!
+//! Общее со вкладками — только прокси (кнопка WARP на панели, см. `net`),
+//! запрет на локальную сеть и разрешения сайтов, которые спрашивает Axiom.
 
 pub mod follow;
 pub mod pages;
 
-use std::time::{Duration, Instant};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context, Result};
 use tao::{event_loop::EventLoopProxy, window::Window};
@@ -23,6 +36,10 @@ use crate::{
     ui::hotkeys,
 };
 
+/// Имя профиля WebView2 панели (папка `webview/EBWebView/ai`).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub const PROFILE: &str = "ai";
+
 pub struct AiPanel {
     pub open: bool,
     pub webview: Option<WebView>,
@@ -32,22 +49,27 @@ pub struct AiPanel {
     pub mode: follow::Mode,
     /// Запрос, загруженный в панель (`None` — стартовая страница AI Mode).
     query: Option<String>,
-}
-
-impl Default for AiPanel {
-    fn default() -> Self {
-        Self::new()
-    }
+    /// Linux: папка окружения панели.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    data: PathBuf,
+    /// Linux: окружение панели. Создаётся с первой панелью и живёт до выхода:
+    /// уснувшая панель просыпается в нём же.
+    #[cfg(target_os = "linux")]
+    context: Option<WebContext>,
 }
 
 impl AiPanel {
-    pub fn new() -> Self {
+    /// `data` — папка окружения панели (нужна только на Linux).
+    pub fn new(data: PathBuf) -> Self {
         Self {
             open: false,
             webview: None,
             hidden_since: None,
             mode: follow::Mode::Closed,
             query: None,
+            data,
+            #[cfg(target_os = "linux")]
+            context: None,
         }
     }
 
@@ -63,7 +85,8 @@ impl AiPanel {
     pub fn show(
         &mut self,
         window: &Window,
-        context: &mut WebContext,
+        // Окружение вкладок: на Windows панель живёт в нём, но в своём профиле.
+        #[cfg_attr(target_os = "linux", allow(unused_variables))] context: &mut WebContext,
         events: &EventLoopProxy<UserEvent>,
         query: Option<&str>,
         bounds: Option<Rect>,
@@ -81,6 +104,11 @@ impl AiPanel {
             }
             None => {
                 let start = query.map_or_else(|| omnibox::AI_HOME.to_string(), omnibox::ai_url);
+                #[cfg(target_os = "linux")]
+                let context = self.context.get_or_insert_with(|| {
+                    let _ = crate::storage::private_dir(&self.data);
+                    WebContext::new(Some(self.data.clone()))
+                });
                 // Адрес — после сборки: сначала должен встать запрет на локальную сеть.
                 let builder = WebViewBuilder::new_with_web_context(context)
                     .with_bounds(bounds.unwrap_or_default())
@@ -117,12 +145,22 @@ impl AiPanel {
                         }
                     });
                 let builder = styled(builder, look);
+                // Windows: свой профиль — свои куки, хранилище и кэш.
+                #[cfg(windows)]
+                let builder = {
+                    use wry::WebViewBuilderExtWindows;
+                    builder.with_profile_name(PROFILE)
+                };
                 let builder = downloads::attach(builder, events);
                 // Linux: расширение веб-процесса не даёт панели обращаться к локальной сети
-                // (как и вкладкам). Окружение общее, и оно там уже есть.
+                // (как и вкладкам). Окружение своё — папку расширений ставим и ему.
                 let builder = crate::tabs::identity::with_extension(builder);
                 let webview = crate::tabs::webview::build_child(builder, window)
                     .context("не удалось создать панель ИИ")?;
+                // Linux: прокси ставится на окружение, а оно у панели своё.
+                // Ставится до первого запроса: адрес грузится ниже.
+                #[cfg(target_os = "linux")]
+                crate::net::apply_to(&webview);
                 crate::tabs::local_net::install(&webview);
                 hotkeys::install(&webview, events.clone());
                 pages::guard(&webview, events.clone());

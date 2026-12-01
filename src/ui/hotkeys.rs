@@ -27,6 +27,8 @@ pub enum Hotkey {
     /// Ctrl+H: вкладка истории.
     History,
     Bookmark,
+    /// Ctrl+Shift+B: показать или спрятать панель закладок.
+    BookmarksBar,
     Downloads,
     /// F11: страница на весь экран.
     Fullscreen,
@@ -67,6 +69,7 @@ impl Hotkey {
             "settings" => Self::Settings,
             "history" => Self::History,
             "bookmark" => Self::Bookmark,
+            "bookmarks_bar" => Self::BookmarksBar,
             "downloads" => Self::Downloads,
             "fullscreen" => Self::Fullscreen,
             "escape" => Self::Escape,
@@ -107,6 +110,7 @@ impl Hotkey {
             Self::Settings => "settings".into(),
             Self::History => "history".into(),
             Self::Bookmark => "bookmark".into(),
+            Self::BookmarksBar => "bookmarks_bar".into(),
             Self::Downloads => "downloads".into(),
             Self::Fullscreen => "fullscreen".into(),
             Self::Escape => "escape".into(),
@@ -132,6 +136,7 @@ impl Hotkey {
                 | Self::Settings
                 | Self::History
                 | Self::Downloads
+                | Self::BookmarksBar
         )
     }
 
@@ -216,6 +221,7 @@ impl Hotkey {
             (VK_ESCAPE, false, true, false) => Self::TaskManager,
             (VK_COMMA, true, false, false) => Self::Settings,
             (v, true, false, false) if v == key(b'D') => Self::Bookmark,
+            (v, true, true, false) if v == key(b'B') => Self::BookmarksBar,
             (v, true, false, false) if v == key(b'J') => Self::Downloads,
             (v, true, false, false) if v == key(b'H') => Self::History,
             (VK_LEFT, false, false, true) => Self::Back,
@@ -379,6 +385,7 @@ mod tests {
             Hotkey::History,
             Hotkey::Back,
             Hotkey::Downloads,
+            Hotkey::BookmarksBar,
             Hotkey::Fullscreen,
         ] {
             assert_eq!(Hotkey::parse(&h.name()), Some(h));
@@ -410,6 +417,11 @@ mod tests {
             Some(Hotkey::History)
         );
         assert!(Hotkey::History.is_ui());
+        assert_eq!(
+            Hotkey::from_vk(u32::from(b'B'), true, true, false),
+            Some(Hotkey::BookmarksBar)
+        );
+        assert!(Hotkey::BookmarksBar.is_ui());
         // Ctrl+Shift+H и Ctrl+Alt+H (AltGr) — не история.
         assert_eq!(Hotkey::from_vk(u32::from(b'H'), true, true, false), None);
         assert_eq!(Hotkey::from_vk(u32::from(b'H'), true, false, true), None);

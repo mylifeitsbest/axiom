@@ -39,7 +39,7 @@ function createTranslate(ax) {
     const v = view();
     const p = phase();
     const appear = p !== 'none' && btn.hidden;
-    btn.hidden = p === 'none';
+    setShown(btn, p !== 'none');
     btn.classList.toggle('busy', p === 'busy');
     btn.classList.toggle('on', p === 'done' || isOpen());
     const to = langName(v?.to || P.to);

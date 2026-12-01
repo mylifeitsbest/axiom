@@ -2,7 +2,7 @@
   "api": 1,
   "id": "reading-mode",
   "name": "Режим чтения",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Статья без рекламы, меню и всплывающих окон: кнопка на панели открывает текст страницы крупным удобным шрифтом на спокойном фоне. Светлая, сепия или тёмная тема, шрифт с засечками или без, размер и ширина колонки — в настройках.",
   "author": "Axiom",
   "homepage": "https://github.com/mylifeitsbest/axiom/tree/main/store/plugins/reading-mode",

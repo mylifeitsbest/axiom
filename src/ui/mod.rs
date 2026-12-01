@@ -70,6 +70,11 @@ const ASSETS: &[Asset] = &[
         bytes: include_bytes!("../../ui/icons.js"),
     },
     Asset {
+        path: "/motion.js",
+        mime: "text/javascript; charset=utf-8",
+        bytes: include_bytes!("../../ui/motion.js"),
+    },
+    Asset {
         path: "/settings.js",
         mime: "text/javascript; charset=utf-8",
         bytes: include_bytes!("../../ui/settings.js"),
@@ -88,6 +93,11 @@ const ASSETS: &[Asset] = &[
         path: "/answers.js",
         mime: "text/javascript; charset=utf-8",
         bytes: include_bytes!("../../ui/answers.js"),
+    },
+    Asset {
+        path: "/betainvite.js",
+        mime: "text/javascript; charset=utf-8",
+        bytes: include_bytes!("../../ui/betainvite.js"),
     },
     Asset {
         path: "/translate.js",
@@ -113,6 +123,11 @@ const ASSETS: &[Asset] = &[
         path: "/tabmenu.js",
         mime: "text/javascript; charset=utf-8",
         bytes: include_bytes!("../../ui/tabmenu.js"),
+    },
+    Asset {
+        path: "/bookmarks.js",
+        mime: "text/javascript; charset=utf-8",
+        bytes: include_bytes!("../../ui/bookmarks.js"),
     },
     Asset {
         path: "/plugins.js",

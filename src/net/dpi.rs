@@ -54,8 +54,9 @@ fn engine_now(slot: &EngineSlot) -> Option<SocketAddr> {
 const MAX_HEAD: usize = 16 * 1024;
 /// TLS-запись больше этого не бывает (16 КБ + запас).
 const MAX_TLS: usize = 20 * 1024;
-/// Сколько соединений одновременно обслуживаем.
-const MAX_CONN: usize = 64;
+/// Сколько соединений одновременно обслуживаем. С запасом: usque открывает
+/// одно-два, а молчащие соединения держат место до [`FIRST_TIMEOUT`].
+const MAX_CONN: usize = 256;
 /// Сколько ждать CONNECT от usque и первый TLS-рекорд.
 const FIRST_TIMEOUT: Duration = Duration::from_secs(10);
 /// Сколько ждать TCP до endpoint.
@@ -74,16 +75,14 @@ enum Strategy {
     SplitOne,
     /// Как Split, но первую запись отправить с TTL 1.
     Disorder,
-    /// Не трогать (контрольная стратегия).
-    Plain,
 }
 
 impl Strategy {
-    const ALL: [Self; 5] = [
+    /// Без «не трогать»: соединение без нарезки при живом DPI просто рвётся.
+    const ALL: [Self; 4] = [
         Self::Multi,
         Self::Split,
         Self::SplitOne,
-        Self::Plain,
         // Disorder — запасной: на некоторых сетях TTL-трюк рвёт соединение.
         Self::Disorder,
     ];
@@ -94,7 +93,6 @@ impl Strategy {
             Self::Multi => "multi",
             Self::SplitOne => "split1",
             Self::Disorder => "disorder",
-            Self::Plain => "plain",
         }
     }
 }
@@ -614,7 +612,7 @@ fn send_first(
 
 /// Позиции разрезов внутри payload TLS-записи.
 fn split_positions(payload: &[u8], strategy: Strategy) -> Vec<usize> {
-    if strategy == Strategy::Plain || payload.len() < 8 || payload.first() != Some(&1) {
+    if payload.len() < 8 || payload.first() != Some(&1) {
         return Vec::new();
     }
     let sni = find_sni(payload);
@@ -633,7 +631,6 @@ fn split_positions(payload: &[u8], strategy: Strategy) -> Vec<usize> {
             ],
             _ => vec![payload.len() / 3, payload.len() * 2 / 3],
         },
-        Strategy::Plain => Vec::new(),
     };
     positions.retain(|p| *p > 0 && *p < payload.len());
     positions.sort_unstable();
@@ -820,7 +817,7 @@ fn base64(data: &[u8]) -> String {
 mod tests {
     use super::*;
 
-    fn hello(host: &str) -> Vec<u8> {
+    pub(super) fn hello(host: &str) -> Vec<u8> {
         let mut ext = Vec::new();
         let name = host.as_bytes();
         let mut sni = Vec::new();
@@ -991,3 +988,7 @@ mod tests {
         assert_eq!(&request[request.len() - 2..], &443u16.to_be_bytes());
     }
 }
+
+#[cfg(test)]
+#[path = "dpi_stress.rs"]
+mod stress;

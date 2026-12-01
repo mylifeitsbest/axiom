@@ -1,8 +1,10 @@
 //! Магазин плагинов: каталог, установка и обновление, публикация своих.
 //!
 //! Сервер — `store/server/store.py`, отдельная служба на своём адресе ([`STORE_URL`]).
-//! В сеть Axiom ходит только по действию человека: открыл «Магазин» в «Настройки →
-//! Плагины», нажал «Установить» или «Обновить» (см. PRIVACY.md).
+//! В сеть Axiom ходит, когда человек открыл «Магазин» в «Настройки → Плагины» или
+//! нажал «Установить» и «Обновить», а если стоят плагины из магазина и не выключено
+//! «Обновлять плагины автоматически», — ещё раз в 6 часов за каталогом, чтобы самому
+//! поставить их новые версии (см. PRIVACY.md).
 //!
 //! Плагин из магазина ставится в `plugins/<id>/` с отметкой `.axiom-store.json`:
 //! только такую папку магазин может заменить новой версией. Свой плагин с тем же
@@ -18,6 +20,7 @@ use std::{
     path::Path,
     process::Stdio,
     thread,
+    time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
@@ -176,6 +179,10 @@ pub struct ItemView<'a> {
     pub from_store: bool,
 }
 
+/// Как часто проверять обновления плагинов и через сколько после запуска — первый раз.
+pub const AUTO_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+pub const AUTO_FIRST: Duration = Duration::from_secs(2 * 60);
+
 /// Состояние магазина в этом запуске.
 #[derive(Debug, Default)]
 pub struct State {
@@ -184,6 +191,24 @@ pub struct State {
     pub error: Option<String>,
     /// Ставятся, обновляются или публикуются прямо сейчас.
     pub busy: Vec<String>,
+    /// Идущая загрузка каталога — фоновая проверка обновлений (не открытый магазин).
+    pub auto: bool,
+    /// Обновляются сами, без кнопки: о них — уведомление.
+    pub auto_updating: Vec<String>,
+    /// Когда проверять обновления в следующий раз (`None` — через [`AUTO_FIRST`]).
+    pub next_auto: Option<Instant>,
+}
+
+/// Плагины из магазина, для которых в каталоге другая версия: что ставить.
+pub fn outdated<'a>(installed: &[(String, String)], items: &'a [Item]) -> Vec<&'a Item> {
+    items
+        .iter()
+        .filter(|item| {
+            installed
+                .iter()
+                .any(|(id, version)| *id == item.id && *version != item.version)
+        })
+        .collect()
 }
 
 impl State {
@@ -245,12 +270,14 @@ fn parse_index(body: &[u8]) -> Result<Vec<Item>, String> {
         .collect())
 }
 
-/// Скачивает плагин из магазина и проверяет его по каталогу.
-pub fn download(item: &Item, events: &EventLoopProxy<UserEvent>) {
+/// Скачивает плагин из магазина и проверяет его по каталогу. `update` — новая версия
+/// уже стоящего: магазин не считает её новой установкой.
+pub fn download(item: &Item, update: bool, events: &EventLoopProxy<UserEvent>) {
     let (id, version, sha256) = (item.id.clone(), item.version.clone(), item.sha256.clone());
     let events = events.clone();
     spawn("market-download", move || {
-        let url = format!("{}/api/p/{id}", base_url());
+        let tail = if update { "?update=1" } else { "" };
+        let url = format!("{}/api/p/{id}{tail}", base_url());
         let result = request(&url, None, MAX_BUNDLE, 120).and_then(|(code, body)| {
             if code != 200 {
                 return Err(error_text(code, &body));
@@ -561,6 +588,42 @@ mod tests {
         assert!(err.contains("другой плагин"), "{err}");
         assert!(!dir.join("other").exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_changed_store_plugins_are_outdated() {
+        let item = |id: &str, v: &str| Item {
+            id: id.into(),
+            version: v.into(),
+            name: id.into(),
+            description: String::new(),
+            author: String::new(),
+            homepage: String::new(),
+            permissions: Vec::new(),
+            sites: Vec::new(),
+            action: false,
+            settings: 0,
+            icon: None,
+            installs: 0,
+            official: false,
+            sha256: "0".repeat(64),
+            size: 0,
+            updated: String::new(),
+        };
+        let items = [
+            item("dark-sites", "1.0.1"),
+            item("night-light", "1.0.0"),
+            item("other", "2.0.0"),
+        ];
+        let installed = [
+            ("dark-sites".to_string(), "1.0.0".to_string()),
+            ("night-light".to_string(), "1.0.0".to_string()),
+        ];
+        let got: Vec<&str> = outdated(&installed, &items)
+            .iter()
+            .map(|i| i.id.as_str())
+            .collect();
+        assert_eq!(got, ["dark-sites"]);
     }
 
     #[test]

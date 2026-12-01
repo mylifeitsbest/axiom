@@ -124,6 +124,8 @@ pub struct Settings {
     pub adblock: bool,
     /// Раз в несколько дней скачивать свежие списки фильтров рекламы (PRIVACY.md).
     pub adblock_updates: bool,
+    /// Сами ставить новые версии плагинов из магазина (раз в 6 часов, PRIVACY.md).
+    pub plugin_updates: bool,
     /// Сайты, где реклама не блокируется: `example.com` — и его поддомены.
     #[serde(deserialize_with = "sleep::lenient_sites")]
     pub adblock_sites: Vec<String>,
@@ -170,6 +172,7 @@ impl Default for Settings {
             usage_stats: true,
             adblock: true,
             adblock_updates: true,
+            plugin_updates: true,
             adblock_sites: Vec::new(),
             user_agent: Agent::Default,
             user_agent_custom: String::new(),
@@ -250,6 +253,9 @@ impl Settings {
         }
         if let Some(on) = incoming.adblock_updates {
             self.adblock_updates = on;
+        }
+        if let Some(on) = incoming.plugin_updates {
+            self.plugin_updates = on;
         }
         if let Some(on) = incoming.search_suggest {
             self.search_suggest = on;

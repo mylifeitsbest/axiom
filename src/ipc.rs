@@ -163,6 +163,9 @@ pub struct SettingsIn {
     pub adblock: Option<bool>,
     #[serde(default)]
     pub adblock_updates: Option<bool>,
+    /// Автообновление плагинов из магазина. Нет поля — не менять.
+    #[serde(default)]
+    pub plugin_updates: Option<bool>,
     /// Подсказки поисковой системы. Нет поля — не менять.
     #[serde(default)]
     pub search_suggest: Option<bool>,

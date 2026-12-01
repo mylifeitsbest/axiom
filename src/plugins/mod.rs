@@ -210,6 +210,14 @@ impl Registry {
         self.rebuild();
     }
 
+    /// Плагины, поставленные из магазина: id и версия из отметки магазина.
+    pub fn store_installed(&self) -> Vec<(String, String)> {
+        self.plugins
+            .iter()
+            .filter_map(|p| Some((p.manifest.id.clone(), p.from_store.clone()?)))
+            .collect()
+    }
+
     pub fn get(&self, id: &str) -> Option<&Plugin> {
         self.plugins.iter().find(|p| p.manifest.id == id)
     }

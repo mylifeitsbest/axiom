@@ -197,6 +197,10 @@ class Store(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(hashlib.sha256(body.encode()).hexdigest(), item["sha256"])
         self.assertEqual(self.catalog()["hello"]["installs"], 1)
+        # Обновление стоящего плагина (автообновление в Axiom) — не новая установка.
+        status, again, _ = self.client().go("GET", "/api/p/hello?update=1")
+        self.assertEqual((status, again), (200, body))
+        self.assertEqual(self.catalog()["hello"]["installs"], 1)
         self.assertIn("опубликован", dev.go("GET", "/dev")[1])
 
     def test_zip_upload_and_versions(self):

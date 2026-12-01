@@ -1909,6 +1909,7 @@ impl App {
 
     fn on_tick(&mut self) {
         self.updater.tick(self.settings.check_updates, &self.events);
+        self.plugin_updates_tick();
         self.check_beta_rollback();
         if self.adblock.tick() {
             self.push_adblock();

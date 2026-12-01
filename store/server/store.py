@@ -7,6 +7,7 @@
 Браузер (магазин в «Настройки → Плагины»):
   GET  /api/index        каталог: опубликованные плагины, последние одобренные версии
   GET  /api/p/<id>       сам плагин: {"files": {путь: base64}}; sha256 этих байтов
+                         (?update=1 — обновление стоящего, в установки не идёт)
                          есть в каталоге, браузер сверяет
 
 Сайт:
@@ -416,8 +417,9 @@ def catalog(con):
     return items
 
 
-def download(con, pid):
-    """Пакет последней одобренной версии (и +1 установка) или None."""
+def download(con, pid, update=False):
+    """Пакет последней одобренной версии (и +1 установка, если это не обновление
+    уже стоящего плагина) или None."""
     if not ID_RE.fullmatch(pid):
         return None
     with con:
@@ -427,7 +429,8 @@ def download(con, pid):
                ORDER BY v.n DESC LIMIT 1""", (pid,)).fetchone()
         if not row:
             return None
-        con.execute("UPDATE plugins SET installs = installs + 1 WHERE id=?", (pid,))
+        if not update:
+            con.execute("UPDATE plugins SET installs = installs + 1 WHERE id=?", (pid,))
     return bytes(row[0])
 
 
@@ -1318,7 +1321,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             con = db()
             try:
-                body = download(con, m[1])
+                body = download(con, m[1], parse_qs(url.query).get("update") == ["1"])
             finally:
                 con.close()
             if body is None:

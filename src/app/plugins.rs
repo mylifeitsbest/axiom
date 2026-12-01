@@ -72,7 +72,8 @@ impl App {
             ));
             return;
         }
-        market::download(item, &self.events);
+        let update = self.plugins.get(id).is_some_and(|p| p.from_store.is_some());
+        market::download(item, update, &self.events);
         self.market.set_busy(id, true);
         self.push_market();
     }
@@ -81,17 +82,28 @@ impl App {
         match event {
             market::Event::Index(result) => {
                 self.market.loading = false;
+                let auto = std::mem::take(&mut self.market.auto);
                 match result {
                     Ok(items) => {
                         self.market.items = Some(items);
                         self.market.error = None;
                     }
-                    Err(err) => self.market.error = Some(err),
+                    // Фоновая проверка не удалась — магазину на экране это не ошибка.
+                    Err(err) if !auto => self.market.error = Some(err),
+                    Err(_) => {}
+                }
+                if auto {
+                    self.auto_update_plugins();
                 }
                 self.push_market();
             }
             market::Event::Downloaded { id, result } => {
                 self.market.set_busy(&id, false);
+                let auto = {
+                    let before = self.market.auto_updating.len();
+                    self.market.auto_updating.retain(|x| x != &id);
+                    before != self.market.auto_updating.len()
+                };
                 let dir = self.plugins.dir();
                 let installed = result.and_then(|bundle| {
                     market::install(&dir, &id, &bundle).map(|fresh| (fresh, bundle.version))
@@ -113,14 +125,61 @@ impl App {
                             Ok(_) if fresh => format!(
                                 "«{name}» установлен — работает на страницах, которые вы откроете или обновите"
                             ),
+                            Ok(_) if auto => format!(
+                                "Плагин «{name}» обновился до {version} — на открытых страницах после их обновления"
+                            ),
                             Ok(_) => format!("«{name}» обновлён до {version} — обновите страницу"),
                         };
-                        self.toast_text(&text);
+                        if auto {
+                            // Сообщение внизу окна, полным текстом: его не пропустить.
+                            self.send(&ToUi::PluginToast { text: &text });
+                        } else {
+                            self.toast_text(&text);
+                        }
                     }
+                    // Сам не обновился — попробует при следующей проверке, без шума.
+                    Err(err) if auto => eprintln!("плагин {id} не обновился: {err}"),
                     Err(err) => self.toast_text(&format!("Не удалось поставить плагин: {err}")),
                 }
                 self.push_market();
             }
+        }
+    }
+
+    /// Раз в 6 часов (первый раз — через 2 минуты после запуска): есть ли новые версии
+    /// плагинов из магазина. Только если они стоят и не выключено «Обновлять плагины
+    /// автоматически». Вызывается служебным таймером.
+    pub(super) fn plugin_updates_tick(&mut self) {
+        let now = std::time::Instant::now();
+        let due = *self
+            .market
+            .next_auto
+            .get_or_insert(now + market::AUTO_FIRST);
+        if now < due || !self.settings.plugin_updates || self.market.loading {
+            return;
+        }
+        self.market.next_auto = Some(now + market::AUTO_EVERY);
+        if self.plugins.store_installed().is_empty() {
+            return;
+        }
+        self.market.loading = true;
+        self.market.auto = true;
+        market::load_index(&self.events);
+    }
+
+    /// Каталог пришёл по фоновой проверке: новые версии стоящих плагинов — ставим.
+    fn auto_update_plugins(&mut self) {
+        let installed = self.plugins.store_installed();
+        let items = self.market.items.as_deref().unwrap_or_default();
+        let todo: Vec<market::Item> = market::outdated(&installed, items)
+            .into_iter()
+            .filter(|i| !self.market.busy.contains(&i.id))
+            .cloned()
+            .collect();
+        for item in todo {
+            market::download(&item, true, &self.events);
+            self.market.set_busy(&item.id, true);
+            self.market.auto_updating.push(item.id);
         }
     }
 

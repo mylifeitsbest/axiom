@@ -202,6 +202,20 @@ impl TabStore {
     pub fn add(&mut self, url: String, title: String, ai: bool, at: Option<usize>) -> TabId {
         self.next_id += 1;
         let id = self.next_id;
+        self.insert(id, url, title, ai, at);
+        id
+    }
+
+    /// Как [`add`](Self::add), но с готовым id: вкладка под окно сайта, webview
+    /// которой уже создан (`popups::open_linked`, id не пересекаются с обычными).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn adopt(&mut self, id: TabId, url: String, title: String, ai: bool, at: Option<usize>) {
+        if self.get(id).is_none() {
+            self.insert(id, url, title, ai, at);
+        }
+    }
+
+    fn insert(&mut self, id: TabId, url: String, title: String, ai: bool, at: Option<usize>) {
         let index = at
             .or_else(|| self.active.and_then(|a| self.index_of(a)).map(|i| i + 1))
             .unwrap_or(self.tabs.len())
@@ -230,7 +244,6 @@ impl TabStore {
                 zoom: 1.0,
             },
         );
-        id
     }
 
     /// Удаляет вкладку (webview уничтожается вместе с ней). `remember` — запомнить

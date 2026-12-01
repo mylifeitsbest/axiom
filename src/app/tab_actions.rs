@@ -704,6 +704,29 @@ impl App {
         }
     }
 
+    /// Окошко сайта (вход через Google и т.п.) — вкладкой рядом с открывшей его:
+    /// webview уже создан под это окно и сам грузит адрес (`popups::open_linked`).
+    #[cfg_attr(not(windows), allow(unused_variables))]
+    pub(super) fn adopt_popup(&mut self, id: TabId, url: String, from: TabId, ai: bool) {
+        #[cfg(windows)]
+        {
+            let Some(webview) = crate::tabs::popups::take_linked(id) else {
+                return;
+            };
+            let at = self.tabs.child_index(from);
+            self.tabs
+                .adopt(id, url.clone(), display_title(&url), ai, at);
+            let Some(tab) = self.tabs.get_mut(id) else {
+                return;
+            };
+            tab.opener = Some(from);
+            tab.webview = Some(webview);
+            tab.loading = true;
+            tab.loaded = true;
+            self.activate(id);
+        }
+    }
+
     /// Новая вкладка со страницы: сразу за вкладкой-источником и её прежними «детьми».
     /// В фоне страница грузится сразу, как в Chrome; лишние фоновые уснут по лимиту.
     pub(super) fn add_page_tab(

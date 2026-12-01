@@ -188,6 +188,9 @@ impl App {
         let zoom = zoom::State::load(&paths);
         let plugins = crate::plugins::Registry::load(&paths);
         let window = build_window(event_loop)?;
+        // Окна, которые открывают сайты, — вкладки в этом окне.
+        #[cfg(windows)]
+        crate::tabs::popups::set_parent(&window);
         #[cfg(target_os = "linux")]
         crate::ui::hotkeys::install_window(&window, events.clone());
         // Папку движок создал бы и сам, но на Linux — с открытыми правами.
@@ -314,6 +317,11 @@ impl App {
             UserEvent::OpenTab { url, ai, from } => {
                 let url = self.untracked(url);
                 self.open_from_page(url, ai, from);
+            }
+            UserEvent::PopupTab { id, url, from, ai } => self.adopt_popup(id, url, from, ai),
+            UserEvent::PopupClosed(id) => {
+                let back = self.tabs.get(id).and_then(|t| t.opener);
+                self.close_tab_then(id, false, back);
             }
             UserEvent::AiLeft(url) => self.ai_left(url),
             UserEvent::PageTab {

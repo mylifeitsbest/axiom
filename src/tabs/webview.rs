@@ -103,6 +103,7 @@ pub fn apply_theme_globally(theme: Theme) {
     }
 }
 
+#[derive(Clone)]
 pub struct TabSpec<'a> {
     pub id: TabId,
     pub url: &'a str,
@@ -124,19 +125,11 @@ pub fn build_tab(
     events: &EventLoopProxy<UserEvent>,
     spec: TabSpec<'_>,
 ) -> Result<WebView> {
-    let id = spec.id;
-    let ai = spec.ai;
-    // Исходный код (Ctrl+U) открывается только во вкладке, созданной для него браузером:
-    // сайты сами на `view-source:` перейти не могут.
-    let source = super::tools::is_source(spec.url);
-    let (title_tx, load_tx, open_tx) = (events.clone(), events.clone(), events.clone());
-    let nav_tx = events.clone();
     // С подменой Referer страница грузится после `identity::install`: иначе первый
     // документ ушёл бы без неё. User-Agent wry ставит ещё до первого запроса.
     // Плагинам тоже: их скрипты должны встать до первого документа. На Windows —
     // всегда: запрет на локальную сеть (`local_net`) ставится на готовый webview.
-    let plugins = spec.plugins.clone();
-    let defer = cfg!(windows) || super::identity::defer_load() || !plugins.is_empty();
+    let defer = cfg!(windows) || super::identity::defer_load() || !spec.plugins.is_empty();
 
     let builder = WebViewBuilder::new_with_web_context(context);
     let builder = if defer {
@@ -144,6 +137,53 @@ pub fn build_tab(
     } else {
         builder.with_url(spec.url)
     };
+    let builder = tab_builder(builder, events, &spec);
+    let webview = build_child(builder, window).context("не удалось создать webview вкладки")?;
+    finish_tab(&webview, events, spec.clone());
+    if defer {
+        webview
+            .load_url(spec.url)
+            .context("не удалось открыть страницу вкладки")?;
+    }
+    Ok(webview)
+}
+
+/// Вкладка под окно, которое открывает сайт (`popups::open_linked`): webview в том
+/// же окружении WebView2, что и у открывшей страницы, и без адреса — окно поведёт
+/// сам WebView2 после `SetNewWindow` (до этого webview никуда переходить не должен).
+#[cfg(windows)]
+pub fn build_popup(
+    parent: &impl wry::raw_window_handle::HasWindowHandle,
+    environment: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment,
+    events: &EventLoopProxy<UserEvent>,
+    spec: TabSpec<'_>,
+) -> Result<WebView> {
+    use wry::WebViewBuilderExtWindows;
+    let builder = WebViewBuilder::new().with_environment(environment);
+    let builder = tab_builder(builder, events, &spec);
+    let webview = builder
+        .build_as_child(parent)
+        .context("не удалось создать вкладку для окна сайта")?;
+    finish_tab(&webview, events, spec);
+    Ok(webview)
+}
+
+/// Общее для всех вкладок: строка браузера, скрипты, обработчики переходов и окон.
+fn tab_builder<'a>(
+    builder: WebViewBuilder<'a>,
+    events: &EventLoopProxy<UserEvent>,
+    spec: &TabSpec<'_>,
+) -> WebViewBuilder<'a> {
+    let id = spec.id;
+    let ai = spec.ai;
+    // Исходный код (Ctrl+U) открывается только во вкладке, созданной для него браузером:
+    // сайты сами на `view-source:` перейти не могут.
+    let source = super::tools::is_source(spec.url);
+    let (title_tx, load_tx, open_tx) = (events.clone(), events.clone(), events.clone());
+    let nav_tx = events.clone();
+    // Для окон, которые откроет страница этой вкладки.
+    #[cfg(windows)]
+    let (look, plugins) = (spec.look, spec.plugins.clone());
     let builder = match super::identity::agent() {
         Some(ua) => builder.with_user_agent(ua),
         None => builder,
@@ -180,9 +220,26 @@ pub fn build_tab(
             let started = matches!(event, PageLoadEvent::Started);
             let _ = load_tx.send_event(UserEvent::TabLoad { id, started, url });
         })
-        .with_new_window_req_handler(move |url, _features| {
+        .with_new_window_req_handler(move |url, features| {
             // Вместо всплывающего окна — новая вкладка рядом, если сайт просил по клику.
             if super::popups::allowed(&url) {
+                // Окошко (вход через Google и т.п.) — вкладкой со связью с этой страницей.
+                #[cfg(windows)]
+                if super::popups::wants_opener(&features)
+                    && let Some(webview) = super::popups::open_linked(
+                        &url,
+                        id,
+                        ai,
+                        features.opener,
+                        look,
+                        plugins.clone(),
+                        &open_tx,
+                    )
+                {
+                    return NewWindowResponse::Create { webview };
+                }
+                #[cfg(not(windows))]
+                let _ = features;
                 let _ = open_tx.send_event(UserEvent::OpenTab {
                     url,
                     ai,
@@ -195,37 +252,34 @@ pub fn build_tab(
             NewWindowResponse::Deny
         });
     let builder = styled(builder, spec.look);
-    let builder = downloads::attach(builder, events);
+    downloads::attach(builder, events)
+}
 
-    let webview = build_child(builder, window).context("не удалось создать webview вкладки")?;
-    super::local_net::install(&webview);
-    crate::adblock::install(&webview, id);
-    hotkeys::install_tab(&webview, events.clone());
-    super::popups::install(&webview);
-    super::external::install(&webview, id, events.clone());
-    super::permissions::install(&webview, id, events.clone());
-    super::tracking::install(&webview, id, events.clone());
-    super::fullscreen::install(&webview, super::fullscreen::Owner::Tab(id), events.clone());
-    downloads::install(&webview, Some(id), events.clone());
-    super::tools::watch_audio(&webview, id, events.clone());
-    super::zoom::watch(&webview, id, events.clone());
-    crate::reports::watch(&webview, crate::reports::Source::Tab);
-    super::error_page::install(&webview);
+/// Обработчики готового webview вкладки — до первой загрузки.
+fn finish_tab(webview: &WebView, events: &EventLoopProxy<UserEvent>, spec: TabSpec<'_>) {
+    let id = spec.id;
+    super::local_net::install(webview);
+    crate::adblock::install(webview, id);
+    hotkeys::install_tab(webview, events.clone());
+    super::popups::install(webview);
+    super::external::install(webview, id, events.clone());
+    super::permissions::install(webview, id, events.clone());
+    super::tracking::install(webview, id, events.clone());
+    super::fullscreen::install(webview, super::fullscreen::Owner::Tab(id), events.clone());
+    downloads::install(webview, Some(id), events.clone());
+    super::tools::watch_audio(webview, id, events.clone());
+    super::zoom::watch(webview, id, events.clone());
+    crate::reports::watch(webview, crate::reports::Source::Tab);
+    super::error_page::install(webview);
     if spec.muted {
-        super::tools::set_muted(&webview, true);
+        super::tools::set_muted(webview, true);
     }
     if !super::zoom::same(spec.zoom, 1.0) {
-        super::zoom::set(&webview, spec.zoom);
+        super::zoom::set(webview, spec.zoom);
     }
-    enable_autofill(&webview);
-    super::identity::install(&webview);
-    crate::plugins::bridge::apply(&webview, id, events, plugins);
-    if defer {
-        webview
-            .load_url(spec.url)
-            .context("не удалось открыть страницу вкладки")?;
-    }
-    Ok(webview)
+    enable_autofill(webview);
+    super::identity::install(webview);
+    crate::plugins::bridge::apply(webview, id, events, spec.plugins);
 }
 
 /// Сохранение паролей и автозаполнение форм (хранятся зашифрованными в профиле WebView2).

@@ -47,6 +47,18 @@ pub enum UserEvent {
         /// Вкладка-источник; `None` — панель ИИ.
         from: Option<TabId>,
     },
+    /// Сайт открыл окошко (вход через Google и т.п.), и под него уже создан webview
+    /// со связью с открывшей страницей (`tabs::popups::open_linked`): забрать во вкладку.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    PopupTab {
+        id: TabId,
+        url: String,
+        from: TabId,
+        ai: bool,
+    },
+    /// Окно сайта закрылось само (`window.close()`): закрыть его вкладку.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    PopupClosed(TabId),
     /// Панель ИИ не пустила к себе страницу не из AI Mode (переход отменён):
     /// если по ней кликнули, она откроется во вкладке (см. `ai_panel::pages`).
     AiLeft(String),

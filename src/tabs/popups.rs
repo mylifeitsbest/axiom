@@ -8,6 +8,13 @@
 //!
 //! WebKitGTK окна без жеста блокирует сам (`javascript-can-open-windows-automatically`
 //! выключен по умолчанию), там проверять нечего.
+//!
+//! Окошко с размером или местом на экране (`window.open(url, name, "width=500,…")`)
+//! — вход через Google, Apple, Microsoft и т.п. Оно отдаёт ответ открывшей его
+//! странице (`window.opener`) и закрывается само. Обычная новая вкладка этой связи
+//! не имеет, и окно входа висело на «Запрос обрабатывается…». На Windows такое окно
+//! — тоже вкладка, но webview для неё создаём под этот запрос (`open_linked`,
+//! WebView2 `SetNewWindow`): связь остаётся, а `window.close()` закрывает вкладку.
 
 use wry::WebView;
 
@@ -144,6 +151,147 @@ pub fn install(webview: &WebView) {
 
 #[cfg(not(windows))]
 pub fn install(_webview: &WebView) {}
+
+/// Сайт просит окошко, а не вкладку: с размером или местом на экране.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn wants_opener(features: &wry::NewWindowFeatures) -> bool {
+    features.size.is_some() || features.position.is_some()
+}
+
+#[cfg(windows)]
+pub use linked::{open_linked, set_parent, take_linked};
+
+/// Вкладки под окна сайтов (Windows).
+#[cfg(windows)]
+mod linked {
+    use std::{
+        cell::{Cell, RefCell},
+        num::NonZeroIsize,
+        rc::Rc,
+        sync::atomic::{AtomicU64, Ordering},
+    };
+
+    use tao::event_loop::EventLoopProxy;
+    use webview2_com::{
+        Microsoft::Web::WebView2::Win32::ICoreWebView2, WindowCloseRequestedEventHandler,
+    };
+    use wry::{
+        NewWindowOpener, WebView, WebViewExtWindows,
+        raw_window_handle::{
+            HandleError, HasWindowHandle, RawWindowHandle, Win32WindowHandle, WindowHandle,
+        },
+    };
+
+    use crate::{
+        events::UserEvent,
+        tabs::{
+            TabId,
+            webview::{Look, TabSpec},
+        },
+    };
+
+    thread_local! {
+        /// Окно браузера: вкладки — его дочерние окна.
+        static PARENT: Cell<isize> = const { Cell::new(0) };
+        /// Созданные webview, которые приложение ещё не забрало во вкладки.
+        static READY: RefCell<Vec<(TabId, WebView)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Id таких вкладок — далеко от обычных (`TabStore::add` считает с 1).
+    static NEXT: AtomicU64 = AtomicU64::new(1 << 40);
+
+    struct Parent(NonZeroIsize);
+
+    impl HasWindowHandle for Parent {
+        fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+            let raw = RawWindowHandle::Win32(Win32WindowHandle::new(self.0));
+            // SAFETY: окно браузера живёт, пока идёт цикл событий, а в нём и колбэк wry.
+            Ok(unsafe { WindowHandle::borrow_raw(raw) })
+        }
+    }
+
+    /// Окно браузера. Звать один раз, когда оно создано.
+    pub fn set_parent(window: &tao::window::Window) {
+        use tao::platform::windows::WindowExtWindows;
+        PARENT.with(|p| p.set(window.hwnd()));
+    }
+
+    /// Вкладка под окно сайта: webview для `NewWindowResponse::Create`. Вкладку
+    /// приложение заберёт по событию `PopupTab`. `None` — не вышло: тогда окно
+    /// откроется обычной вкладкой, как раньше.
+    pub fn open_linked(
+        url: &str,
+        from: TabId,
+        ai: bool,
+        opener: NewWindowOpener,
+        look: Look,
+        plugins: Rc<[crate::plugins::Script]>,
+        events: &EventLoopProxy<UserEvent>,
+    ) -> Option<ICoreWebView2> {
+        let parent = NonZeroIsize::new(PARENT.with(Cell::get))?;
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let spec = TabSpec {
+            id,
+            url,
+            bounds: wry::Rect::default(),
+            visible: false,
+            look,
+            ai,
+            muted: false,
+            zoom: 1.0,
+            plugins,
+        };
+        let webview = match crate::tabs::webview::build_popup(
+            &Parent(parent),
+            opener.environment,
+            events,
+            spec,
+        ) {
+            Ok(webview) => webview,
+            Err(err) => {
+                eprintln!("окно сайта откроется обычной вкладкой: {err:#}");
+                return None;
+            }
+        };
+        watch_close(&webview, id, events.clone());
+        let core = webview.webview();
+        READY.with(|r| r.borrow_mut().push((id, webview)));
+        let _ = events.send_event(UserEvent::PopupTab {
+            id,
+            url: url.to_string(),
+            from,
+            ai,
+        });
+        Some(core)
+    }
+
+    /// Webview для вкладки `id`, созданный [`open_linked`].
+    pub fn take_linked(id: TabId) -> Option<WebView> {
+        READY.with(|r| {
+            let mut ready = r.borrow_mut();
+            let i = ready.iter().position(|(t, _)| *t == id)?;
+            Some(ready.remove(i).1)
+        })
+    }
+
+    /// Окно сайта закрылось само (`window.close()`) — закрыть и вкладку.
+    fn watch_close(webview: &WebView, id: TabId, events: EventLoopProxy<UserEvent>) {
+        let handler = WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
+            let _ = events.send_event(UserEvent::PopupClosed(id));
+            Ok(())
+        }));
+        let mut token = 0i64;
+        // SAFETY: ядро webview живёт столько же, сколько сам webview.
+        let result = unsafe {
+            webview
+                .webview()
+                .add_WindowCloseRequested(&handler, &mut token)
+        };
+        if let Err(err) = result {
+            eprintln!("окно сайта не закроется само: {err}");
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

@@ -2,7 +2,7 @@
   "api": 1,
   "id": "scroll-top",
   "name": "Наверх",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Круглая кнопка «наверх» на длинных страницах: появляется, когда прокрутили больше экрана, и плавно возвращает в начало. По желанию — и кнопка «вниз».",
   "author": "Axiom",
   "homepage": "https://github.com/mylifeitsbest/axiom/tree/main/store/plugins/scroll-top",

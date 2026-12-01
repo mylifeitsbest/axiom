@@ -11,6 +11,7 @@ let native = new Set();
 let loaded = false;
 
 const wanted = () => {
+  if (off) return false;
   if (loaded && typeof choice[host] === 'boolean') return choice[host];
   return settings.mode === 'all' && !native.has(host);
 };
@@ -27,12 +28,18 @@ const apply = () => {
   }
 };
 
+// Плагин выключили в настройках: страница сразу становится обычной.
+let off = false;
+let observer = null;
+
 // Сайт мог переписать атрибуты <html> (так делают некоторые фреймворки) — возвращаем.
 const watch = () => {
   apply();
-  new MutationObserver(() => {
+  observer = new MutationObserver(() => {
+    if (off) return;
     if (wanted() !== document.documentElement.hasAttribute('data-axiom-dark')) apply();
-  }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-axiom-dark'] });
+  });
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-axiom-dark'] });
 };
 if (document.documentElement) watch();
 else {
@@ -73,6 +80,12 @@ const checkNative = async () => {
 };
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', checkNative, { once: true });
 else checkNative();
+
+axiom.on('off', () => {
+  off = true;
+  observer?.disconnect();
+  apply();
+});
 
 axiom.on('settings', (next) => {
   settings = next;

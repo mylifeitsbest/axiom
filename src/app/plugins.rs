@@ -149,6 +149,11 @@ impl App {
     }
 
     pub(super) fn plugin_toggle(&mut self, id: &str, on: bool) {
+        if !on {
+            // Пока плагин ещё включён (скрипт для доставки есть): открытым страницам —
+            // «выключен». Среда снимает его стили, скрипт убирает за собой (`axiom.on('off')`).
+            self.plugin_off(id);
+        }
         match self.plugins.set_enabled(id, on) {
             Ok(true) => {}
             Ok(false) => {
@@ -167,7 +172,7 @@ impl App {
         let text = if on {
             format!("«{name}» включён — заработает на страницах, которые вы откроете или обновите")
         } else {
-            format!("«{name}» выключен — на открытых страницах он работает, пока их не обновят")
+            format!("«{name}» выключен")
         };
         self.toast_text(&text);
     }
@@ -179,6 +184,22 @@ impl App {
         self.plugins_changed();
         // Страницам, где плагин уже работает, — новые значения сразу (`axiom.on('settings')`).
         let message = api::event("settings", Some(&values));
+        let pages: Vec<(TabId, Option<i64>)> = self
+            .plugin_pages
+            .iter()
+            .filter(|((_, p), _)| p == id)
+            .map(|((tab, _), context)| (*tab, *context))
+            .collect();
+        for (tab, context) in pages {
+            self.plugin_send(tab, id, context, &message, |_| {});
+        }
+    }
+
+    fn plugin_off(&mut self, id: &str) {
+        if self.plugins.active(id).is_none() {
+            return;
+        }
+        let message = api::event("off", None);
         let pages: Vec<(TabId, Option<i64>)> = self
             .plugin_pages
             .iter()

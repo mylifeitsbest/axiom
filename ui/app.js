@@ -1079,13 +1079,25 @@
 
   // ---------- панель ИИ ----------
   let aiTimer;
+  // Панель на экране: открыта или ещё уезжает после закрытия.
+  let aiShown = false;
   function renderAi() {
     $('#aiBtn').classList.toggle('on', S.aiOpen);
     $('#aiBtn').title = S.aiOpen ? 'Закрыть AI Mode (Ctrl+K)' : 'AI Mode: спросить ИИ (Ctrl+K)';
-    if (S.aiOpen === app.classList.contains('ai-open')) return;
+    if (S.aiOpen === aiShown) return;
+    aiShown = S.aiOpen;
     clearTimeout(aiTimer);
     aiReady = false;
     $('#aiBody').classList.remove('ready');
+    app.classList.remove('ai-closing');
+    if (!S.aiOpen && speed()) {
+      // Нативная панель уже спрятана (ai: null в layout); её место уезжает тем же
+      // движением, что и выезжало, и только потом страница занимает освободившееся.
+      app.classList.add('ai-closing');
+      queueLayout();
+      aiTimer = setTimeout(() => { app.classList.remove('ai-open', 'ai-closing'); queueLayout(); }, ms(420));
+      return;
+    }
     app.classList.toggle('ai-open', S.aiOpen);
     queueLayout();
     // Нативная панель появляется, когда закончится анимация выезда.

@@ -30,7 +30,7 @@ function createZoom(ax) {
   function renderBtn() {
     const show = ax.isPage() && (pct !== 100 || shown);
     const appear = show && btn.hidden;
-    btn.hidden = !show;
+    setShown(btn, show);
     const name = pct < 100 ? 'zoomOut' : 'zoomIn';
     if (btn.dataset.i !== name) { btn.dataset.i = name; btn.innerHTML = icon(name); }
     btn.classList.toggle('on', shown);

@@ -21,7 +21,7 @@ function createAnswers(ax) {
     const n = unseen().length;
     const show = n > 0 || isOpen();
     const appear = show && btn.hidden;
-    btn.hidden = !show;
+    setShown(btn, show);
     btn.title = n > 1 ? `Разработчик ответил на ваши сообщения: ${n}` : 'Разработчик ответил на ваше сообщение';
     if (appear && ax.speed()) {
       btn.classList.remove('in');

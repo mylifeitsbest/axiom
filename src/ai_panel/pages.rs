@@ -89,7 +89,7 @@ fn under(path: &str, dir: &str) -> bool {
 
 /// Сайт Google: `google.com`, `www.google.ru`, `accounts.google.co.uk`,
 /// `google.com.br`, `google.cat`. Возвращает поддомен (у самого `google.<зона>` — пустой).
-fn google_sub(host: &str) -> Option<&str> {
+pub(crate) fn google_sub(host: &str) -> Option<&str> {
     let (sub, zone) = match host.strip_prefix("google.") {
         Some(zone) => ("", zone),
         None => {

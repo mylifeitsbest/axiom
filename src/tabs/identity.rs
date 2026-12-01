@@ -18,6 +18,12 @@
 //! `document.referrer`, `navigator.platform` и `navigator.userAgentData` на обоих
 //! движках приводит в лад скрипт, который выполняется до скриптов страницы.
 //!
+//! Вход в аккаунт Google (`accounts.google.*`) не пускает браузер, который выдаёт
+//! себя за другой движок: Chromium под видом Firefox или Safari получает «Не удалось
+//! войти в аккаунт — возможно, этот браузер небезопасен». На Windows там вкладка
+//! с любым пресетом — обычный Chrome ([`agent_for`]), дальше — снова выбор из
+//! настроек. (Без подмены WebView2 на сайтах Google и сам представляется Chrome.)
+//!
 //! Интерфейс и панель ИИ подмена не трогает: только вкладки.
 
 use std::{
@@ -301,6 +307,27 @@ fn agent_string(agent: Agent, custom: &str, engine: Option<&str>, day: u64) -> O
     })
 }
 
+/// Страница входа в аккаунт Google: `accounts.google.com`, `accounts.google.ru`…
+#[cfg_attr(not(windows), allow(dead_code))]
+fn google_sign_in(url: &str) -> bool {
+    Url::parse(url).is_ok_and(|url| {
+        url.scheme() == "https"
+            && url.host_str().and_then(crate::ai_panel::pages::google_sub) == Some("accounts")
+    })
+}
+
+/// User-Agent вкладки для страницы `url`: на входе Google — Chrome (см. описание
+/// модуля), иначе — выбор из настроек. `None` — как есть.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn agent_for(prefs: &Prefs, url: &str, engine: Option<&str>, day: u64) -> Option<String> {
+    let agent = match prefs.agent {
+        Agent::Default => return None,
+        _ if google_sign_in(url) => Agent::Chrome,
+        agent => agent,
+    };
+    agent_string(agent, &prefs.agent_custom, engine, day)
+}
+
 /// Что сделать с заголовком Referer запроса.
 #[derive(Debug, PartialEq, Eq)]
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -369,18 +396,27 @@ fn page_script(prefs: &Prefs) -> Option<String> {
     if referrer.is_none() && !agent {
         return None;
     }
-    let mut js = String::from("(()=>{try{");
-    let mut define = |proto: &str, name: &str, expr: &str| {
-        js.push_str(&format!(
+    let define = |proto: &str, name: &str, expr: &str| {
+        format!(
             "Object.defineProperty({proto}.prototype,'{name}',{{configurable:true,enumerable:true,get(){{return {expr}}}}});"
-        ));
+        )
     };
+    let mut js = String::from("(()=>{try{");
     if let Some(expr) = &referrer {
-        define("Document", "referrer", expr);
+        js.push_str(&define("Document", "referrer", expr));
     }
     if let Some((platform, vendor)) = platform_of(prefs.agent) {
-        define("Navigator", "platform", &format!("'{platform}'"));
-        define("Navigator", "vendor", &format!("'{vendor}'"));
+        // Windows: на входе Google вкладка — Chrome (`agent_for`), платформа там своя,
+        // движка: это и есть платформа Chrome на Windows.
+        let sign_in = cfg!(windows);
+        if sign_in {
+            js.push_str("if(!/^accounts\\.google\\./.test(location.hostname)){");
+        }
+        js.push_str(&define("Navigator", "platform", &format!("'{platform}'")));
+        js.push_str(&define("Navigator", "vendor", &format!("'{vendor}'")));
+        if sign_in {
+            js.push('}');
+        }
     }
     // Подсказки Client Hints выдали бы WebView2: без них сайты смотрят на User-Agent.
     // (У WebKitGTK их нет вовсе.)
@@ -427,10 +463,12 @@ mod platform {
     use webview2_com::{
         AddScriptToExecuteOnDocumentCreatedCompletedHandler,
         Microsoft::Web::WebView2::Win32::{
-            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE,
-            ICoreWebView2, ICoreWebView2Settings2, ICoreWebView2WebResourceRequestedEventArgs,
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE,
+            ICoreWebView2, ICoreWebView2NavigationStartingEventArgs, ICoreWebView2Settings2,
+            ICoreWebView2WebResourceRequestedEventArgs,
         },
-        WebResourceRequestedEventHandler, take_pwstr,
+        NavigationStartingEventHandler, WebResourceRequestedEventHandler, take_pwstr,
     };
     use windows_core::{HSTRING, Interface, PCWSTR, PWSTR, w};
     use wry::{WebView, WebViewExtWindows};
@@ -457,6 +495,9 @@ mod platform {
     thread_local! {
         /// Id нашего скрипта в каждом webview (ключ — указатель на ядро).
         static SCRIPTS: RefCell<HashMap<usize, HSTRING>> = RefCell::new(HashMap::new());
+        /// Переход, которому User-Agent сменили на ходу: адрес документа (без `#…`)
+        /// и новая строка. Запрос документа собран ещё со старой — её меняет `on_request`.
+        static SWITCHED: RefCell<HashMap<usize, (String, HSTRING)>> = RefCell::new(HashMap::new());
     }
 
     fn key(core: &ICoreWebView2) -> usize {
@@ -480,15 +521,61 @@ mod platform {
         let core = webview.webview();
         // Указатель мог достаться от закрытой вкладки: её скрипта здесь нет.
         SCRIPTS.with(|s| s.borrow_mut().remove(&key(&core)));
-        let handler = WebResourceRequestedEventHandler::create(Box::new(|_, args| match args {
-            Some(args) => on_request(&args),
-            None => Ok(()),
-        }));
+        SWITCHED.with(|s| s.borrow_mut().remove(&key(&core)));
+        let handler =
+            WebResourceRequestedEventHandler::create(Box::new(|sender, args| match args {
+                Some(args) => on_request(sender.as_ref(), &args),
+                None => Ok(()),
+            }));
         let mut token = 0i64;
         // SAFETY: ядро webview живёт столько же, сколько сам webview.
         if let Err(err) = unsafe { core.add_WebResourceRequested(&handler, &mut token) } {
             eprintln!("подмена Referer недоступна: {err}");
         }
+        let navigating =
+            NavigationStartingEventHandler::create(Box::new(|sender, args| match (sender, args) {
+                (Some(core), Some(args)) => on_navigation(&core, &args),
+                _ => Ok(()),
+            }));
+        // SAFETY: как выше.
+        if let Err(err) = unsafe { core.add_NavigationStarting(&navigating, &mut token) } {
+            eprintln!("вход в Google с подменой User-Agent недоступен: {err}");
+        }
+    }
+
+    /// Переход страницы: User-Agent для неё (`agent_for`). Настройка действует на
+    /// страницу (`navigator.userAgent`, её запросы), а запрос самого документа уже
+    /// собран со старой строкой — его заголовок меняет `on_request` (через
+    /// `RequestHeaders` здесь WebView2 User-Agent не меняет).
+    fn on_navigation(
+        core: &ICoreWebView2,
+        args: &ICoreWebView2NavigationStartingEventArgs,
+    ) -> windows_core::Result<()> {
+        let prefs = super::prefs();
+        if prefs.agent == Agent::Default {
+            return Ok(());
+        }
+        let mut raw = PWSTR::null();
+        // SAFETY: args — живой COM-объект события, указатель на локальную переменную.
+        unsafe { args.Uri(&mut raw)? };
+        let url = take_pwstr(raw);
+        let k = key(core);
+        SWITCHED.with(|s| s.borrow_mut().remove(&k));
+        let Some(want) = super::agent_for(&prefs, &url, super::engine(), super::today()) else {
+            return Ok(());
+        };
+        // SAFETY: настройки живого webview, указатели на локальные переменные.
+        let settings: ICoreWebView2Settings2 = unsafe { core.Settings()? }.cast()?;
+        let mut raw = PWSTR::null();
+        unsafe { settings.UserAgent(&mut raw)? };
+        if take_pwstr(raw) != want {
+            let want = HSTRING::from(want);
+            // SAFETY: как выше, строка живёт до конца вызова.
+            unsafe { settings.SetUserAgent(&want)? };
+            let document = url.split('#').next().unwrap_or_default().to_string();
+            SWITCHED.with(|s| s.borrow_mut().insert(k, (document, want)));
+        }
+        Ok(())
     }
 
     /// `ua`: `None` — User-Agent не трогать (новая вкладка получила его при сборке),
@@ -618,7 +705,10 @@ mod platform {
         builder
     }
 
-    fn on_request(args: &ICoreWebView2WebResourceRequestedEventArgs) -> windows_core::Result<()> {
+    fn on_request(
+        core: Option<&ICoreWebView2>,
+        args: &ICoreWebView2WebResourceRequestedEventArgs,
+    ) -> windows_core::Result<()> {
         let prefs = super::PREFS
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -635,7 +725,8 @@ mod platform {
                 let _ = unsafe { headers.RemoveHeader(name) };
             }
         }
-        let uri = if prefs.referer == Referer::Site {
+        let switched = core.and_then(|core| SWITCHED.with(|s| s.borrow().get(&key(core)).cloned()));
+        let uri = if prefs.referer == Referer::Site || switched.is_some() {
             let mut raw = PWSTR::null();
             // SAFETY: как выше.
             unsafe { request.Uri(&mut raw)? };
@@ -643,6 +734,18 @@ mod platform {
         } else {
             String::new()
         };
+        // Запрос документа, которому `on_navigation` сменил User-Agent: заголовок — новый.
+        if let (Some(core), Some((document, ua))) = (core, switched)
+            && document == uri
+        {
+            let mut context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT::default();
+            // SAFETY: как выше.
+            unsafe { args.ResourceContext(&mut context)? };
+            if context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT {
+                unsafe { headers.SetHeader(w!("User-Agent"), &ua)? };
+                SWITCHED.with(|s| s.borrow_mut().remove(&key(core)));
+            }
+        }
         // SAFETY: как выше; значение — адрес после `Url`, без переводов строк.
         match super::referer_for(&prefs, &uri) {
             Rewrite::Keep => {}
@@ -942,6 +1045,55 @@ mod tests {
     }
 
     #[test]
+    fn google_sign_in_gets_chrome() {
+        let firefox = Prefs {
+            agent: Agent::Firefox,
+            ..Prefs::default()
+        };
+        let chrome = ua(Agent::Chrome, Some(WEBVIEW2));
+        let login = "https://accounts.google.com/v3/signin/identifier?flowName=GlifWebSignIn";
+        assert_eq!(agent_for(&firefox, login, Some(WEBVIEW2), DAY), chrome);
+        assert_eq!(
+            agent_for(
+                &firefox,
+                "https://accounts.google.ru/SetSID",
+                Some(WEBVIEW2),
+                DAY
+            ),
+            chrome
+        );
+        // Остальное, и другие сайты Google, — по настройкам.
+        for url in [
+            "https://www.youtube.com/",
+            "https://mail.google.com/mail/",
+            "https://accounts.google.com.evil.io/",
+            "http://accounts.google.com/",
+            "about:blank",
+        ] {
+            assert_eq!(
+                agent_for(&firefox, url, Some(WEBVIEW2), DAY),
+                ua(Agent::Firefox, Some(WEBVIEW2)),
+                "{url}"
+            );
+        }
+        // Своя строка — тоже Chrome на входе, а «как есть» не трогаем вовсе.
+        let custom = Prefs {
+            agent: Agent::Custom,
+            agent_custom: "Mozilla/5.0 Test".into(),
+            ..Prefs::default()
+        };
+        assert_eq!(agent_for(&custom, login, Some(WEBVIEW2), DAY), chrome);
+        assert_eq!(
+            agent_for(&custom, "https://example.com/", None, DAY).as_deref(),
+            Some("Mozilla/5.0 Test")
+        );
+        assert_eq!(
+            agent_for(&Prefs::default(), login, Some(WEBVIEW2), DAY),
+            None
+        );
+    }
+
+    #[test]
     fn custom_agent() {
         assert_eq!(
             agent_string(Agent::Custom, "Mozilla/5.0 Test", None, DAY).as_deref(),
@@ -1065,6 +1217,12 @@ mod tests {
         );
         assert!(
             safari.contains("'MacIntel'") && !safari.contains("'referrer'"),
+            "{safari}"
+        );
+        // Windows: на входе Google платформа движка, как у Chrome.
+        assert_eq!(
+            safari.contains("accounts\\.google"),
+            cfg!(windows),
             "{safari}"
         );
     }

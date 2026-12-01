@@ -49,6 +49,14 @@ impl Paths {
     pub fn webview_data(&self) -> PathBuf {
         self.root.join("webview")
     }
+
+    /// Linux: свои куки, хранилище и кэш панели ИИ — отдельно от вкладок
+    /// (на Windows это профиль [`crate::ai_panel::PROFILE`] в общей папке WebView2).
+    /// Не `ai-*`: такие папки остались от прежнего прокси для ИИ, и их удаляет
+    /// [`drop_ai_data`].
+    pub fn ai_webview_data(&self) -> PathBuf {
+        self.root.join("webview-ai")
+    }
 }
 
 /// Убирает в фоне папки `ai-*`: там жила панель ИИ со своим прокси, пока он был

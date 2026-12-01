@@ -136,6 +136,30 @@ class Server(unittest.TestCase):
         self.assertEqual(len(json.dumps(payload).encode()), stats.MAX_REPORT_BODY)
         self.assertEqual(self.request("POST", "/r", payload)[0], 204)
 
+    def test_github_downloads_count_only_axiom_files(self):
+        releases = [
+            {"prerelease": False, "assets": [
+                {"name": "Axiom-windows-x64.exe", "download_count": 62},
+                {"name": "axiom_amd64.deb", "download_count": 4},
+                {"name": "axiom-x86_64.pkg.tar.zst", "download_count": 8},
+                {"name": "SHA256SUMS.txt", "download_count": 14}]},
+            {"prerelease": True, "assets": [
+                {"name": "Axiom-windows-x64.exe", "download_count": 4},
+                {"name": "VERSION", "download_count": 71},
+                {"name": "bad.exe", "download_count": "много"}]},
+            "мусор",
+        ]
+        got = stats.count_downloads(releases)
+        self.assertEqual((got["total"], got["release"], got["beta"]), (78, 74, 4))
+        self.assertEqual(got["kinds"], {"Windows": 66, ".deb": 4, "Arch": 8})
+        stats.DOWNLOADS.clear()
+        self.assertIn("Скачали с GitHub", self.request("GET", f"/d/{KEY}")[1])
+        stats.DOWNLOADS.update(got)
+        self.addCleanup(stats.DOWNLOADS.clear)
+        page = self.request("GET", f"/d/{KEY}")[1]
+        self.assertIn(">78<", page)
+        self.assertIn("Windows 66", page)
+
     def test_unknown_paths(self):
         self.assertEqual(self.request("POST", "/x", report())[0], 404)
         self.assertEqual(self.request("GET", "/r")[0], 404)

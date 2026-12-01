@@ -29,6 +29,8 @@
                         больше — самые старые файлы удаляются, отчёты остаются
   AXIOM_STATS_BETA      папка бета-сборок (по умолчанию beta рядом с базой)
   AXIOM_STATS_BETA_UPLOAD  ключ, с которым CI заливает бета-сборки. Без него — не заливает.
+  AXIOM_STATS_REPO      репозиторий, чьи скачивания с GitHub показывать (по умолчанию
+                        mylifeitsbest/axiom; пусто — не спрашивать GitHub)
 """
 
 import contextlib
@@ -47,6 +49,7 @@ from datetime import datetime, timedelta, timezone
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlsplit
+from urllib.request import Request, urlopen
 
 DB = os.environ.get("AXIOM_STATS_DB", "stats.db")
 HOST = os.environ.get("AXIOM_STATS_HOST", "127.0.0.1")
@@ -133,6 +136,16 @@ SLOT_MIN = 10
 # Одновременных соединений не больше: каждое — свой поток, и медленные клиенты
 # (прислали Content-Length и молчат до таймаута) иначе съели бы память сервера.
 MAX_CONNECTIONS = 64
+
+# ---------- скачивания с GitHub ----------
+REPO = os.environ.get("AXIOM_STATS_REPO", "mylifeitsbest/axiom")
+# Раз в час: GitHub без токена даёт 60 запросов в час, нам хватает пары.
+DOWNLOADS_EVERY = 3600
+# Что из файлов релиза считать скачиванием Axiom (суммы, VERSION и NOTES — нет).
+DOWNLOAD_KINDS = ((".exe", "Windows"), (".zip", "Windows .zip"), (".deb", ".deb"),
+                  (".pkg.tar.zst", "Arch"), (".tar.gz", "архив Linux"))
+# Последний ответ GitHub: {"total", "release", "beta", "kinds": {вид: число}, "at"}.
+DOWNLOADS = {}
 
 # ---------- закрытая бета ----------
 BETA_UPLOAD = os.environ.get("AXIOM_STATS_BETA_UPLOAD", "")
@@ -689,6 +702,53 @@ def set_answer(id_, form):
 
 
 # ---------- ограничение частоты ----------
+
+# ---------- скачивания с GitHub ----------
+
+def count_downloads(releases):
+    """Сумма скачиваний файлов Axiom по релизам GitHub: всего, по выпускам и бете, по видам."""
+    out = {"total": 0, "release": 0, "beta": 0, "kinds": {}}
+    for rel in releases:
+        if not isinstance(rel, dict):
+            continue
+        for asset in rel.get("assets") or ():
+            name, n = asset.get("name", ""), asset.get("download_count", 0)
+            kind = next((k for ext, k in DOWNLOAD_KINDS if name.endswith(ext)), None)
+            if kind is None or not isinstance(n, int) or n < 0:
+                continue
+            out["total"] += n
+            out["beta" if rel.get("prerelease") else "release"] += n
+            out["kinds"][kind] = out["kinds"].get(kind, 0) + n
+    return out
+
+
+def fetch_downloads():
+    """Все релизы репозитория со счётчиками скачиваний (API GitHub, по 100 на страницу)."""
+    releases = []
+    for page in range(1, 11):
+        req = Request(f"https://api.github.com/repos/{REPO}/releases?per_page=100&page={page}",
+                      headers={"Accept": "application/vnd.github+json", "User-Agent": "axiom-stats"})
+        with urlopen(req, timeout=30) as resp:
+            batch = json.loads(resp.read(8 * 1024 * 1024))
+        if not isinstance(batch, list):
+            break
+        releases += batch
+        if len(batch) < 100:
+            break
+    return count_downloads(releases)
+
+
+def downloads_loop():
+    while True:
+        try:
+            got = fetch_downloads()
+            got["at"] = utcnow()
+            DOWNLOADS.clear()
+            DOWNLOADS.update(got)
+        except Exception as err:  # нет сети, лимит GitHub — покажем прежнее число
+            print(f"скачивания с GitHub не обновлены: {err}", file=sys.stderr, flush=True)
+        time.sleep(DOWNLOADS_EVERY)
+
 
 # ---------- закрытая бета ----------
 
@@ -1455,6 +1515,16 @@ for (const el of document.querySelectorAll("[data-utc]")) {{
 </body></html>"""
 
 
+def downloads_tile(tile):
+    """Скачивания с GitHub за всё время: Windows-exe считает и автообновления."""
+    d = dict(DOWNLOADS)
+    if not d:
+        return tile("—", "Скачали с GitHub", "ещё не спрашивали GitHub" if REPO else "выключено")
+    kinds = " · ".join(f"{k} {n}" for k, n in sorted(d["kinds"].items(), key=lambda kv: -kv[1]))
+    return tile(d["total"], "Скачали с GitHub за всё время",
+                f'{escape(kinds)}; из них бета {d["beta"]}. Windows-файл качают и автообновления')
+
+
 def render(s, nonce=""):
     def tile(n, label, sub, accent=False):
         cls = "tile accent" if accent else "tile"
@@ -1476,6 +1546,7 @@ def render(s, nonce=""):
     ])
     small = "".join([
         tile(f'+{s["inst_today"]}', "Новые установки сегодня", f'всего за всё время: {s["inst_all"]}'),
+        downloads_tile(tile),
         tile(s["upd_today"], "Обновились сегодня", f'всего за всё время: {s["upd_all"]}'),
         tile(s["imp_all"], "Переехали за всё время",
              f'перенесли закладки и историю; сегодня +{s["imp_today"]}'),
@@ -1685,6 +1756,10 @@ def render(s, nonce=""):
       же отметкой после обновления — и в «сегодня», и в неделю, и в месяц. Кто включил бету посреди
       недели, тоже попадает в эту неделю, хотя уже заходил на ней. Кто в бете, но выключил статистику
       или больше не открывает Axiom, остаётся в счёте, как и в «новых установках».</li>
+    <li>«Скачали с GitHub» — сумма счётчиков скачиваний файлов Axiom (exe, zip, .deb, пакет Arch,
+      архив) во всех релизах, включая бету; сервер спрашивает GitHub раз в час. Это скачивания, а не
+      люди: Windows-файл качают и автообновления, архив — сборка из AUR. Установки из репозитория APT
+      и pacman сюда не попадают — они идут не с релизов.</li>
     <li>«Переехали» — сколько людей перенесли в Axiom закладки или историю из другого браузера.
       Каждый считается один раз, повторный импорт не добавляет. Какой это был браузер и что именно
       перенесли, не отправляется.</li>
@@ -2162,6 +2237,8 @@ class Server(ThreadingHTTPServer):
 
 def main():
     init()
+    if REPO:
+        threading.Thread(target=downloads_loop, name="downloads", daemon=True).start()
     srv = Server((HOST, PORT), Handler)
     print(f"axiom-stats на http://{HOST}:{PORT} (база {DB})", flush=True)
     srv.serve_forever()

@@ -19,6 +19,7 @@
 
 pub mod address;
 pub mod dpi;
+mod peer;
 pub mod relay;
 pub mod warp;
 

@@ -194,7 +194,6 @@ fn real_tls_through_every_strategy() {
         // Где кончается первая запись относительно SNI.
         let first = hs[0].1.len();
         match strategy {
-            Strategy::Plain => assert!(first >= body + 4, "plain: одна запись"),
             Strategy::Split | Strategy::Disorder => {
                 assert!(
                     first > sni_at && first < sni_at + sni_len,

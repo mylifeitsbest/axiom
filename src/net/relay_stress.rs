@@ -327,11 +327,10 @@ fn silent_proxy_times_out() {
     assert_eq!(relay.health(), Health::Down);
 }
 
-/// Клиент, закрывший запись после запроса (полузакрытие), — ответ не доходит:
-/// релей закрывает оба направления. Документирует поведение.
+/// Клиент закрыл запись после запроса (полузакрытие): сервер получает запрос
+/// целиком с FIN, а ответ всё равно доходит до клиента.
 #[test]
-#[ignore = "нагрузка или внешние программы: cargo test -- --ignored"]
-fn half_close_behaviour() {
+fn half_close_still_gets_the_answer() {
     let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let p = l.local_addr().unwrap();
     thread::spawn(move || {
@@ -339,7 +338,7 @@ fn half_close_behaviour() {
         let mut req = Vec::new();
         let _ = c.read_to_end(&mut req);
         thread::sleep(Duration::from_millis(100));
-        let _ = c.write_all(b"RESPONSE");
+        let _ = c.write_all(&[b"RESPONSE to ".as_slice(), &req].concat());
     });
     let relay = Relay::start(Route::Direct, |_| {}).unwrap();
     let mut s = open(relay.addr(), p.port()).unwrap();
@@ -347,7 +346,9 @@ fn half_close_behaviour() {
     s.shutdown(Shutdown::Write).unwrap();
     let mut back = Vec::new();
     let _ = s.read_to_end(&mut back);
-    eprintln!("полузакрытие: ответ {:?}", String::from_utf8_lossy(&back));
+    assert_eq!(back, b"RESPONSE to REQ");
+    thread::sleep(Duration::from_millis(200));
+    assert_eq!(relay.open_connections(), 0);
 }
 
 /// 3000 молчащих соединений: релей не ограничивает их число (поток на каждое),
@@ -450,4 +451,41 @@ fn bypass_edges() {
         port: 443,
     };
     assert!(!bypassed(&ip, &["1.2.3.4".into()]));
+}
+
+/// Другой пользователь компьютера в релей не попадает, свой — попадает.
+/// Нужен root (запуск клиента от `nobody` через `runuser`).
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "нужен root: cargo test -- --ignored"]
+fn other_user_is_refused() {
+    let e = echo();
+    let relay = Relay::start(Route::Direct, |_| {}).unwrap();
+    let script = format!(
+        "import socket;s=socket.create_connection(('127.0.0.1',{}));s.settimeout(5);\
+         s.sendall(bytes([5,1,0]));print(s.recv(2).hex() or 'closed')",
+        relay.addr().port()
+    );
+    let run = |prefix: &[&str]| {
+        let out = std::process::Command::new(prefix[0])
+            .args(&prefix[1..])
+            .args(["python3", "-c", &script])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+            + &String::from_utf8_lossy(&out.stderr)
+    };
+    let other = run(&["runuser", "-u", "nobody", "--"]);
+    let own = run(&["env"]);
+    eprintln!("nobody: {other:?}, свой: {own:?}");
+    assert!(
+        other.starts_with("closed") || other.contains("Error"),
+        "{other}"
+    );
+    assert_eq!(own, "0500");
+    // А обычное соединение из этого процесса работает.
+    let mut s = open(relay.addr(), e.port()).unwrap();
+    s.write_all(b"ok").unwrap();
+    let mut b = [0u8; 2];
+    s.read_exact(&mut b).unwrap();
 }

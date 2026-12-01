@@ -590,6 +590,8 @@ fn fetch(
     }
     let mut last = String::new();
     let mut cert_trouble = false;
+    // Хоть раз пришёл файл, но не тот: связь есть, файл подменяют по дороге.
+    let mut swapped = false;
     for (n, route) in routes.into_iter().enumerate() {
         // Сначала готовим путь: прокси (свой релей или ciadpi) или напрямую.
         let mut _relay = None;
@@ -635,6 +637,7 @@ fn fetch(
                         body.len() / 1024
                     );
                     last = format!("скачанный {what} не совпал с проверочной суммой");
+                    swapped = true;
                 }
                 Ok(body) => {
                     eprintln!(
@@ -678,6 +681,11 @@ fn fetch(
     }
     Err(if last.contains("код 22") {
         format!("не удалось скачать {what}: {last}")
+    } else if swapped {
+        format!(
+            "вместо {what} приходит другой файл — похоже, провайдер подменяет загрузки с GitHub. \
+             Попробуйте ещё раз; не выйдет — включите на время установки zapret или VPN"
+        )
     } else if cert_trouble {
         "GitHub отдаёт чужой сертификат или чужой файл: так бывает, когда провайдер \
          подменяет страницу или антивирус проверяет HTTPS. Попробуйте ещё раз; не выйдет — \
@@ -1370,6 +1378,9 @@ impl Run {
         let mut http2 = self.dpi_url.is_some();
         let mut ipv6 = self.ipv6;
         let mut pause = Duration::from_secs(1);
+        // Пауза между путями: растёт с каждым полным кругом (QUIC ↔ HTTP/2), чтобы
+        // при глухой блокировке не перезапускать usque каждые пару секунд.
+        let mut retry = Duration::from_secs(1);
         while !self.stopped() {
             notify(Tunnel::Connecting);
             let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1390,6 +1401,7 @@ impl Run {
             }
             if *lock(&self.probe) == Probe::Passed {
                 pause = Duration::from_secs(1);
+                retry = Duration::from_secs(1);
                 if http2 && let Some(engine) = &mut self.engine {
                     engine.remember();
                 }
@@ -1402,14 +1414,16 @@ impl Run {
                         eprintln!(
                             "warp: с IPv6 данные через туннель не идут — до выключения WARP иду по IPv4"
                         );
-                    } else {
-                        self.next_path(&mut http2);
+                    } else if self.next_path(&mut http2) {
+                        retry = slower(retry);
                     }
-                    self.sleep(Duration::from_secs(1));
+                    self.sleep(retry);
                 }
                 Outcome::Failing => {
-                    self.next_path(&mut http2);
-                    self.sleep(Duration::from_secs(1));
+                    if self.next_path(&mut http2) {
+                        retry = slower(retry);
+                    }
+                    self.sleep(retry);
                 }
                 Outcome::Exited => {
                     eprintln!(
@@ -1428,13 +1442,13 @@ impl Run {
     }
 
     /// Другой путь: следующая стратегия ciadpi, а когда перепробованы все — QUIC
-    /// и обратно.
-    fn next_path(&mut self, http2: &mut bool) {
+    /// и обратно. `true` — сменился транспорт (пройден круг).
+    fn next_path(&mut self, http2: &mut bool) -> bool {
         if *http2
             && let Some(engine) = &mut self.engine
             && engine.rotate()
         {
-            return;
+            return false;
         }
         *http2 = !*http2;
         eprintln!(
@@ -1445,6 +1459,7 @@ impl Run {
                 "QUIC (UDP 443)"
             }
         );
+        true
     }
 
     fn spawn(&self, http2: bool, ipv6: bool) -> Option<ChildStderr> {
@@ -1601,23 +1616,45 @@ impl Run {
     }
 }
 
+/// Следующая пауза между путями: вдвое дольше, не больше минуты.
+fn slower(retry: Duration) -> Duration {
+    let next = (retry * 2).min(Duration::from_secs(60));
+    if next != retry {
+        eprintln!(
+            "warp: путей не нашлось — дальше пробую раз в {} с",
+            next.as_secs()
+        );
+    }
+    next
+}
+
 /// Скачать через SOCKS5 самого usque [`PROBE_BYTES`] с `speed.cloudflare.com`.
 fn probe_tunnel(upstream: &Upstream) -> Result<String, String> {
     let Some((user, pass)) = &upstream.auth else {
         return Err("нет логина SOCKS".into());
     };
     let started = Instant::now();
-    let out = crate::update::curl()
-        .args(["--max-time", PROBE_TIMEOUT])
+    // `--fail`: ответ сайта с ошибкой HTTP — код 22, и это тоже «данные идут».
+    // Логин и пароль — через stdin (`-K -`), а не в командной строке, которую
+    // видят все пользователи компьютера.
+    let mut child = crate::update::curl()
+        .args(["--fail", "--max-time", PROBE_TIMEOUT, "-K", "-"])
         .arg("--proxy")
-        .arg(format!(
-            "socks5h://{user}:{pass}@{}:{}",
-            upstream.host, upstream.port
-        ))
+        .arg(format!("socks5h://{}:{}", upstream.host, upstream.port))
         .arg(PROBE_URL)
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .output()
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| format!("не удалось запустить curl: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        use std::io::Write as _;
+        // Токены — hex, кавычки и экранирование не нужны.
+        let _ = writeln!(stdin, "proxy-user = \"{user}:{pass}\"");
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("curl не завершился: {e}"))?;
     let took = started.elapsed();
     let got = out.stdout.len();
     let code = out.status.code();

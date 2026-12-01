@@ -321,6 +321,16 @@ pub enum UiCmd {
     },
     /// Звёздочка в адресной строке: добавить или убрать закладку активной вкладки.
     ToggleBookmark,
+    /// Клик по закладке на панели закладок. Открывается только то, что есть в закладках.
+    BookmarkOpen {
+        url: String,
+        #[serde(default)]
+        how: OpenHow,
+    },
+    /// «Удалить» в меню закладки на панели.
+    BookmarkRemove {
+        url: String,
+    },
     /// Кнопка «не усыплять» в адресной строке.
     ToggleNoSleep {
         id: u64,
@@ -521,6 +531,17 @@ pub enum UiCmd {
     },
 }
 
+/// Где открыть закладку: в этой вкладке, в новой или в новой фоновой
+/// (средняя кнопка, Ctrl+клик).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenHow {
+    #[default]
+    Here,
+    Tab,
+    Background,
+}
+
 /// Файл к «Сообщить о проблеме».
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ReportAttachment {
@@ -581,6 +602,9 @@ fn validate(cmd: &UiCmd) -> Result<(), IpcError> {
         }
         UiCmd::HistoryOpen { url, .. } | UiCmd::HistoryDelete { url } => {
             short(url, MAX_INPUT, "history_url")?;
+        }
+        UiCmd::BookmarkOpen { url, .. } | UiCmd::BookmarkRemove { url } => {
+            short(url, MAX_INPUT, "bookmark")?;
         }
         UiCmd::Hotkey { action } => short(action, 32, "hotkey")?,
         UiCmd::ThemeColors {
@@ -792,6 +816,10 @@ pub enum ToUi<'a> {
     },
     Settings {
         settings: &'a crate::settings::Settings,
+    },
+    /// Все закладки: из них интерфейс строит панель закладок.
+    Bookmarks {
+        items: &'a [crate::storage::bookmarks::Bookmark],
     },
     /// Список сайтов «не усыплять» поменял Rust (меню вкладки или чистка вписанного).
     NoSleepSites {
@@ -1008,6 +1036,34 @@ mod tests {
             many.join(",")
         );
         assert!(parse(&too_many).is_err());
+    }
+
+    #[test]
+    fn parses_bookmark_commands() {
+        assert!(matches!(
+            parse(r#"{"cmd":"bookmark_open","url":"https://a.example/"}"#),
+            Ok(UiCmd::BookmarkOpen {
+                how: OpenHow::Here,
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse(r#"{"cmd":"bookmark_open","url":"https://a.example/","how":"background"}"#),
+            Ok(UiCmd::BookmarkOpen {
+                how: OpenHow::Background,
+                ..
+            })
+        ));
+        assert!(parse(r#"{"cmd":"bookmark_open","url":"x","how":"window"}"#).is_err());
+        assert!(matches!(
+            parse(r#"{"cmd":"bookmark_remove","url":"https://a.example/"}"#),
+            Ok(UiCmd::BookmarkRemove { .. })
+        ));
+        let long = format!(
+            r#"{{"cmd":"bookmark_remove","url":"{}"}}"#,
+            "a".repeat(MAX_INPUT + 1)
+        );
+        assert!(parse(&long).is_err());
     }
 
     #[test]

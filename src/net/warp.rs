@@ -1821,3 +1821,7 @@ mod tests {
         ));
     }
 }
+
+#[cfg(test)]
+#[path = "warp_stress.rs"]
+mod stress;

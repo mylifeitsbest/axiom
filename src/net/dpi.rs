@@ -820,7 +820,7 @@ fn base64(data: &[u8]) -> String {
 mod tests {
     use super::*;
 
-    fn hello(host: &str) -> Vec<u8> {
+    pub(super) fn hello(host: &str) -> Vec<u8> {
         let mut ext = Vec::new();
         let name = host.as_bytes();
         let mut sni = Vec::new();
@@ -991,3 +991,7 @@ mod tests {
         assert_eq!(&request[request.len() - 2..], &443u16.to_be_bytes());
     }
 }
+
+#[cfg(test)]
+#[path = "dpi_stress.rs"]
+mod stress;

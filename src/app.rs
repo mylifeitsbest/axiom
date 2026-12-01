@@ -168,6 +168,12 @@ impl App {
         if crate::update::Version::current().is_beta() || settings.beta == Some(true) {
             crate::update::beta::mark_former();
         }
+        // В бета-сборку пришли с выпуска — бету включили сами: приглашение снова,
+        // даже после «Не надо», иначе сборка тут же откатилась бы обратно.
+        if crate::update::Version::current().is_beta() && updated_from.is_some_and(|v| !v.is_beta())
+        {
+            crate::update::beta::reinvite();
+        }
         crate::update::beta::listen(events.clone());
         // Бета — только с одобренной заявкой (см. `App::beta_wanted`).
         let approved = crate::update::beta::status() == crate::update::beta::Status::Approved;

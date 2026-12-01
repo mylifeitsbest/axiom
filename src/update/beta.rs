@@ -15,7 +15,8 @@
 //!
 //! Кто был в бете, пока она была открытой, получает приглашение: окошко просит ник
 //! в Telegram, чтобы добавить человека в группу бета-тестеров. Ник уходит заявкой
-//! с пометкой «был в открытой бете». «Не надо» (или 3 дня без ответа) — откат.
+//! с пометкой «был в открытой бете». «Не надо» (или 3 дня без ответа) — откат;
+//! включили бету на выпуске снова — приглашение ещё раз (`reinvite`).
 
 use std::{
     io::{Read, Write},
@@ -176,6 +177,24 @@ fn wants_rollback(s: &Saved, now: u64) -> bool {
                 || (s.invited_at > 0 && now.saturating_sub(s.invited_at) >= INVITE_WAIT)
         }
     }
+}
+
+/// Бету снова включили на выпуске после «Не надо»: приглашение — ещё раз.
+pub fn reinvite() {
+    with(|root, s| {
+        if reopen_invite(s) {
+            save(root, s);
+        }
+    });
+}
+
+fn reopen_invite(s: &mut Saved) -> bool {
+    if !(s.former && s.invite_done && s.status == Status::None) {
+        return false;
+    }
+    s.invite_done = false;
+    s.invited_at = 0;
+    true
 }
 
 /// «Не надо» в приглашении (или ник отправлен).
@@ -445,6 +464,31 @@ mod tests {
         assert!(back(None, true, now - 60, true));
         assert!(back(None, true, now - INVITE_WAIT, false));
         assert!(back(None, false, 0, false));
+    }
+
+    #[test]
+    fn reinvite_after_no_thanks() {
+        let mut s = Saved {
+            token: "a".repeat(32),
+            status: Status::None,
+            former: true,
+            invited_at: 5,
+            invite_done: true,
+        };
+        // «Не надо» — откат; бету включили снова — приглашение и ожидание ответа.
+        assert!(wants_rollback(&s, 10));
+        assert!(reopen_invite(&mut s));
+        assert!(!s.invite_done && s.invited_at == 0);
+        assert!(!wants_rollback(&s, 10 * INVITE_WAIT));
+        // Заявка уже есть — её не трогаем.
+        for status in [Status::Pending, Status::Approved, Status::Rejected] {
+            let mut s = Saved {
+                status,
+                invite_done: true,
+                ..s.clone()
+            };
+            assert!(!reopen_invite(&mut s));
+        }
     }
 
     #[test]

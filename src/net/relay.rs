@@ -1095,3 +1095,7 @@ mod tests {
         assert_eq!(http_status(b"SSH-2.0\r\n\r\n"), None);
     }
 }
+
+#[cfg(test)]
+#[path = "relay_stress.rs"]
+mod stress;

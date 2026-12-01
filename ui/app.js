@@ -121,6 +121,9 @@
     writeAgain() { panels.bugSoon(); openSettings('system'); },
   });
 
+  // ---------- приглашение бывшим бета-тестерам (ui/betainvite.js) ----------
+  const biv = createBetaInvite({ esc, send, ms, speed, setOverlay, copyText: (t) => copyText(t), toast: (t) => toast(t), blocked: () => overlayReasons.has('onb') });
+
   // ---------- перевод страниц (ui/translate.js) ----------
   const tr = createTranslate({ esc, send, speed, setOverlay, toast: (t) => toast(t) });
 
@@ -376,6 +379,7 @@
     dl.reposition();
     upd.reposition();
     ans.reposition();
+    biv.reposition();
     renderOmni();
     panels.sync();
     sendThemeColors();
@@ -1390,7 +1394,7 @@
     download_progress(m) { dl.onProgress(m); isl.onProgress(m); },
     media(m) { isl.onMedia(m); },
     peek(m) { isl.onPeek(m); },
-    update(m) { upd.onState(m); },
+    update(m) { upd.onState(m); biv.onState(m); },
     update_notes(m) { upd.onNotes(m); },
     translate(m) { tr.onState(m); },
     snapshot(m) { snap.onMessage(m); },

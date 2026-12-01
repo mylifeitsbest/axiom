@@ -36,6 +36,7 @@ impl IpcError {
             }
             Self::Invalid("input" | "query" | "report") => Some("Слишком длинный текст"),
             Self::Invalid("report_empty") => Some("Опишите, что не работает"),
+            Self::Invalid("beta_contact") => Some("Напишите, как с вами связаться"),
             Self::Invalid("proxy") => Some("Слишком длинный адрес прокси"),
             _ => None,
         }
@@ -418,6 +419,17 @@ pub enum UiCmd {
     UpdateCheck,
     /// «Обновить»: скачать новую версию и перезапуститься.
     UpdateInstall,
+    /// «Отправить заявку» на бету: как связаться и пара слов о себе.
+    BetaApply {
+        contact: String,
+        #[serde(default)]
+        about: String,
+    },
+    /// Приглашение бывшему бета-тестеру: ник в Telegram или «Не надо» (`null`).
+    BetaInvite {
+        #[serde(default)]
+        telegram: Option<String>,
+    },
     /// «Что нового»: изменения в доступном обновлении или в этой версии.
     UpdateNotes {
         which: crate::update::NotesWhich,
@@ -607,6 +619,17 @@ fn validate(cmd: &UiCmd) -> Result<(), IpcError> {
             short(url, MAX_INPUT, "bookmark")?;
         }
         UiCmd::Hotkey { action } => short(action, 32, "hotkey")?,
+        UiCmd::BetaInvite {
+            telegram: Some(nick),
+        } => short(nick, 128, "beta")?,
+        UiCmd::BetaApply { contact, about } => {
+            // Байты, а обрезка до символов — при отправке: кириллица — по 2 байта.
+            short(contact, 4 * crate::update::beta::MAX_CONTACT, "beta")?;
+            short(about, 4 * crate::update::beta::MAX_ABOUT, "beta")?;
+            if contact.trim().is_empty() {
+                return Err(IpcError::Invalid("beta_contact"));
+            }
+        }
         UiCmd::ThemeColors {
             window,
             page,

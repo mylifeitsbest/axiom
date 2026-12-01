@@ -1216,3 +1216,12 @@ button.trp-row .i{width:15px;height:15px;color:var(--t2)}
 .app.ai-closing .resizer{pointer-events:none;opacity:0}
 /* ---------- уход кнопок (ui/motion.js): появление наоборот ---------- */
 .tr.out,.zm.out,.dl.out,.upd.out{animation:popOut var(--d2) var(--e) both;pointer-events:none}
+.beta-box{display:flex;flex-direction:column;gap:10px}
+.sheet .beta-box textarea{min-height:72px;padding:9px 12px;font:inherit;line-height:1.5;resize:vertical}
+/* Приглашение бывшим бета-тестерам (ui/betainvite.js). */
+.biv-field{margin:12px 2px 0}
+.biv-field input{width:100%;height:36px;background:var(--bg);border:0;border-radius:calc(var(--r)*.75);padding:0 12px;outline:0;color:var(--t1);font:inherit;box-shadow:inset 0 0 0 1px var(--line);user-select:text}
+.biv-field input:focus{box-shadow:inset 0 0 0 2px var(--acc)}
+.biv-field input.bad{box-shadow:inset 0 0 0 2px #e5484d}
+.biv-err{display:block;margin:6px 4px 0;color:#e5484d;font-size:calc(var(--fs) - 1px)}
+.biv-cmd{margin:10px 2px 0;padding:10px 12px;border-radius:calc(var(--r)*.75);background:var(--bg);color:var(--t1);font:12px/1.5 ui-monospace,Consolas,monospace;white-space:pre-wrap;word-break:break-all;user-select:text}

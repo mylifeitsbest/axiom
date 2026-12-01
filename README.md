@@ -80,9 +80,11 @@ irm https://raw.githubusercontent.com/mylifeitsbest/axiom/main/install.ps1 | iex
 
 ### Бета-версии
 
-Хотите получать исправления и новинки сразу, не дожидаясь выхода версии? Включите «Система» → «Бета-версии» (Windows и Arch). Бета-версия собирается из каждого изменения, прошедшего проверки, и лежит в пре-релизе [`beta`](https://github.com/mylifeitsbest/axiom/releases/tag/beta). Axiom проверяет её раз в полчаса и предлагает обновиться так же, как с обычной версией. Ошибки в бете возможны, о них пишите в [Issues](https://github.com/mylifeitsbest/axiom/issues). Если выключить переключатель, со следующей обычной версии Axiom вернётся на обычные.
+Бета-тест закрытый, по заявке (Windows и Arch). Подайте её в «Настройки → Система → Бета-тест»: напишите, как с вами связаться, и пару слов о себе. Когда заявку одобрят, Axiom сам включит бета-версии. Бета собирается из каждого изменения, прошедшего проверки, лежит на сервере разработчика и достаётся только одобренным. Axiom проверяет её раз в полчаса и предлагает обновиться так же, как с обычной версией. Ошибки в бете возможны, о них пишите в [Issues](https://github.com/mylifeitsbest/axiom/issues). Если выключить переключатель, со следующей обычной версии Axiom вернётся на обычные.
 
-Сразу поставить бету: на Windows `$env:AXIOM_BETA=1; irm https://raw.githubusercontent.com/mylifeitsbest/axiom/main/install.ps1 | iex`, на Arch `curl -fsSL https://raw.githubusercontent.com/mylifeitsbest/axiom/main/install.sh | sh -s -- --beta` (пакет `axiom-browser-bin` через `pacman -U`, без обновления системы).
+Кто был в бете, пока она была открытой, получит последнюю открытую бету. Она попросит ник в Telegram, чтобы добавить вас в группу бета-тестеров, и вернёт Axiom на обычную версию: на Windows сама, на Arch покажет команду (`curl -fsSL https://raw.githubusercontent.com/mylifeitsbest/axiom/main/install.sh | sh -s -- --stable`).
+
+Поставить бету заново тем, чью заявку одобрили: на Windows `$env:AXIOM_BETA='<ключ>'; irm https://raw.githubusercontent.com/mylifeitsbest/axiom/main/install.ps1 | iex`, на Arch `curl -fsSL https://raw.githubusercontent.com/mylifeitsbest/axiom/main/install.sh | sh -s -- --beta <ключ>`. Команду для Arch с вашим ключом Axiom показывает сам в окошке обновления.
 
 ### Linux одной командой
 

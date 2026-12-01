@@ -72,12 +72,13 @@ pub fn fetch(range: Range) -> Result<Vec<Section>> {
     let changelog = range
         .has_releases()
         .then(|| get(&format!("{}/raw/main/CHANGELOG.md", base_url())));
+    // Изменения бета-сборок — на сервере беты, по ключу одобренной заявки.
     let beta = range.to.is_beta().then(|| {
-        get(&format!(
-            "{}/releases/download/{}/{BETA_NOTES}",
-            base_url(),
-            super::BETA_TAG
-        ))
+        let token = super::beta::token().ok_or_else(|| anyhow!("нет доступа к бете"))?;
+        match super::beta::get(BETA_NOTES, &token, None, 30)? {
+            super::beta::Got::Ok(body) => Ok(String::from_utf8_lossy(&body).into_owned()),
+            super::beta::Got::Denied(_) => Err(anyhow!("нет доступа к бете")),
+        }
     });
     let error = match (&changelog, &beta) {
         (Some(Err(err)), None | Some(Err(_))) | (None, Some(Err(err))) => Some(anyhow!("{err:#}")),

@@ -508,6 +508,10 @@ impl App {
                 self.net.begin_setup();
                 self.push_proxy();
             }
+            UiCmd::ProxySetupCancel => {
+                self.net.cancel_setup();
+                self.push_proxy();
+            }
             UiCmd::WarpLog => self.send(&ToUi::WarpLog {
                 text: self.net.warp_log(),
             }),

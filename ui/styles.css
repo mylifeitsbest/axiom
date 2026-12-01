@@ -670,10 +670,27 @@ kbd{display:inline-grid;place-items:center;min-width:24px;height:22px;padding:0 
 .netc-row{margin-top:10px;cursor:pointer}
 .netc .pm-foot{align-items:center}
 .netc-note{padding-left:8px;color:var(--t3);font-size:calc(var(--fs) - 1.5px)}
-.netc-logs{display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap;margin:6px 2px 0}
-.netc-bar{position:relative;display:block;height:3px;margin:12px 8px 4px;border-radius:2px;background:var(--s2);overflow:hidden}
-.netc-bar::after{content:'';position:absolute;inset:0 auto 0 0;width:35%;border-radius:inherit;background:var(--acc);animation:netBar calc(1.1s*max(var(--k),.5)) ease-in-out infinite}
-@keyframes netBar{from{transform:translateX(-100%)}to{transform:translateX(290%)}}
+/* Заголовок с длинным подзаголовком (шаг установки, ошибка) — значок сверху, а не по центру. */
+.netc .trp-head{align-items:flex-start}
+.netc .trp-t small{line-height:1.38;margin-top:1px}
+.netc-logs{display:flex;justify-content:space-between;gap:4px;margin:8px 2px 0}
+.netc .pm-foot+.netc-logs{margin-top:2px}
+.netc .lnk{white-space:nowrap}
+.netc .lnk:disabled{opacity:.5;pointer-events:none}
+/* Установка — список шагов: сделанный — галочка, текущий — кольцо и таймер, впереди — точка. */
+.netc-steps{display:flex;flex-direction:column;gap:1px;margin:12px 0 0;padding:0;list-style:none}
+.netc-steps li{display:flex;align-items:center;gap:10px;min-height:30px;padding:0 8px;border-radius:calc(var(--r)*.7);color:var(--t3);transition:background-color var(--d2),color var(--d2)}
+.netc-steps li span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.netc-steps em{flex:none;font-style:normal;font-variant-numeric:tabular-nums;font-size:calc(var(--fs) - 1.5px);color:var(--t3)}
+.netc-steps li.done{color:var(--t2)}
+.netc-steps li.now{background:var(--s2);color:var(--t1)}
+.netc-steps li.now em{color:var(--t2)}
+.netc-steps i{flex:none;display:grid;place-items:center;width:16px;height:16px}
+.netc-steps i .i{width:14px;height:14px;color:var(--acc)}
+.netc-steps li:not(.done):not(.now) i::before{content:'';width:5px;height:5px;border-radius:50%;background:var(--s3)}
+.netc-steps li.now i::before{content:'';box-sizing:border-box;width:14px;height:14px;border-radius:50%;border:2px solid color-mix(in oklab,var(--acc) 22%,transparent);border-top-color:var(--acc);animation:spin calc(.8s*max(var(--k),.5)) linear infinite}
+.netc-steps.stop li.now i::before{animation-play-state:paused;opacity:.5}
+.netc-err{margin:10px 8px 0;padding:8px 10px;border-radius:calc(var(--r)*.7);background:color-mix(in oklab,#e5484d 11%,transparent);color:var(--t1);line-height:1.45}
 
 /* ---------- двойной поиск ---------- */
 /* Включён — акцентная подложка (как у переведённой страницы). */

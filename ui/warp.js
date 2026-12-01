@@ -88,53 +88,101 @@ function createWarp(ax) {
   const HEAD = {
     absent: ['WARP от Cloudflare', 'Бесплатный прокси одной кнопкой'],
     unset: ['Свой прокси не задан', 'Впишите его адрес в настройках — или выберите там WARP'],
-    failed: ['WARP не поставился', ''],
-    installing: ['Готовлю WARP…', ''],
-    restarting: ['Подключаю прокси', 'Перезапускаю Axiom — вкладки останутся'],
+    failed: ['WARP не поставился', 'Ничего не сломалось — можно попробовать ещё раз'],
+    installing: ['Готовлю WARP', ''],
+    restarting: ['WARP готов', ''],
     restart: ['Нужен перезапуск', 'Прокси заработает, когда Axiom запустится снова'],
     off: ['Прокси выключен', 'Вкладки идут напрямую'],
-    connecting: ['Прокси включается…', 'Секунду — соединяюсь'],
+    connecting: ['Прокси включается…', 'Соединяюсь и проверяю, что данные идут'],
     up: ['Прокси включён', ''],
     down: ['Прокси не подключается', 'Страницы не откроются, пока он не подключится — или выключите его'],
     // У WARP: Cloudflare молчит. Чаще всего его режет провайдер или другая VPN-программа.
     downWarp: ['WARP не подключается', 'Cloudflare не отвечает: WARP может блокировать провайдер или другая VPN-программа (Clash и т. п.). Пока он не подключится, страницы не откроются — или выключите его'],
   };
-  const STEP = { download: 'Скачиваю usque — клиент WARP (5 МБ)', register: 'Регистрирую бесплатный аккаунт WARP' };
+  // Шаги установки: что видно в списке и что сейчас происходит (подзаголовок).
+  const STEPS = [
+    ['download', 'Скачать клиент WARP', 'Скачиваю клиент WARP с GitHub — 5 МБ'],
+    ['search', 'Найти путь к Cloudflare', 'Многие провайдеры блокируют Cloudflare — пробую разом прямой путь и обходы блокировки'],
+    ['register', 'Зарегистрировать бесплатный аккаунт', 'Регистрирую бесплатный аккаунт WARP'],
+    ['restart', 'Перезапустить Axiom', 'Перезапускаю Axiom — вкладки останутся'],
+  ];
+  // Когда начался текущий шаг: по таймеру у шага видно, что работа идёт, а не зависла.
+  let stepKey = '';
+  let stepAt = 0;
+  let ticker = 0;
+  const curStep = () => (V.state === 'restarting' ? 'restart' : V.state === 'installing' ? (V.step || 'download') : '');
+  const clock = (ms) => {
+    const sec = Math.max(0, Math.floor(ms / 1000));
+    return sec < 60 ? `${sec} с` : `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+  };
+
+  function stepsHtml(now) {
+    // Отменяют — шаг тот же, что был: список замирает, пока поток установки уходит.
+    const active = now === 'cancel' ? stepKey : now;
+    const at = STEPS.findIndex(([k]) => k === active);
+    return `<ol class="netc-steps${now === 'cancel' ? ' stop' : ''}">${STEPS.map(([k, label], i) => {
+      const cls = i < at ? 'done' : i === at ? 'now' : '';
+      const mark = i < at ? icon('check') : '';
+      const extra = i === at && now !== 'cancel' ? `<em data-t>${clock(performance.now() - stepAt)}</em>`
+        : k === 'download' && i > at ? '<em>5 МБ</em>' : '';
+      return `<li class="${cls}"><i>${mark}</i><span>${ax.esc(label)}</span>${extra}</li>`;
+    }).join('')}</ol>`;
+  }
+
+  // Раз в секунду — только цифры таймера: перерисовка окошка заново запускала бы анимации.
+  function tick() {
+    clearInterval(ticker);
+    ticker = 0;
+    if (!curStep() || V.step === 'cancel') return;
+    ticker = setInterval(() => {
+      const t = card.querySelector('[data-t]');
+      if (!cardOpen() || !t) { clearInterval(ticker); ticker = 0; return; }
+      t.textContent = clock(performance.now() - stepAt);
+    }, 1000);
+  }
 
   function fillCard() {
     const s = V.state;
+    const now = curStep();
+    if (now && now !== 'cancel' && now !== stepKey) { stepKey = now; stepAt = performance.now(); }
+    if (!now) stepKey = '';
     const [title, sub] = (s === 'down' && !custom() ? HEAD.downWarp : HEAD[s]) || HEAD.off;
-    const subText = s === 'installing' ? (STEP[V.step] || STEP.download)
-      : s === 'failed' ? (V.error || 'что-то пошло не так')
+    const busy = s === 'installing' || s === 'restarting';
+    const subText = now === 'cancel' ? 'Останавливаю установку…'
+      : busy ? (STEPS.find(([k]) => k === now) || STEPS[0])[2]
       : s === 'up' ? `Вкладки и панель ИИ идут через ${via()}`
       : s === 'connecting' && custom() ? `Через ${via()}`
       : sub;
     const setup = !V.ready && (s === 'absent' || s === 'failed');
-    const busy = s === 'installing' || s === 'restarting';
     card.classList.toggle('bad', s === 'failed' || (V.on && s === 'down'));
+    card.classList.toggle('busy', busy);
     card.innerHTML = `<div class="trp-head"><span class="trp-ic">${icon('net')}</span>
         <span class="trp-t"><b>${ax.esc(title)}</b><small>${ax.esc(subText)}</small></span></div>
-      ${busy ? '<i class="netc-bar"></i>' : ''}
+      ${busy ? stepsHtml(now) : ''}
+      ${s === 'failed' && V.error ? `<p class="netc-err">${ax.esc(V.error)}</p>` : ''}
       ${setup ? (V.supported ? `
-        <div class="netc-list">
+        ${s === 'absent' ? `<div class="netc-list">
           <span>${icon('globe')}Сайты видят адрес Cloudflare, а не ваш</span>
           <span>${icon('download')}Один раз скачается клиент WARP — 5 МБ</span>
           <span>${icon('reload')}Axiom перезапустится, вкладки останутся</span>
-        </div>
+        </div>` : ''}
         <button class="btn primary netc-go" data-net="setup">${s === 'failed' ? 'Попробовать ещё раз' : 'Включить WARP'}</button>
         <p class="netc-fine">Нажимая, вы принимаете <button class="netc-a" data-url="${TERMS}">условия</button> и <button class="netc-a" data-url="${PRIVACY}">политику конфиденциальности</button> Cloudflare</p>`
         : '<p class="netc-text">WARP пока есть только для Windows и Linux на x64 и ARM64.</p>') : ''}
       ${s === 'unset' ? '<button class="btn primary netc-go" data-net="settings">Открыть настройки прокси</button>' : ''}
-      ${!custom() && s !== 'absent' && s !== 'unset' ? `
-        <div class="netc-logs"><button class="lnk" data-net="log">Скопировать журнал WARP</button><button class="lnk" data-net="report">Сообщить о проблеме</button></div>` : ''}
+      ${busy ? `
+        <div class="pm-foot">${s === 'installing' ? `<button class="lnk" data-net="cancel" ${now === 'cancel' ? 'disabled' : ''}>${icon('x')}Отменить</button>` : '<span></span>'}<button class="lnk" data-net="log">${icon('copy')}Скопировать журнал</button></div>` : ''}
       ${V.ready ? `
         <label class="trp-row netc-row"><span class="pm-name">Прокси для всех вкладок</span><input type="checkbox" class="tg" data-net="toggle" ${V.on ? 'checked' : ''} ${s === 'restart' ? 'disabled' : ''}></label>
-        <div class="pm-foot"><span class="netc-note">Локальная сеть — напрямую</span><button class="lnk" data-net="settings">Настройки прокси</button></div>` : ''}`;
+        <div class="pm-foot"><span class="netc-note">Локальная сеть — напрямую</span><button class="lnk" data-net="settings">Настройки прокси</button></div>` : ''}
+      ${!busy && !custom() && s !== 'absent' && s !== 'unset' ? `
+        <div class="netc-logs${V.ready ? '' : ' pm-foot'}"><button class="lnk" data-net="log">${icon('copy')}Скопировать журнал</button><button class="lnk" data-net="report">${icon('chat')}Сообщить о проблеме</button></div>` : ''}`;
   }
 
   // Содержимое поменялось — окошко другой высоты: место и дыра в странице — заново.
   function refresh() {
     fillCard();
+    tick();
     if (!cardOpen() || card.dataset.closing) return;
     place();
     sendHole(holeRect());
@@ -158,6 +206,7 @@ function createWarp(ax) {
     clearTimeout(hideTimer);
     openedAt = performance.now();
     fillCard();
+    tick();
     card.classList.add('on');
     place();
     requestAnimationFrame(() => requestAnimationFrame(() => { if (cardOpen()) sendHole(holeRect()); }));
@@ -180,6 +229,12 @@ function createWarp(ax) {
     // Журнал собирает Rust (строки WARP и DPI-релея, без личного) — придёт warp_log.
     if (e.target.closest('[data-net=log]')) { ax.send({ cmd: 'warp_log' }); return; }
     if (e.target.closest('[data-net=report]')) { close(); ax.report(); return; }
+    if (e.target.closest('[data-net=cancel]')) {
+      V = { ...V, step: 'cancel' };
+      refresh();
+      ax.send({ cmd: 'proxy_setup_cancel' });
+      return;
+    }
     const go = e.target.closest('[data-net=setup]');
     if (go) {
       V = { ...V, state: 'installing', step: 'download', error: null };

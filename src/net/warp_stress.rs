@@ -185,11 +185,11 @@ fn fetch_routes_and_checksum() {
             }
             _ => None,
         };
-        let body = fetch_once(&url, &part, proxy.as_deref(), route, false).unwrap();
+        let body = fetch_once(&url, &part, proxy.as_deref(), route, false, &NEVER).unwrap();
         assert_eq!(hex(&Sha256::digest(&body)), a.sha256, "{}", route.name());
     }
     let wrong = "0".repeat(64);
-    let err = fetch(&url, &part, &wrong, "тест", None).unwrap_err();
+    let err = fetch(&url, &part, &wrong, "тест", None, &NEVER).unwrap_err();
     eprintln!("подменённая сумма → {err}");
     assert!(!part.exists(), ".part не убран");
     let _ = fs::remove_dir_all(&root);
@@ -203,7 +203,7 @@ fn full_install_into_empty_profile() {
     }
     let root = tmp("install");
     let steps = Mutex::new(Vec::new());
-    let r = install(&root, &|s| lock(&steps).push(s));
+    let r = install(&root, &|s| lock(&steps).push(s), &NEVER);
     eprintln!("install → {r:?}, шаги {:?}", lock(&steps));
     eprintln!(
         "warp/: {:?}",
@@ -381,8 +381,72 @@ fn swapped_file_is_named_as_such() {
         "https://github.com/hufrea/byedpi/releases/download/v{CIADPI_VERSION}/{}",
         a.file
     );
-    let err = fetch(&url, &root.join("x.part"), &"0".repeat(64), "ByeDPI", None).unwrap_err();
+    let err = fetch(
+        &url,
+        &root.join("x.part"),
+        &"0".repeat(64),
+        "ByeDPI",
+        None,
+        &NEVER,
+    )
+    .unwrap_err();
     eprintln!("{err}");
     assert!(err.contains("другой файл"), "{err}");
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// Поиск пути к API: все пути проверяются разом и быстро, отмена срабатывает сразу,
+/// ciadpi и curl неответивших путей убираются. `AXIOM_TEST_CIADPI` — путь к ciadpi.
+#[test]
+fn search_checks_all_paths_at_once_and_cancels() {
+    let Some(ci) = std::env::var_os("AXIOM_TEST_CIADPI") else {
+        return;
+    };
+    let root = tmp("search");
+    fs::create_dir_all(dir(&root)).unwrap();
+    fs::copy(&ci, dir(&root).join(CIADPI_EXE)).unwrap();
+    let t = Instant::now();
+    let found = find_routes(&root, &NEVER);
+    let names: Vec<String> = found.iter().map(Found::name).collect();
+    eprintln!("поиск за {:.1} с: {names:?}", t.elapsed().as_secs_f32());
+    assert!(
+        t.elapsed() < SEARCH_TIME + Duration::from_secs(6),
+        "поиск идёт по очереди?"
+    );
+    drop(found);
+    let cancel = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            std::thread::sleep(Duration::from_millis(400));
+            cancel.store(true, Ordering::SeqCst);
+        });
+        let t = Instant::now();
+        drop(find_routes(&root, &cancel));
+        eprintln!("отмена поиска за {:.1} с", t.elapsed().as_secs_f32());
+        assert!(t.elapsed() < Duration::from_secs(4), "отмена не сработала");
+    });
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// Отмена во время скачивания: `install` выходит с `CANCELLED` за секунды.
+#[test]
+fn install_cancels_quickly() {
+    if !net() {
+        return;
+    }
+    let root = tmp("cancel");
+    let cancel = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            std::thread::sleep(Duration::from_millis(300));
+            cancel.store(true, Ordering::SeqCst);
+        });
+        let t = Instant::now();
+        let r = install(&root, &|_| {}, &cancel);
+        eprintln!("install → {r:?} за {:.1} с", t.elapsed().as_secs_f32());
+        assert_eq!(r, Err(CANCELLED.to_string()));
+        assert!(t.elapsed() < Duration::from_secs(4), "отмена не сработала");
+    });
+    assert!(!config(&root).exists());
     let _ = fs::remove_dir_all(&root);
 }

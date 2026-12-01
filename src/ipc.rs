@@ -254,6 +254,8 @@ pub enum UiCmd {
     },
     /// Окошко кнопки: поставить WARP (условия Cloudflare приняты).
     ProxySetup,
+    /// Окошко кнопки: «Отменить» установку WARP.
+    ProxySetupCancel,
     /// Окошко кнопки: «Скопировать журнал WARP».
     WarpLog,
     /// Лист закрытых настроек плавно ушёл: можно показывать страницу под ним.
@@ -1768,6 +1770,10 @@ mod tests {
         assert!(matches!(
             parse(r#"{"cmd":"proxy_setup"}"#),
             Ok(UiCmd::ProxySetup)
+        ));
+        assert!(matches!(
+            parse(r#"{"cmd":"proxy_setup_cancel"}"#),
+            Ok(UiCmd::ProxySetupCancel)
         ));
         // Адреса прокси больше нет: старый интерфейс с ним всё равно сохраняет настройки.
         let save = |extra: &str| {

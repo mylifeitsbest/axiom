@@ -26,7 +26,10 @@ pub mod warp;
 use std::{
     net::{Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock, PoisonError},
+    sync::{
+        Arc, Mutex, OnceLock, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use serde::{Deserialize, Serialize};
@@ -166,6 +169,8 @@ pub enum Reconf {
 enum Setup {
     Idle,
     Running(Step),
+    /// Нажали «Отменить»: ждём, пока поток установки уберёт за собой.
+    Stopping,
     Failed(String),
 }
 
@@ -206,6 +211,8 @@ pub struct TabProxy {
     run: u64,
     tunnel: Tunnel,
     setup: Setup,
+    /// «Отменить» в окошке: поток установки видит флаг и выходит.
+    cancel: Arc<AtomicBool>,
     /// WARP поставлен, Axiom вот-вот перезапустится.
     restarting: bool,
     /// IPv6 внутри туннеля WARP.
@@ -221,7 +228,7 @@ pub struct View<'a> {
     /// `absent`, `installing`, `failed`, `restarting`, `restart`, `off`, `connecting`,
     /// `up` или `down`.
     pub state: &'static str,
-    /// Шаг установки: `download` или `register`.
+    /// Шаг установки: `download`, `search`, `register` или `cancel` (отменяют).
     pub step: Option<&'static str>,
     /// Что пошло не так при установке.
     pub error: Option<&'a str>,
@@ -300,6 +307,7 @@ impl TabProxy {
             run: 0,
             tunnel: Tunnel::Connecting,
             setup: Setup::Idle,
+            cancel: Arc::new(AtomicBool::new(false)),
             restarting: false,
             ipv6: choice.ipv6,
         };
@@ -441,7 +449,9 @@ impl TabProxy {
 
     /// Окошко кнопки: «Включить» — поставить WARP.
     pub fn begin_setup(&mut self) {
-        if !matches!(self.source, Source::Absent) || matches!(self.setup, Setup::Running(_)) {
+        if !matches!(self.source, Source::Absent)
+            || matches!(self.setup, Setup::Running(_) | Setup::Stopping)
+        {
             return;
         }
         if !warp::supported() {
@@ -450,19 +460,32 @@ impl TabProxy {
             return;
         }
         self.setup = Setup::Running(Step::Download);
+        // У каждой установки свой флаг: отмена прежней не задевает новую.
+        self.cancel = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::clone(&self.cancel);
         let (root, events) = (self.root.clone(), self.events.clone());
         let spawned = std::thread::Builder::new()
             .name("axiom-warp-setup".into())
             .spawn(move || {
                 let step = |step| send(&events, WarpEvent::Step(step));
-                let result = warp::install(&root, &step);
-                if let Err(err) = &result {
-                    eprintln!("warp: не поставлен: {err}");
+                let result = warp::install(&root, &step, &cancel);
+                match &result {
+                    Err(err) if err == warp::CANCELLED => eprintln!("warp: установка отменена"),
+                    Err(err) => eprintln!("warp: не поставлен: {err}"),
+                    Ok(()) => {}
                 }
                 send(&events, WarpEvent::Installed(result));
             });
         if let Err(err) = spawned {
             self.setup = Setup::Failed(format!("не удалось начать: {err}"));
+        }
+    }
+
+    /// Окошко кнопки: «Отменить» установку.
+    pub fn cancel_setup(&mut self) {
+        if matches!(self.setup, Setup::Running(_)) {
+            self.cancel.store(true, Ordering::SeqCst);
+            self.setup = Setup::Stopping;
         }
     }
 
@@ -475,7 +498,12 @@ impl TabProxy {
                 After::Show
             }
             WarpEvent::Installed(Err(err)) => {
-                self.setup = Setup::Failed(err);
+                // Отменили — окошко возвращается к «Включить WARP», без ошибки.
+                self.setup = if err == warp::CANCELLED || matches!(self.setup, Setup::Stopping) {
+                    Setup::Idle
+                } else {
+                    Setup::Failed(err)
+                };
                 After::Show
             }
             WarpEvent::Installed(Ok(())) => {
@@ -513,7 +541,7 @@ impl TabProxy {
         let state = match (&self.source, &self.setup) {
             _ if self.restarting => "restarting",
             (Source::Unset, _) => "unset",
-            (Source::Absent, Setup::Running(_)) => "installing",
+            (Source::Absent, Setup::Running(_) | Setup::Stopping) => "installing",
             (Source::Absent, Setup::Failed(_)) => "failed",
             (Source::Absent, Setup::Idle) => "absent",
             _ if self.relay.is_none() => "restart",
@@ -531,7 +559,9 @@ impl TabProxy {
         };
         let (step, error) = match &self.setup {
             Setup::Running(Step::Download) => (Some("download"), None),
+            Setup::Running(Step::Search) => (Some("search"), None),
             Setup::Running(Step::Register) => (Some("register"), None),
+            Setup::Stopping => (Some("cancel"), None),
             Setup::Failed(err) => (None, Some(err.as_str())),
             Setup::Idle => (None, None),
         };

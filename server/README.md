@@ -133,3 +133,10 @@ SHA-256. Пока заявка ждёт, браузер раз в 20 минут 
 `AXIOM_STATS_BETA_UPLOAD` из `/etc/axiom-stats.env`. Его создаёт и печатает
 `deploy.sh`; положите его в секрет репозитория `AXIOM_BETA_UPLOAD_KEY` (Settings →
 Secrets and variables → Actions). Файл пишется рядом и встаёт на место целиком.
+
+## Скачивания с GitHub
+
+Плитка «Скачали с GitHub за всё время» — сумма `download_count` файлов Axiom во всех
+релизах репозитория (API GitHub, раз в час, без токена). Windows-exe качают и
+автообновления, поэтому это скачивания, а не люди. Репозиторий —
+`AXIOM_STATS_REPO` (пусто — не спрашивать GitHub). О людях серверу GitHub ничего не сообщает.

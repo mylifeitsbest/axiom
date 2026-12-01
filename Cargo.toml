@@ -40,6 +40,9 @@ windows = { version = "0.62", features = [
     "Win32_Security",
     "Win32_System_JobObjects",
     "Win32_System_Threading",
+    # Релей прокси: чей сокет подключился (src/net/peer.rs).
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_Networking_WinSock",
 ] }
 windows-core = "0.62"
 windows-registry = "0.100.0"

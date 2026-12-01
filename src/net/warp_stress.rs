@@ -9,7 +9,7 @@
     clippy::manual_repeat_n
 )]
 
-use std::{path::PathBuf, process::Command, time::Duration};
+use std::{net::Ipv4Addr, path::PathBuf, process::Command, time::Duration};
 
 use super::*;
 
@@ -289,4 +289,100 @@ fn sidecar_under_hostile_network() {
         fs::read_to_string(saved_strategy(&root)).ok()
     );
     assert!(after.0.is_empty(), "usque пережил выключение");
+}
+
+/// SOCKS5 с паролем, ведущий напрямую в интернет: как `usque socks`.
+fn auth_socks(user: &'static str, pass: &'static str) -> u16 {
+    use std::{
+        io::{Read, Write},
+        net::{TcpListener, TcpStream, ToSocketAddrs},
+    };
+    let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = l.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for c in l.incoming().flatten() {
+            thread::spawn(move || {
+                let mut c = c;
+                let mut h = [0u8; 2];
+                c.read_exact(&mut h).unwrap();
+                let mut m = vec![0u8; usize::from(h[1])];
+                c.read_exact(&mut m).unwrap();
+                if !m.contains(&2) {
+                    let _ = c.write_all(&[5, 0xff]);
+                    return;
+                }
+                c.write_all(&[5, 2]).unwrap();
+                let mut v = [0u8; 2];
+                c.read_exact(&mut v).unwrap();
+                let mut u = vec![0u8; usize::from(v[1])];
+                c.read_exact(&mut u).unwrap();
+                let mut pl = [0u8; 1];
+                c.read_exact(&mut pl).unwrap();
+                let mut p = vec![0u8; usize::from(pl[0])];
+                c.read_exact(&mut p).unwrap();
+                if u != user.as_bytes() || p != pass.as_bytes() {
+                    let _ = c.write_all(&[1, 1]);
+                    return;
+                }
+                c.write_all(&[1, 0]).unwrap();
+                let mut r = [0u8; 5];
+                c.read_exact(&mut r).unwrap();
+                let mut name = vec![0u8; usize::from(r[4])];
+                c.read_exact(&mut name).unwrap();
+                let mut port = [0u8; 2];
+                c.read_exact(&mut port).unwrap();
+                let host = String::from_utf8(name).unwrap();
+                let addr = (host.as_str(), u16::from_be_bytes(port))
+                    .to_socket_addrs()
+                    .unwrap()
+                    .next()
+                    .unwrap();
+                let s = TcpStream::connect(addr).unwrap();
+                c.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).unwrap();
+                let (mut a, mut b) = (c.try_clone().unwrap(), s.try_clone().unwrap());
+                thread::spawn(move || std::io::copy(&mut a, &mut b));
+                let (mut s, mut c) = (s, c);
+                let _ = std::io::copy(&mut s, &mut c);
+            });
+        }
+    });
+    port
+}
+
+/// Проверка туннеля ходит с паролем из stdin и проходит; с неверным — нет.
+#[test]
+fn probe_uses_stdin_credentials() {
+    if !net() {
+        return;
+    }
+    let port = auth_socks("axiomuser", "s3cretpass");
+    let mut up = Upstream {
+        host: "127.0.0.1".into(),
+        port,
+        auth: Some(("axiomuser".into(), "s3cretpass".into())),
+    };
+    let ok = probe_tunnel(&up);
+    eprintln!("верный пароль: {ok:?}");
+    assert!(ok.is_ok());
+    up.auth = Some(("axiomuser".into(), "wrong".into()));
+    let bad = probe_tunnel(&up);
+    eprintln!("неверный пароль: {bad:?}");
+    assert!(bad.is_err());
+}
+
+#[test]
+fn swapped_file_is_named_as_such() {
+    if !net() {
+        return;
+    }
+    let root = tmp("swap");
+    let a = CIADPI.as_ref().unwrap();
+    let url = format!(
+        "https://github.com/hufrea/byedpi/releases/download/v{CIADPI_VERSION}/{}",
+        a.file
+    );
+    let err = fetch(&url, &root.join("x.part"), &"0".repeat(64), "ByeDPI", None).unwrap_err();
+    eprintln!("{err}");
+    assert!(err.contains("другой файл"), "{err}");
+    let _ = fs::remove_dir_all(&root);
 }

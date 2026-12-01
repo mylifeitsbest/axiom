@@ -123,7 +123,7 @@ function createDownloads(ax) {
   function renderBtn() {
     const active = items.filter(running);
     const asking = items.some((d) => d.ask);
-    btn.hidden = !items.length;
+    setShown(btn, items.length > 0);
     const sized = active.filter((d) => d.total);
     const indeterminate = active.length > 0 && sized.length < active.length;
     btn.classList.toggle('spin', indeterminate);

@@ -39,6 +39,8 @@ input,textarea,select{font:inherit;color:inherit}
 @keyframes rise{from{opacity:0;transform:translateY(4px)}}
 @keyframes fade{from{opacity:0}}
 @keyframes slide{from{opacity:0;transform:translateX(18px)}}
+@keyframes slideOut{to{opacity:0;transform:translateX(18px)}}
+@keyframes popOut{to{opacity:0;transform:scale(.85)}}
 @keyframes spin{to{transform:rotate(360deg)}}
 @keyframes pulse{50%{opacity:.4}}
 
@@ -1208,3 +1210,9 @@ button.trp-row .i{width:15px;height:15px;color:var(--t2)}
 .bmm .tm-i.dir .tm-k{margin-left:12px}
 .bmm .bm-back{color:var(--t2)}
 .bm-empty{padding:8px 12px;color:var(--t3)}
+
+/* Панель ИИ уезжает так же, как выезжала (ui/app.js, renderAi); страница расширяется после. */
+.app.ai-closing .ai{display:flex;animation:slideOut var(--d3) var(--e) both;pointer-events:none}
+.app.ai-closing .resizer{pointer-events:none;opacity:0}
+/* ---------- уход кнопок (ui/motion.js): появление наоборот ---------- */
+.tr.out,.zm.out,.dl.out,.upd.out{animation:popOut var(--d2) var(--e) both;pointer-events:none}

@@ -16,12 +16,13 @@
 //! Linux: Axiom стоит пакетом, обновлять его — дело apt или pacman.
 //! Показываем готовую команду.
 //!
-//! Бета-тест: каждый коммит в main, прошедший CI, собирается в пре-релиз
-//! `beta` (.github/workflows/beta.yml) с номером вида `0.5.4-beta.312`: это 312-й
-//! коммит main, он новее 0.5.4 и старее 0.5.5. `releases/latest` на пре-релиз не
-//! указывает. За ним следит копия, где в настройках включены «Бета-версии»: включить
-//! может любой на Windows и Arch, а сама бета-версия включает их при первом запуске
-//! (её поставили установщиком с --beta). Тогда проверяем оба канала и берём версию новее.
+//! Бета-тест — закрытый, по заявке (см. [`beta`]): каждый коммит в main, прошедший
+//! CI, собирается (.github/workflows/beta.yml) с номером вида `0.5.4-beta.312`: это
+//! 312-й коммит main, он новее 0.5.4 и старее 0.5.5. Сборки лежат на сервере
+//! статистики и достаются только копии с одобренной заявкой (Windows и Arch): она
+//! проверяет оба канала и берёт версию новее. Бета-сборка без одобренной заявки
+//! (бета была открытой, или доступ отозвали) выключает у себя бету и возвращается
+//! на последний выпуск — [`Updater::rollback`].
 
 use std::{
     path::{Path, PathBuf},
@@ -37,6 +38,7 @@ use tao::event_loop::EventLoopProxy;
 
 use crate::events::UserEvent;
 
+pub mod beta;
 mod notes;
 pub use notes::{Range as NotesRange, Section as NotesSection, Which as NotesWhich};
 
@@ -134,8 +136,11 @@ pub fn current_string() -> &'static str {
     &TEXT
 }
 
-/// Команда для Linux, которая ставит последнюю бета-версию.
+/// Команда для Linux, которая ставит последнюю бета-версию: ключ этой копии
+/// подставляет [`Updater::view`].
 const BETA_LINUX_COMMAND: &str = "curl -fsSL https://raw.githubusercontent.com/mylifeitsbest/axiom/main/install.sh | sh -s -- --beta";
+/// Команда для Linux, которая возвращает бета-сборку на последний выпуск.
+const ROLLBACK_LINUX_COMMAND: &str = "curl -fsSL https://raw.githubusercontent.com/mylifeitsbest/axiom/main/install.sh | sh -s -- --stable";
 
 /// Чем обновляется эта копия Axiom. Каждая система использует свои варианты.
 #[allow(dead_code)]
@@ -178,10 +183,18 @@ impl How {
         matches!(self, Self::InPlace | Self::Pacman | Self::Aur)
     }
 
-    /// `beta` — предлагаем бета-версию: на Arch её ставит install.sh --beta.
-    fn command(self, beta: bool) -> &'static str {
+    /// `beta` — предлагаем бета-версию: на Arch её ставит install.sh --beta <ключ>.
+    fn command(self, beta: bool, rollback: bool) -> String {
+        if rollback && self != Self::InPlace {
+            return ROLLBACK_LINUX_COMMAND.into();
+        }
         match self {
-            Self::Pacman | Self::Aur if beta => BETA_LINUX_COMMAND,
+            Self::Pacman | Self::Aur if beta => {
+                return match beta::token() {
+                    Some(token) => format!("{BETA_LINUX_COMMAND} {token}"),
+                    None => BETA_LINUX_COMMAND.into(),
+                };
+            }
             Self::Apt => "sudo apt update && sudo apt install --only-upgrade axiom-browser",
             // В Arch обновляют всю систему сразу: частичное обновление (-Sy) её ломает.
             Self::Pacman => "sudo pacman -Syu",
@@ -191,6 +204,7 @@ impl How {
             }
             Self::InPlace | Self::Manual => "",
         }
+        .into()
     }
 }
 
@@ -261,6 +275,9 @@ pub enum UpdateEvent {
     Downloaded(Result<Downloaded, String>),
     /// Список изменений для «Что нового».
     Notes(NotesWhich, NotesRange, Result<Vec<NotesSection>, String>),
+    /// Решение по заявке на бету: ответ на «Отправить заявку» (`true`), вопрос о
+    /// заявке или отказ сервера отдать бета-сборку (`false`).
+    Beta(Result<beta::Status, String>, bool),
 }
 
 /// Скачанный и проверенный exe новой версии (сам скачивает только Windows).
@@ -288,7 +305,7 @@ pub struct View {
     pub check_error: String,
     pub how: How,
     /// Команда для терминала (apt, pacman).
-    pub command: &'static str,
+    pub command: String,
     /// Страница релиза с описанием изменений.
     pub page: String,
     /// Ответ на «Проверить» в настройках: интерфейс покажет итог.
@@ -303,6 +320,12 @@ pub struct View {
     pub beta_available: bool,
     /// Axiom только что обновился с этой версии: интерфейс предложит «Что нового».
     pub updated_from: Option<String>,
+    /// Заявка на бету этой копии.
+    pub beta_access: beta::Status,
+    /// Бета-сборка возвращается на обычную версию (на Linux — командой `command`).
+    pub rollback: bool,
+    /// Приглашение бывшему бета-тестеру: ник в Telegram для группы бета-тестеров.
+    pub beta_invite: bool,
 }
 
 pub struct Updater {
@@ -320,6 +343,8 @@ pub struct Updater {
     beta: bool,
     /// С какой версии Axiom обновился перед этим запуском.
     updated_from: Option<Version>,
+    /// Бета-сборка возвращается на выпуск.
+    rollback: bool,
 }
 
 impl Updater {
@@ -336,6 +361,7 @@ impl Updater {
             how: How::detect(),
             beta: false,
             updated_from: None,
+            rollback: false,
         }
     }
 
@@ -405,7 +431,7 @@ impl Updater {
         let events = events.clone();
         let beta = self.beta;
         thread::spawn(move || {
-            let latest = fetch_latest(beta).map_err(|e| format!("{e:#}"));
+            let latest = fetch_latest(beta, &events).map_err(|e| format!("{e:#}"));
             let _ = events.send_event(UserEvent::Update(UpdateEvent::Checked(latest, beta)));
         });
         true
@@ -415,6 +441,10 @@ impl Updater {
     pub fn on_checked(&mut self, latest: Result<Version, String>, beta: bool) -> bool {
         if self.phase == Phase::Checking {
             self.phase = Phase::Idle;
+        }
+        if self.rollback {
+            // Возвращаемся на выпуск: новее этой беты ничего не предлагаем.
+            return std::mem::take(&mut self.manual);
         }
         if beta != self.beta {
             // Пока шла проверка, бета-версии включили или выключили:
@@ -456,6 +486,47 @@ impl Updater {
         true
     }
 
+    /// Бета-сборка без доступа к бете возвращается на последний выпуск: Windows —
+    /// скачивает его и перезапускается сама (как обычное обновление, только вниз),
+    /// Arch — показывает команду. `true` — откат только что начат.
+    pub fn rollback(&mut self, events: &EventLoopProxy<UserEvent>) -> bool {
+        if !Version::current().is_beta() {
+            return false;
+        }
+        if self.how != How::InPlace {
+            return !std::mem::replace(&mut self.rollback, true);
+        }
+        if self.rollback && self.phase != Phase::Failed {
+            return false;
+        }
+        if !matches!(self.phase, Phase::Idle | Phase::Failed) {
+            return false;
+        }
+        self.rollback = true;
+        self.latest = None;
+        self.phase = Phase::Downloading;
+        self.received = 0;
+        self.error.clear();
+        let events = events.clone();
+        thread::spawn(move || {
+            let result = fetch_stable()
+                .and_then(|stable| download(stable, &events))
+                .map_err(|e| format!("{e:#}"));
+            let _ = events.send_event(UserEvent::Update(UpdateEvent::Downloaded(result)));
+        });
+        true
+    }
+
+    /// Откат на выпуск начат (или на Linux показана команда).
+    pub fn rolling_back(&self) -> bool {
+        self.rollback
+    }
+
+    /// Откат не удался (нет связи): попробуем снова через полчаса.
+    pub fn rollback_due(&self) -> bool {
+        self.rollback && self.phase == Phase::Failed && Instant::now() >= self.next_check
+    }
+
     pub fn on_progress(&mut self, received: u64) {
         if self.phase == Phase::Downloading {
             self.received = received;
@@ -476,6 +547,9 @@ impl Updater {
             Err(error) => {
                 self.phase = Phase::Failed;
                 self.error = error;
+                if self.rollback {
+                    self.next_check = Instant::now() + RETRY;
+                }
                 false
             }
         }
@@ -495,7 +569,9 @@ impl Updater {
             checked: self.checked,
             check_error: self.check_error.clone(),
             how: self.how,
-            command: self.how.command(self.latest.is_some_and(|v| v.is_beta())),
+            command: self
+                .how
+                .command(self.latest.is_some_and(|v| v.is_beta()), self.rollback),
             page,
             manual,
             busy,
@@ -503,6 +579,9 @@ impl Updater {
             beta_build: Version::current().is_beta(),
             beta_available: self.how.has_beta(),
             updated_from: self.updated_from.map(|v| v.to_string()),
+            beta_access: beta::status(),
+            rollback: self.rollback,
+            beta_invite: beta::invite_open(),
         }
     }
 }
@@ -574,41 +653,36 @@ fn curl_error(out: &std::process::Output) -> anyhow::Error {
 }
 
 /// Самая новая версия: выпуск, а с `beta` — и бета-версия, если она новее.
-/// Один канал не ответил — берём ответ другого.
-fn fetch_latest(beta: bool) -> Result<Version> {
+/// Один канал не ответил — берём ответ другого. Сервер не отдал бету (доступ
+/// отозвали) — об этом приложению событием `Beta`.
+fn fetch_latest(beta: bool, events: &EventLoopProxy<UserEvent>) -> Result<Version> {
     let stable = fetch_stable();
-    if !beta {
+    let Some(token) = beta.then(beta::token).flatten() else {
         return stable;
-    }
-    match (stable, fetch_beta()) {
+    };
+    let beta = fetch_beta(&token).and_then(|got| match got {
+        Ok(version) => Ok(version),
+        Err(status) => {
+            let _ = events.send_event(UserEvent::Update(UpdateEvent::Beta(Ok(status), false)));
+            Err(anyhow!("нет доступа к бете"))
+        }
+    });
+    match (stable, beta) {
         (Ok(stable), Ok(beta)) => Ok(stable.max(beta)),
         (Ok(version), Err(_)) | (Err(_), Ok(version)) => Ok(version),
         (Err(err), Err(_)) => Err(err),
     }
 }
 
-/// Номер последней бета-версии: первая строка файла VERSION пре-релиза `beta`.
-fn fetch_beta() -> Result<Version> {
-    let out = curl()
-        .args([
-            "--fail",
-            "--location",
-            "--max-time",
-            "30",
-            "--max-filesize",
-            "4096",
-        ])
-        .arg(format!(
-            "{}/releases/download/{BETA_TAG}/{VERSION_FILE}",
-            base_url()
-        ))
-        .output()
-        .context("не удалось запустить curl")?;
-    if !out.status.success() {
-        return Err(curl_error(&out));
+/// Номер последней бета-версии: первая строка файла VERSION на сервере беты.
+/// `Err` внутри — сервер не пустил (что решили по заявке).
+fn fetch_beta(token: &str) -> Result<Result<Version, beta::Status>> {
+    match beta::get(VERSION_FILE, token, None, 30)? {
+        beta::Got::Ok(body) => beta_version(&String::from_utf8_lossy(&body))
+            .map(Ok)
+            .ok_or_else(|| anyhow!("сервер не назвал бета-версию")),
+        beta::Got::Denied(status) => Ok(Err(status)),
     }
-    beta_version(&String::from_utf8_lossy(&out.stdout))
-        .ok_or_else(|| anyhow!("GitHub не назвал бета-версию"))
 }
 
 fn beta_version(text: &str) -> Option<Version> {
@@ -650,17 +724,33 @@ fn download(version: Version, events: &EventLoopProxy<UserEvent>) -> Result<Down
         .ok_or_else(|| anyhow!("не найдена папка Axiom"))?;
     let part = dir.join(format!("axiom-{version}.download"));
     let base = format!("{}/releases/download/{}", base_url(), version.tag());
+    // Бета — с сервера беты, по ключу этой копии.
+    let token = if version.is_beta() {
+        Some(beta::token().ok_or_else(|| anyhow!("нет доступа к бете"))?)
+    } else {
+        None
+    };
+    let denied = || anyhow!("нет доступа к бете");
 
-    let sums = curl()
-        .args(["--fail", "--location", "--max-time", "60"])
-        .arg(format!("{base}/{SUMS}"))
-        .output()
-        .context("не удалось запустить curl")?;
-    if !sums.status.success() {
-        return Err(curl_error(&sums).context("контрольные суммы"));
-    }
-    let expected = checksum_for(&String::from_utf8_lossy(&sums.stdout), ASSET)
-        .ok_or_else(|| anyhow!("в {SUMS} нет строки для {ASSET}"))?;
+    let sums = match &token {
+        Some(token) => match beta::get(SUMS, token, None, 60)? {
+            beta::Got::Ok(body) => String::from_utf8_lossy(&body).into_owned(),
+            beta::Got::Denied(_) => return Err(denied()),
+        },
+        None => {
+            let out = curl()
+                .args(["--fail", "--location", "--max-time", "60"])
+                .arg(format!("{base}/{SUMS}"))
+                .output()
+                .context("не удалось запустить curl")?;
+            if !out.status.success() {
+                return Err(curl_error(&out).context("контрольные суммы"));
+            }
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        }
+    };
+    let expected =
+        checksum_for(&sums, ASSET).ok_or_else(|| anyhow!("в {SUMS} нет строки для {ASSET}"))?;
 
     // Сразу видно, можно ли писать в папку (например, Axiom лежит в Program Files).
     fs::File::create(&part).with_context(|| {
@@ -669,6 +759,38 @@ fn download(version: Version, events: &EventLoopProxy<UserEvent>) -> Result<Down
             dir.display()
         )
     })?;
+    if let Some(token) = &token {
+        // Бета: файл целиком одним запросом, прогресс — по размеру файла на диске.
+        let got = {
+            let part = part.clone();
+            let token = token.clone();
+            let progress = events.clone();
+            let worker = thread::spawn(move || beta::get(ASSET, &token, Some(&part), 900));
+            while !worker.is_finished() {
+                let size = fs::metadata(dir.join(format!("axiom-{version}.download")))
+                    .map(|m| m.len())
+                    .unwrap_or(0);
+                let _ = progress.send_event(UserEvent::Update(UpdateEvent::Progress(size)));
+                thread::sleep(Duration::from_millis(250));
+            }
+            worker
+                .join()
+                .map_err(|_| anyhow!("загрузка беты прервалась"))?
+        };
+        let checked = match got {
+            Ok(beta::Got::Ok(_)) => verify(&part, &expected),
+            Ok(beta::Got::Denied(_)) => Err(denied()),
+            Err(err) => Err(err),
+        };
+        if let Err(err) = checked {
+            let _ = fs::remove_file(&part);
+            return Err(err);
+        }
+        return Ok(Downloaded {
+            part,
+            sha256: expected,
+        });
+    }
     let mut child = curl()
         .args(["--fail", "--location", "--retry", "2", "--max-time", "900"])
         .arg("--output")
@@ -1013,10 +1135,14 @@ mod tests {
     fn beta_only_where_builds_exist() {
         assert!(How::InPlace.has_beta() && How::Aur.has_beta() && How::Pacman.has_beta());
         assert!(!How::Apt.has_beta() && !How::Manual.has_beta());
-        assert_eq!(How::Aur.command(true), BETA_LINUX_COMMAND);
-        assert_eq!(How::Pacman.command(true), BETA_LINUX_COMMAND);
-        assert_eq!(How::Pacman.command(false), "sudo pacman -Syu");
-        assert!(How::Apt.command(true).starts_with("sudo apt"));
+        // Ключа нет (заявку не одобрили) — команда без него, install.sh спросит.
+        assert_eq!(How::Aur.command(true, false), BETA_LINUX_COMMAND);
+        assert_eq!(How::Pacman.command(true, false), BETA_LINUX_COMMAND);
+        assert_eq!(How::Pacman.command(false, false), "sudo pacman -Syu");
+        assert!(How::Apt.command(true, false).starts_with("sudo apt"));
+        // Откат бета-сборки на Arch — командой, Windows откатывается сам.
+        assert_eq!(How::Aur.command(true, true), ROLLBACK_LINUX_COMMAND);
+        assert_eq!(How::InPlace.command(false, true), "");
     }
 
     #[test]

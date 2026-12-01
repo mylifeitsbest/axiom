@@ -95,6 +95,11 @@ const ASSETS: &[Asset] = &[
         bytes: include_bytes!("../../ui/answers.js"),
     },
     Asset {
+        path: "/betainvite.js",
+        mime: "text/javascript; charset=utf-8",
+        bytes: include_bytes!("../../ui/betainvite.js"),
+    },
+    Asset {
         path: "/translate.js",
         mime: "text/javascript; charset=utf-8",
         bytes: include_bytes!("../../ui/translate.js"),

@@ -4,15 +4,21 @@
 # Скачивает последний релиз, проверяет SHA256, ставит в %LOCALAPPDATA%\Programs\Axiom
 # (без прав администратора) и запускает Axiom.
 #
-# Бета-версия (каждый коммит в main, до выхода версии):
-#   $env:AXIOM_BETA=1; irm https://raw.githubusercontent.com/mylifeitsbest/axiom/main/install.ps1 | iex
+# Бета-версия (каждый коммит в main, до выхода версии) — по заявке, с ключом копии
+# Axiom, чью заявку одобрили:
+#   $env:AXIOM_BETA='<ключ>'; irm https://raw.githubusercontent.com/mylifeitsbest/axiom/main/install.ps1 | iex
 # Дальше новые бета-версии Axiom предлагает сам.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
 $beta = $env:AXIOM_BETA -and $env:AXIOM_BETA -notin @('0', 'no', 'false')
+if ($beta -and $env:AXIOM_BETA -notmatch '^[0-9a-f]{32}$') {
+    throw 'Бета-версии — по заявке. Подайте её в Axiom: Настройки → Система → «Бета-тест». Когда её одобрят, Axiom включит бету сам.'
+}
+$headers = @{}
 $base = if ($beta) {
-    'https://github.com/mylifeitsbest/axiom/releases/download/beta'
+    $headers['Authorization'] = "Bearer $($env:AXIOM_BETA)"
+    'https://179-254-172-240.sslip.io/b'
 } else {
     'https://github.com/mylifeitsbest/axiom/releases/latest/download'
 }
@@ -24,11 +30,12 @@ try {
     Write-Host $(if ($beta) { 'Скачиваю бета-версию Axiom...' } else { 'Скачиваю Axiom...' })
     # Вместо страницы ошибки GitHub целиком — одна понятная строка.
     function Get-File($url, $out) {
-        try { Invoke-WebRequest $url -OutFile $out -UseBasicParsing }
+        try { Invoke-WebRequest $url -OutFile $out -UseBasicParsing -Headers $headers }
         catch {
             # На 404 GitHub (или прокси) иногда просто рвёт соединение — кода ответа нет.
             $code = [int]$_.Exception.Response.StatusCode
-            if ($beta) { throw "Бета-версия не скачалась: её ещё нет (появляется минут через 20-30 после изменения) или нет связи с GitHub. Попробуйте позже. ($($_.Exception.Message))" }
+            if ($beta -and $code -in 401, 403) { throw 'Сервер беты не пустил с этим ключом: заявку ещё не одобрили или доступ отозван.' }
+            if ($beta) { throw "Бета-версия не скачалась: её ещё нет или нет связи с сервером. Попробуйте позже. ($($_.Exception.Message))" }
             if ($code -eq 404) { throw "Файл не найден на GitHub: $url" }
             throw "Не удалось скачать $url — проверьте интернет или прокси. ($($_.Exception.Message))"
         }
@@ -49,6 +56,14 @@ try {
     $exe = Join-Path $env:LOCALAPPDATA 'Programs\Axiom\axiom.exe'
     if (-not (Test-Path $exe) -or (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower() -ne $actual) {
         throw 'Не удалось заменить axiom.exe. Закройте Axiom и запустите установку ещё раз.'
+    }
+    if ($beta) {
+        # Ключ беты — в профиль Axiom (src/update/beta.rs): иначе бета-сборка без ключа
+        # вернулась бы на обычную версию.
+        $profileDir = Join-Path $env:LOCALAPPDATA 'Axiom\data'
+        New-Item -ItemType Directory -Force -Path $profileDir | Out-Null
+        $json = '{"token":"' + $env:AXIOM_BETA + '","status":"approved"}'
+        [IO.File]::WriteAllText((Join-Path $profileDir 'beta.json'), $json)
     }
     Write-Host "Готово: $exe"
     Write-Host 'Что Axiom отправляет сам и как это выключить: https://github.com/mylifeitsbest/axiom/blob/main/PRIVACY.md'

@@ -110,3 +110,26 @@ journalctl -u axiom-stats -n 50
 Сменить: `sudo AXIOM_STATS_DOMAIN=example.com bash deploy.sh` — но тогда тот же
 адрес нужно прописать в `STATS_URL` в `src/stats.rs` и выпустить новую версию
 браузера.
+
+## Закрытая бета
+
+Бета-версии достаются только по заявке. Человек подаёт её из Axiom («Настройки →
+Система → Бета-тест»): `POST /ba {"t": ключ, "contact", "about", "v", "os", "former"}`.
+Ключ — случайные 32 шестнадцатеричных знака этой копии Axiom; в базе только его
+SHA-256. Пока заявка ждёт, браузер раз в 20 минут спрашивает `POST /bs {"t": ключ}`
+→ `{"status": "pending" | "approved" | "rejected" | "revoked" | "none"}`.
+
+Заявки — на странице `/d/<ключ панели>/beta` (ссылка «Бета» на панели): «Пустить в
+бету», «Отклонить», «Отозвать доступ», «Удалить». `former` — заявку оставил бывший
+бета-тестер открытой беты из приглашения: его ник в Telegram — ссылкой, по ней его
+удобно добавить в группу бета-тестеров.
+
+Сборки лежат в `/var/lib/axiom-stats/beta/` (`AXIOM_STATS_BETA`): `VERSION`,
+`SHA256SUMS.txt`, `NOTES.txt`, `Axiom-windows-x64.exe`, `axiom-linux-x86_64.tar.gz`,
+`axiom-browser-bin-x86_64.pkg.tar.zst`. Браузер берёт их `GET /b/<файл>` с заголовком
+`Authorization: Bearer <ключ>`: без ключа — 401, ключ не одобрен — 403.
+
+Заливает их CI (`.github/workflows/beta.yml`): `PUT /bu/<файл>` с ключом загрузки
+`AXIOM_STATS_BETA_UPLOAD` из `/etc/axiom-stats.env`. Его создаёт и печатает
+`deploy.sh`; положите его в секрет репозитория `AXIOM_BETA_UPLOAD_KEY` (Settings →
+Secrets and variables → Actions). Файл пишется рядом и встаёт на место целиком.

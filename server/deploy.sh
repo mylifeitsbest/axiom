@@ -23,6 +23,12 @@ if [ ! -f /etc/axiom-stats.env ]; then
 	# umask: файл с ключом ни на миг не бывает доступен на чтение другим.
 	(umask 077 && printf 'AXIOM_STATS_KEY=%s\n' "$KEY" >/etc/axiom-stats.env)
 fi
+# Ключ, с которым CI заливает бета-сборки (PUT /bu/…). Тоже один раз: он же лежит
+# в секрете репозитория AXIOM_BETA_UPLOAD_KEY.
+if ! grep -q '^AXIOM_STATS_BETA_UPLOAD=' /etc/axiom-stats.env; then
+	UPLOAD="$(head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 40)"
+	printf 'AXIOM_STATS_BETA_UPLOAD=%s\n' "$UPLOAD" >>/etc/axiom-stats.env
+fi
 install -m 0644 "$SRC/axiom-stats.service" /etc/systemd/system/axiom-stats.service
 
 echo "==> Caddy (HTTPS)"
@@ -57,6 +63,12 @@ KEY="$(grep -oP '(?<=AXIOM_STATS_KEY=).*' /etc/axiom-stats.env)"
 echo
 echo "Готово. Панель (открой в браузере, адрес секретный — никому не давай):"
 echo "  https://$DOMAIN/d/$KEY"
+echo
+UPLOAD="$(grep -oP '(?<=AXIOM_STATS_BETA_UPLOAD=).*' /etc/axiom-stats.env)"
+echo "Заявки на бету: https://$DOMAIN/d/$KEY/beta"
+echo
+echo "Ключ загрузки бета-сборок — в секреты репозитория GitHub (Settings → Secrets → Actions):"
+echo "  AXIOM_BETA_UPLOAD_KEY = $UPLOAD"
 echo
 echo "Браузер шлёт пинги на https://$DOMAIN/p"
 echo "Сертификат Let's Encrypt Caddy возьмёт за 10-30 секунд после старта."

@@ -7,13 +7,15 @@
 //! решения, Axiom раз в 20 минут спрашивает о ней (`POST /bs`). Одобрили — бета
 //! включается сама, ключ идёт в заголовке Authorization за бета-сборками
 //! (`GET /b/<файл>`). Отозвали или отклонили — бета выключается, а бета-сборка
-//! возвращается на обычную версию (см. `Updater::rollback`).
+//! возвращается на обычную версию (см. `Updater::rollback`). Пока заявка ждёт
+//! решения, бета-сборка остаётся (новых, пока не одобрят, не будет): откатись она
+//! на выпуск без закрытой беты — одобрение там увидеть было бы нечем.
 //!
 //! Ключ и решение — в `beta.json` профиля.
 //!
 //! Кто был в бете, пока она была открытой, получает приглашение: окошко просит ник
 //! в Telegram, чтобы добавить человека в группу бета-тестеров. Ник уходит заявкой
-//! с пометкой «был в открытой бете». Откат на выпуск ждёт ответа (или 3 дня).
+//! с пометкой «был в открытой бете». «Не надо» (или 3 дня без ответа) — откат.
 
 use std::{
     io::{Read, Write},
@@ -158,13 +160,22 @@ pub fn invite_shown() {
     });
 }
 
-/// Откат больше не ждёт приглашения: ответили или прошло 3 дня с показа.
-pub fn invite_settled() -> bool {
-    with(|_, s| {
-        !(s.former && !s.invite_done && s.status == Status::None)
-            || (s.invited_at > 0 && now().saturating_sub(s.invited_at) >= INVITE_WAIT)
-    })
-    .unwrap_or(true)
+/// Бета-сборке пора назад на выпуск: доступа к бете нет и ждать его не из чего.
+pub fn rollback_wanted() -> bool {
+    with(|_, s| wants_rollback(s, now())).unwrap_or(true)
+}
+
+fn wants_rollback(s: &Saved, now: u64) -> bool {
+    match s.status {
+        // Заявка ждёт решения — остаёмся: одобрение придёт сюда же.
+        Status::Approved | Status::Pending => false,
+        Status::Rejected | Status::Revoked => true,
+        // Бывшему бета-тестеру сначала приглашение: «Не надо» или 3 дня с показа.
+        Status::None => {
+            !(s.former && !s.invite_done)
+                || (s.invited_at > 0 && now.saturating_sub(s.invited_at) >= INVITE_WAIT)
+        }
+    }
 }
 
 /// «Не надо» в приглашении (или ник отправлен).
@@ -405,6 +416,35 @@ mod tests {
         assert_eq!(status_of(b"nope"), None);
         assert!(valid_token(&"a".repeat(32)));
         assert!(!valid_token("../../etc"));
+    }
+
+    #[test]
+    fn rollback_only_without_hope_of_access() {
+        use Status::*;
+        let now = 10 * INVITE_WAIT;
+        let back = |status, former, invited_at, invite_done| {
+            let s = Saved {
+                token: "a".repeat(32),
+                status,
+                former,
+                invited_at,
+                invite_done,
+            };
+            wants_rollback(&s, now)
+        };
+        // Заявка ждёт решения — ни сразу, ни спустя дни: одобрение придёт сюда же.
+        assert!(!back(Pending, true, 1, true));
+        assert!(!back(Pending, false, 0, false));
+        assert!(!back(Approved, false, 0, false));
+        assert!(back(Rejected, true, 1, true));
+        assert!(back(Revoked, false, 0, false));
+        // Приглашение не показано или показано недавно — ждём ответа.
+        assert!(!back(None, true, 0, false));
+        assert!(!back(None, true, now - 60, false));
+        // «Не надо», 3 дня без ответа или приглашения не было — откат.
+        assert!(back(None, true, now - 60, true));
+        assert!(back(None, true, now - INVITE_WAIT, false));
+        assert!(back(None, false, 0, false));
     }
 
     #[test]

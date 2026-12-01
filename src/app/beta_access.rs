@@ -77,8 +77,9 @@ impl App {
         });
     }
 
-    /// Бета-сборка без доступа к бете возвращается на выпуск. Пока идут загрузки
-    /// файлов, ждём: перезапуск их прервал бы. Вызывается при запуске и по таймеру.
+    /// Бета-сборка без доступа к бете возвращается на выпуск — но не пока заявка
+    /// ждёт решения (см. `beta::rollback_wanted`). Пока идут загрузки файлов, ждём:
+    /// перезапуск их прервал бы. Вызывается при запуске и по таймеру.
     pub(super) fn check_beta_rollback(&mut self) {
         if !Version::current().is_beta() || beta::status() == beta::Status::Approved {
             return;
@@ -86,11 +87,10 @@ impl App {
         if self.settings.beta != Some(false) {
             self.set_beta_setting(false);
         }
-        // Бывшему бета-тестеру сначала приглашение: откат — после ответа (или 3 дней).
         if beta::invite_open() {
             beta::invite_shown();
         }
-        if !beta::invite_settled() {
+        if !beta::rollback_wanted() {
             return;
         }
         if self.updater.rollback_due() || !self.rolling_back() {

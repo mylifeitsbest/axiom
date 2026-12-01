@@ -2,7 +2,8 @@
 // Бета стала закрытой. Кто был в открытой бете, получает приглашение: окошко
 // под кнопкой «Бета-тест» на панели просит ник в Telegram — добавить человека
 // в группу бета-тестеров. Ник проверяет и отправляет Rust (src/update/beta.rs).
-// После ответа бета-сборка возвращается на обычную версию: Windows — сама,
+// Ник отправлен — бета-сборка остаётся, пока заявку не рассмотрят. «Не надо»
+// (или отказ) — бета-сборка возвращается на обычную версию: Windows — сама,
 // на Arch окошко показывает команду (её же — кнопка на панели, пока она нужна).
 function createBetaInvite(ax) {
   const $ = (s, r = document) => r.querySelector(s);
@@ -41,7 +42,7 @@ function createBetaInvite(ax) {
     if (invite()) {
       return `${head}
         <p class="upp-msg">Спасибо, что тестировали Axiom! Бета-версии теперь — для группы бета-тестеров в Telegram.
-          Оставьте свой ник, и мы добавим вас в группу. А пока Axiom вернётся на обычную версию.</p>
+          Оставьте свой ник, и мы добавим вас в группу, а до тех пор останется эта версия. «Не надо» — Axiom вернётся на обычную.</p>
         <div class="biv-field"><input type="text" id="bivNick" maxlength="64" spellcheck="false" autocomplete="off" placeholder="@ваш_ник в Telegram" aria-label="Ник в Telegram"></div>
         <small class="biv-err" id="bivErr" hidden>Не похоже на ник: 5–32 латинские буквы, цифры или _</small>
         <div class="upp-acts"><button class="btn ghost" data-a="no">Не надо</button><button class="btn primary" data-a="send"${sent ? ' disabled' : ''}>${sent ? 'Отправляю…' : 'Отправить'}</button></div>`;

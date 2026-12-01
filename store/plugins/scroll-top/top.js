@@ -31,19 +31,42 @@ root.innerHTML = `<button class="up" title="Наверх" aria-label="Навер
 const up = root.querySelector('.up');
 const down = root.querySelector('.down');
 
-const scrollTo = (top) => window.scrollTo({ top, behavior: reduced.matches ? 'auto' : 'smooth' });
+// Что прокручивается: окно или большой блок внутри страницы. Многие сайты и
+// веб-приложения держат страницу на месте и листают свой контейнер (main,
+// div с overflow: auto) — тогда кнопка работает с ним, а не с окном.
+let box = null;
+const tops = new WeakMap();
+const isPage = (el) => el === document || el === document.documentElement || el === document.body
+  || el === document.scrollingElement;
+// Большой блок: не ниже половины окна и есть куда листать. Карусели, блоки кода
+// и выпадающие списки так не выглядят.
+const big = (el) => el.clientHeight >= innerHeight * 0.5 && el.scrollHeight - el.clientHeight > el.clientHeight * 0.5;
+
+const place = () => {
+  if (box && box.isConnected && big(box)) return { el: box, top: box.scrollTop, max: box.scrollHeight - box.clientHeight, view: box.clientHeight };
+  box = null;
+  const doc = document.scrollingElement || document.documentElement;
+  return { el: null, top: scrollY, max: doc.scrollHeight - innerHeight, view: innerHeight };
+};
+
+const scrollTo = (top) => {
+  const { el } = place();
+  const how = { top, behavior: reduced.matches ? 'auto' : 'smooth' };
+  if (el) el.scrollTo(how);
+  else window.scrollTo(how);
+};
 up.addEventListener('click', () => scrollTo(0));
-down.addEventListener('click', () => scrollTo(document.documentElement.scrollHeight));
+down.addEventListener('click', () => scrollTo(place().max + 1));
 
 let queued = false;
 const update = () => {
   queued = false;
   const doc = document.documentElement;
-  const max = doc.scrollHeight - innerHeight;
+  const { top, max, view } = place();
   // Страница почти не прокручивается — кнопки не нужны.
-  const long = max > innerHeight * 0.5;
-  const showUp = long && scrollY > innerHeight;
-  const showDown = long && settings.down && scrollY < max - innerHeight * 0.5;
+  const long = max > view * 0.5;
+  const showUp = long && top > view;
+  const showDown = long && settings.down && top < max - view * 0.5;
   up.classList.toggle('on', showUp);
   down.classList.toggle('on', showDown);
   host.dataset.side = settings.side === 'left' ? 'left' : 'right';
@@ -57,7 +80,19 @@ const schedule = () => {
   }
 };
 
-addEventListener('scroll', schedule, { passive: true });
+// Прокрутка блоков до окна не всплывает — ловим её на погружении.
+addEventListener('scroll', (e) => {
+  const el = e.target;
+  if (isPage(el)) {
+    // Окно сдвинулось само — значит, листают его.
+    box = null;
+  } else if (el instanceof Element && el.scrollTop !== (tops.get(el) ?? 0) && big(el)) {
+    // Только вертикальная прокрутка большого блока делает его главным.
+    box = el;
+  }
+  if (el instanceof Element) tops.set(el, el.scrollTop);
+  schedule();
+}, { capture: true, passive: true });
 addEventListener('resize', schedule, { passive: true });
 update();
 

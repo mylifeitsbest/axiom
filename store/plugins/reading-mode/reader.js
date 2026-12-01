@@ -182,11 +182,34 @@ const apply = () => {
 
 const close = () => {
   if (!open) return;
-  open.host.remove();
-  document.documentElement.style.overflow = open.overflow;
-  removeEventListener('keydown', open.onKey, true);
+  const { dialog, overflow, onKey } = open;
   open = null;
+  removeEventListener('keydown', onKey, true);
+  try { if (dialog.open) dialog.close(); } catch { /* уже закрыт */ }
+  dialog.remove();
+  document.documentElement.style.overflow = overflow;
 };
+
+// Окно — свой модальный <dialog> в верхнем слое: он выше любого z-index сайта,
+// а модальное окно сайта (вход, «открыть в приложении», просмотр картинки)
+// оказывается под ним и не перехватывает прокрутку. Стили — в атрибуте с
+// !important: правила сайта для dialog их не перебьют.
+const DIALOG = 'position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;'
+  + 'max-width:none!important;max-height:none!important;margin:0!important;padding:0!important;'
+  + 'border:0!important;background:transparent!important;overflow:hidden!important;display:block!important;'
+  + 'opacity:1!important;visibility:visible!important;transform:none!important;filter:none!important;'
+  + 'z-index:2147483647!important;color-scheme:normal!important;';
+
+// Колесо, отменённое сайтом (так делают «замки прокрутки»), — прокручиваем сами.
+const LINE = 40;
+const onWheel = (e) => {
+  e.stopPropagation();
+  if (!open || !e.defaultPrevented || e.ctrlKey) return;
+  const unit = e.deltaMode === 1 ? LINE : e.deltaMode === 2 ? open.wrap.clientHeight : 1;
+  open.wrap.scrollBy({ top: e.deltaY * unit, left: e.deltaX * unit });
+};
+// Остальные события прокрутки и касаний до обработчиков сайта не доходят.
+const stop = (e) => e.stopPropagation();
 
 const show = () => {
   const article = findArticle();
@@ -224,15 +247,36 @@ const show = () => {
   wrap.append(bar, body);
   root.append(wrap);
   bar.querySelector('.close').addEventListener('click', close);
+  wrap.addEventListener('wheel', onWheel, { passive: true });
+  for (const type of ['touchstart', 'touchmove', 'touchend', 'keydown', 'scroll']) {
+    wrap.addEventListener(type, stop, { passive: true });
+  }
   const onKey = (e) => {
     if (e.key !== 'Escape') return;
     e.stopImmediatePropagation();
+    e.preventDefault();
     close();
   };
   addEventListener('keydown', onKey, true);
-  open = { host, wrap, onKey, overflow: document.documentElement.style.overflow };
+  const dialog = document.createElement('dialog');
+  dialog.setAttribute('style', DIALOG);
+  dialog.setAttribute('aria-label', 'Режим чтения');
+  // Esc, который не дошёл до нас (или «назад» на тачпаде), закрывает как надо.
+  dialog.addEventListener('cancel', (e) => {
+    e.preventDefault();
+    close();
+  });
+  dialog.addEventListener('close', close);
+  dialog.append(host);
+  open = { dialog, host, wrap, onKey, overflow: document.documentElement.style.overflow };
   apply();
-  document.documentElement.appendChild(host);
+  document.documentElement.appendChild(dialog);
+  try {
+    dialog.showModal();
+  } catch {
+    // Модально открыть нельзя (так бывает во время перехода) — просто поверх.
+    dialog.setAttribute('open', '');
+  }
   // Прокрутка — только у окна чтения, страница под ним стоит.
   document.documentElement.style.overflow = 'hidden';
   wrap.focus({ preventScroll: true });

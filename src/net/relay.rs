@@ -6,13 +6,17 @@
 //! соединение: напрямую или через прокси человека. Кнопка переключает релей — сразу,
 //! без перезапуска. На Linux так же: одна дорога на обеих системах.
 //!
-//! - Только CONNECT и без логина: движку больше не нужно.
+//! - Только CONNECT и без логина: движку больше не нужно. Пускаем только процессы
+//!   того же пользователя (см. [`super::peer`]): чужой пользователь компьютера через
+//!   релей в WARP не выйдет.
 //! - Имя сайта приходит от движка как есть (atyp=3) и так же уходит прокси: DNS — на
 //!   его стороне. Напрямую имя разрешает система, как и без релея.
 //! - Прокси включён, но не отвечает — соединение не открывается вовсе, а не идёт мимо
 //!   него: страницы не грузятся, пока прокси не оживёт или его не выключат.
 //! - Смена маршрута рвёт все открытые соединения: иначе живые keep-alive ходили бы
 //!   по-старому, и после «Включить» часть сайтов ещё шла бы напрямую.
+//! - Полузакрытие передаётся дальше: сторона, закончившая писать, шлёт FIN, а ответ
+//!   в обратную сторону ещё доходит.
 
 use std::{
     collections::HashMap,
@@ -321,6 +325,10 @@ fn accept_loop(listener: &TcpListener, shared: &Arc<Shared>) {
 }
 
 fn serve(shared: &Shared, mut client: TcpStream) {
+    if !super::peer::allowed(&client) {
+        eprintln!("прокси: соединение от другого пользователя компьютера — отказ");
+        return;
+    }
     let _ = client.set_nodelay(true);
     let _ = client.set_read_timeout(Some(HANDSHAKE));
     let _ = client.set_write_timeout(Some(HANDSHAKE));
@@ -660,30 +668,39 @@ fn http_status(head: &[u8]) -> Option<u16> {
     parts.next()?.parse().ok()
 }
 
-/// Гоняет байты в обе стороны. Закончилось одно направление — закрываем оба:
-/// движку и сайтам полузакрытые соединения не нужны, а повисший поток — лишний.
+/// Гоняет байты в обе стороны. Одна сторона закончила писать (FIN) — передаём FIN
+/// дальше, а обратное направление живёт, пока не закончится само. Ошибка (обрыв,
+/// смена маршрута) — закрываем оба сразу.
 fn pipe(client: &TcpStream, upstream: &TcpStream) {
     for s in [client, upstream] {
         let _ = s.set_read_timeout(None);
         let _ = s.set_write_timeout(None);
     }
-    let (Ok(mut from_client), Ok(mut to_upstream)) = (client.try_clone(), upstream.try_clone())
-    else {
+    let (Ok(from_client), Ok(to_upstream)) = (client.try_clone(), upstream.try_clone()) else {
         return;
     };
     let up = thread::Builder::new()
         .name("axiom-relay-pipe".into())
         .stack_size(128 * 1024)
-        .spawn(move || {
-            let _ = io::copy(&mut from_client, &mut to_upstream);
-            let _ = from_client.shutdown(Shutdown::Both);
-            let _ = to_upstream.shutdown(Shutdown::Both);
-        });
-    let _ = io::copy(&mut &*upstream, &mut &*client);
-    let _ = client.shutdown(Shutdown::Both);
-    let _ = upstream.shutdown(Shutdown::Both);
+        .spawn(move || forward(&from_client, &to_upstream));
+    forward(upstream, client);
     if let Ok(up) = up {
         let _ = up.join();
+    }
+    let _ = client.shutdown(Shutdown::Both);
+    let _ = upstream.shutdown(Shutdown::Both);
+}
+
+/// Одно направление: до конца — и FIN дальше; ошибка — обрыв обоих сокетов.
+fn forward(from: &TcpStream, to: &TcpStream) {
+    match io::copy(&mut &*from, &mut &*to) {
+        Ok(_) => {
+            let _ = to.shutdown(Shutdown::Write);
+        }
+        Err(_) => {
+            let _ = from.shutdown(Shutdown::Both);
+            let _ = to.shutdown(Shutdown::Both);
+        }
     }
 }
 
@@ -1095,3 +1112,7 @@ mod tests {
         assert_eq!(http_status(b"SSH-2.0\r\n\r\n"), None);
     }
 }
+
+#[cfg(test)]
+#[path = "relay_stress.rs"]
+mod stress;

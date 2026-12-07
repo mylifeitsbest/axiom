@@ -2188,12 +2188,22 @@ mod tests {
     #[test]
     fn windows_strategies_try_fake_free_first() {
         let fake = |s: &Strategy| s.args.contains(&"--fake");
-        let first_fake = STRATEGIES.iter().position(fake).expect("fake-стратегии");
         assert!(
-            STRATEGIES[..first_fake].iter().all(|s| !fake(s)),
-            "fake-стратегия стоит раньше стратегии без fake"
+            STRATEGIES.iter().any(|s| !fake(s)),
+            "нет ни одной стратегии без fake"
         );
-        assert!(first_fake > 0, "нет ни одной стратегии без fake");
+        let mut fake_seen = false;
+        for strategy in STRATEGIES {
+            if fake(strategy) {
+                fake_seen = true;
+            } else {
+                assert!(
+                    !fake_seen,
+                    "стратегия без fake стоит после fake: {}",
+                    strategy.name
+                );
+            }
+        }
 
         let mut names: Vec<&str> = STRATEGIES
             .iter()

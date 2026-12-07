@@ -363,7 +363,7 @@ impl App {
                 info: crate::tabs::media::Info::parse(&raw),
             }),
             UserEvent::MiniReady { id, raw } => self.mini_ready(id, &raw),
-            UserEvent::MiniShown { id, serial } => self.mini_shown(id, serial),
+            UserEvent::MiniShown { id, serial, ready } => self.mini_shown(id, serial, ready),
             UserEvent::MiniFrame { id, run } => self.mini_frame(id, run),
             UserEvent::MiniEnded(id) => self.mini_ended(id),
             UserEvent::SleepChecked(id, page) => self.finish_sleep(id, page),

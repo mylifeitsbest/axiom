@@ -79,10 +79,11 @@ pub enum UserEvent {
         id: TabId,
         raw: String,
     },
-    /// Страница нарисовала видео поверх себя (или ждать дольше не стали): остров выезжает.
+    /// Результат подготовки видео для островка.
     MiniShown {
         id: TabId,
         serial: u32,
+        ready: bool,
     },
     /// Кадр выезда или уезда острова с видео; `run` — какого (`tabs::mini::Show::run`).
     MiniFrame {

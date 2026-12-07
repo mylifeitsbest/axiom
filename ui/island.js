@@ -782,7 +782,8 @@ function createIsland(ax) {
   // (на Linux — чёлка вширь, см. `inline`).
   function peek() {
     const m = model();
-    if (!showVideo || !m.tab || m.pip || peeking != null || !isVideo(m.tab.id)) return false;
+    if (!showVideo || !m.tab || m.pip || peeking != null || !isVideo(m.tab.id)
+        || !media.get(m.tab.id)?.canPeek) return false;
     peeking = m.tab.id;
     ax.send({ cmd: 'media', id: peeking, action: 'peek' });
     sync();

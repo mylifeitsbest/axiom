@@ -255,6 +255,10 @@ pub enum UiCmd {
         folder: String,
     },
     #[cfg(windows)]
+    ExtensionInstall {
+        id: String,
+    },
+    #[cfg(windows)]
     ExtensionToggle {
         id: String,
         on: bool,
@@ -634,9 +638,9 @@ fn validate(cmd: &UiCmd) -> Result<(), IpcError> {
         #[cfg(windows)]
         UiCmd::ExtensionLoad { folder } => short(folder, 4096, "extension folder")?,
         #[cfg(windows)]
-        UiCmd::ExtensionToggle { id, .. } | UiCmd::ExtensionRemove { id } => {
-            short(id, 64, "extension id")?
-        }
+        UiCmd::ExtensionToggle { id, .. }
+        | UiCmd::ExtensionRemove { id }
+        | UiCmd::ExtensionInstall { id } => short(id, 64, "extension id")?,
         UiCmd::SaveSettings { settings } => {
             let size = serde_json::to_string(&settings.appearance)?.len();
             if size > MAX_APPEARANCE {
@@ -1004,6 +1008,7 @@ pub enum ToUi<'a> {
     #[cfg(windows)]
     Extensions {
         items: &'a [crate::app::extensions::Entry],
+        catalog: &'a [crate::app::extensions::store::Listing],
         error: Option<&'a str>,
     },
 }

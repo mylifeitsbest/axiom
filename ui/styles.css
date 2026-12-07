@@ -507,6 +507,21 @@ kbd{display:inline-grid;place-items:center;min-width:24px;height:22px;padding:0 
 .card.pad{padding:14px}
 .miss{display:none!important}
 .nothing{padding:40px 0;color:var(--t3);text-align:center}
+.ext-nav,.ext-actions,.ext-toggle{display:flex;align-items:center;gap:8px}
+.ext-nav{margin-bottom:12px}
+.ext-status{padding:10px 0;color:var(--t2)}
+.ext-find{margin-bottom:10px}
+.ext-find input{width:100%}
+.ext-item{gap:16px}
+.ext-item .sl,.ext-toggle{min-width:0}
+.ext-toggle span{overflow:hidden;text-overflow:ellipsis}
+.ext-actions{flex-wrap:wrap;justify-content:flex-end}
+.ext-dev{margin-top:16px;color:var(--t2)}
+.ext-dev summary{cursor:pointer;margin-bottom:8px}
+@media (max-width:640px){
+  .ext-item{align-items:flex-start;flex-direction:column;gap:8px}
+  .ext-actions{justify-content:flex-start}
+}
 .note{display:flex;gap:12px;align-items:flex-start;padding:14px 16px;margin:12px 0;border-radius:calc(var(--r) + 2px);background:color-mix(in oklab,var(--acc) 9%,transparent);color:var(--t2);line-height:1.5}
 .note .i{color:var(--acc);margin-top:2px}
 .hero-card{display:flex;align-items:center;gap:16px;padding:16px}

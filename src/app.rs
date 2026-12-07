@@ -513,8 +513,10 @@ impl App {
             UiCmd::ExtensionsList => self.run_extensions(extensions::Action::List),
             #[cfg(windows)]
             UiCmd::ExtensionLoad { folder } => {
-                self.run_extensions(extensions::Action::Load(folder))
+                self.run_extensions(extensions::Action::Load(folder.into(), None))
             }
+            #[cfg(windows)]
+            UiCmd::ExtensionInstall { id } => self.install_store_extension(id),
             #[cfg(windows)]
             UiCmd::ExtensionToggle { id, on } => {
                 self.run_extensions(extensions::Action::Enable(id, on))

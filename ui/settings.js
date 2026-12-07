@@ -291,17 +291,31 @@ function createPanels(ax) {
         <div class="srow" id="warpCancel" hidden><button class="btn" data-act="warp-cancel">Отменить установку</button></div>
         ${row('IPv6 через WARP', 'Включите, если нужен сайт, доступный только по IPv6.', toggle('data-bkey', 'warp_ipv6'))}
       </div>`,
-      extensions: `<div class="card">
-        <div class="srow" id="extUnavailable" hidden>Расширения Chrome доступны в Axiom для Windows.</div>
+      extensions: `
+        <div class="card" id="extUnavailable" hidden><div class="srow">Магазин расширений доступен в Axiom для Windows.</div></div>
         <div id="extWindows" hidden>
-          <div class="srow col"><label class="sl" for="extFolder"><b>Распакованное расширение Chrome</b><small>Укажите полный путь к папке с manifest.json. WebView2 загружает расширение из этой папки.</small></label>
-            <input id="extFolder" type="text" maxlength="4096" placeholder="Путь к папке" spellcheck="false">
-            <button type="button" class="btn primary" data-act="extension-load">Загрузить расширение</button>
+          <div class="ext-nav" aria-label="Расширения">
+            <button type="button" class="btn primary" data-act="extension-store">${icon('puzzle')} Открыть магазин</button>
+            <button type="button" class="btn" data-act="extension-installed" hidden>Мои расширения</button>
           </div>
-          <div id="extItems"></div>
-          <div class="srow" id="extStatus" role="status" hidden></div>
-        </div>
-      </div>`,
+          <div class="ext-status" id="extStatus" role="status" hidden></div>
+          <div id="extStore" hidden>
+            <div class="ext-find"><input id="extSearch" type="text" inputmode="search" placeholder="Поиск по магазину" aria-label="Поиск по магазину"></div>
+            <div class="card" id="extCatalog"></div>
+          </div>
+          <div id="extInstalled">
+            <div class="card" id="extItems"></div>
+            <details class="ext-dev">
+              <summary>Для разработчиков</summary>
+              <div class="card">
+                <div class="srow col"><label class="sl" for="extFolder"><b>Распакованное расширение</b><small>Укажите путь к папке с manifest.json.</small></label>
+                  <input id="extFolder" type="text" maxlength="4096" placeholder="Путь к папке" spellcheck="false">
+                  <button type="button" class="btn" data-act="extension-load">Загрузить из папки</button>
+                </div>
+              </div>
+            </details>
+          </div>
+        </div>`,
       proxy: `
         <div class="card">
           <div class="srow col" data-kw="прокси proxy warp vpn впн socks socks5 usque masque cloudflare обход блокировок свой"><span class="sl"><b>Через что</b><small id="pxNote"></small></span>
@@ -799,6 +813,7 @@ function createPanels(ax) {
       if (PX.ready && PX.kind === 'warp') ax.send({ cmd: 'proxy', on: el.checked });
       return;
     }
+    if (el.id === 'extSearch') { renderExtensionCatalog(); return; }
     if (el.dataset.extensionToggle) {
       requestExtensions({ cmd: 'extension_toggle', id: el.dataset.extensionToggle, on: el.checked });
       return;
@@ -853,6 +868,16 @@ function createPanels(ax) {
       case 'warp-select': pickProxy('warp'); break;
       case 'warp-terms': ax.send({ cmd: 'new_tab', input: 'https://www.cloudflare.com/application/terms/' }); break;
       case 'warp-privacy': ax.send({ cmd: 'new_tab', input: 'https://www.cloudflare.com/application/privacypolicy/' }); break;
+      case 'extension-store': openExtensionStore(true); break;
+      case 'extension-installed': openExtensionStore(false); break;
+      case 'extension-install':
+        requestExtensions({ cmd: 'extension_install', id: b.dataset.extensionId });
+        break;
+      case 'extension-source': {
+        const item = extensionCatalog.find((item) => item.id === b.dataset.extensionId);
+        if (item) ax.send({ cmd: 'new_tab', input: item.source });
+        break;
+      }
       case 'extension-load': {
         const input = $('#extFolder', sheet);
         if (input.value.trim()) requestExtensions({ cmd: 'extension_load', folder: input.value.trim() });
@@ -1187,6 +1212,7 @@ function createPanels(ax) {
   }
 
   let extensions = null;
+  let extensionCatalog = [];
   let extensionRequest = null;
   function syncExtensions() {
     const platform = ax.system().platform;
@@ -1196,18 +1222,28 @@ function createPanels(ax) {
       requestExtensions({ cmd: 'extensions_list' });
     }
   }
+  function openExtensionStore(open) {
+    $('#extStore', sheet).hidden = !open;
+    $('#extInstalled', sheet).hidden = open;
+    $('[data-act="extension-store"]', sheet).hidden = open;
+    $('[data-act="extension-installed"]', sheet).hidden = !open;
+    if (open) syncExtensions();
+  }
   function requestExtensions(message) {
     if (extensionRequest) return;
-    extensionRequest = message.cmd;
+    extensionRequest = message;
     renderExtensions();
     ax.send(message);
   }
   function onExtensions(message) {
     if (!message.error) {
       extensions = message.items;
-      if (extensionRequest === 'extension_load') $('#extFolder', sheet).value = '';
-    } else if (extensionRequest === 'extensions_list') {
-      extensions = [];
+      extensionCatalog = message.catalog;
+      if (extensionRequest?.cmd === 'extension_load') $('#extFolder', sheet).value = '';
+      if (extensionRequest?.cmd === 'extension_install') {
+        const item = extensionCatalog.find((item) => item.id === extensionRequest.id);
+        if (item?.installed) ax.toast(`Установлено: ${item.name}`);
+      }
     }
     extensionRequest = null;
     renderExtensions(message.error);
@@ -1216,12 +1252,31 @@ function createPanels(ax) {
     const status = $('#extStatus', sheet);
     const busy = !!extensionRequest;
     $('[data-act="extension-load"]', sheet).disabled = busy;
-    $('#extItems', sheet).innerHTML = (extensions || []).map((item) => `<div class="srow">
-      <label><input type="checkbox" class="tg" data-extension-toggle="${esc(item.id)}" ${item.enabled ? 'checked' : ''} ${busy ? 'disabled' : ''}> ${esc(item.name)}</label>
+    $('#extItems', sheet).innerHTML = (extensions || []).map((item) => `<div class="srow ext-installed">
+      <label class="ext-toggle"><input type="checkbox" class="tg" data-extension-toggle="${esc(item.id)}" ${item.enabled ? 'checked' : ''} ${busy ? 'disabled' : ''}> <span>${esc(item.name)}</span></label>
       <button type="button" class="btn" data-act="extension-remove" data-extension-id="${esc(item.id)}" ${busy ? 'disabled' : ''}>Удалить</button>
-    </div>`).join('');
-    status.textContent = error || (busy ? 'Обновляю список расширений…' : extensions?.length === 0 ? 'Расширений пока нет' : '');
+    </div>`).join('') || (extensions ? '<div class="srow">Расширений пока нет</div>' : '');
+    status.textContent = error || (extensionRequest?.cmd === 'extension_install' ? 'Устанавливаю расширение…' : busy ? 'Обновляю список расширений…' : '');
     status.hidden = !status.textContent;
+    renderExtensionCatalog();
+  }
+  function renderExtensionCatalog() {
+    const query = $('#extSearch', sheet).value.trim().toLowerCase();
+    const matches = extensionCatalog.filter(({ name, description }) =>
+      (name + ' ' + description).toLowerCase().includes(query));
+    $('#extCatalog', sheet).innerHTML = matches.map((item) => `<div class="srow ext-item">
+      <div class="sl">
+        <b>${esc(item.name)}</b>
+        <small>${esc(item.description)}</small>
+        <small>${esc(item.access)}</small>
+      </div>
+      <div class="ext-actions">
+        <button type="button" class="lnk" data-act="extension-source" data-extension-id="${esc(item.id)}">Источник</button>
+        <button type="button" class="btn primary" data-act="extension-install" data-extension-id="${esc(item.id)}" ${item.installed || extensionRequest ? 'disabled' : ''}>
+          ${item.installed ? 'Установлено' : extensionRequest?.cmd === 'extension_install' && extensionRequest.id === item.id ? 'Устанавливаю…' : 'Установить'}
+        </button>
+      </div>
+    </div>`).join('') || (query ? '<div class="srow">Расширения не найдены</div>' : '');
   }
 
   function pickProxy(mode) {

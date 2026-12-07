@@ -507,6 +507,9 @@ kbd{display:inline-grid;place-items:center;min-width:24px;height:22px;padding:0 
 .card.pad{padding:14px}
 .miss{display:none!important}
 .nothing{padding:40px 0;color:var(--t3);text-align:center}
+.ext-actions{display:flex;gap:8px;flex-shrink:0}
+.ext-enter{animation:rise var(--d3) var(--e) both}
+.extension-added>.i{animation:updNudge var(--d3) var(--sp) both}
 .ext-nav,.ext-toggle{display:flex;align-items:center;gap:8px}
 .ext-nav{margin-bottom:12px}
 .ext-status{padding:10px 0;color:var(--t2)}

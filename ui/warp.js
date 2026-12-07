@@ -22,6 +22,8 @@ function createWarp(ax) {
   function renderBtn() {
     const s = V.state;
     const on = V.ready && V.on && s !== 'restart';
+    btn.hidden = !custom() && !V.on;
+    if (btn.hidden && cardOpen()) close();
     btn.classList.toggle('on', on);
     btn.classList.toggle('down', on && s === 'down');
     btn.classList.toggle('wait', s === 'installing' || s === 'restarting' || s === 'restart' || (on && s === 'connecting'));
@@ -273,7 +275,7 @@ function createWarp(ax) {
     renderBtn();
     if (cardOpen() && !card.dataset.closing) refresh();
     // Поставили WARP, пока окошко было закрыто, — показать, что идёт перезапуск.
-    if (V.state === 'restarting' && was !== 'restarting') openCard();
+    if (!btn.hidden && V.state === 'restarting' && was !== 'restarting') openCard();
   }
 
   function onLog(m) {

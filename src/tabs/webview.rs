@@ -125,8 +125,7 @@ pub fn build_tab(
 ) -> Result<WebView> {
     // С подменой Referer страница грузится после `identity::install`: иначе первый
     // документ ушёл бы без неё. User-Agent wry ставит ещё до первого запроса.
-    // Плагинам тоже: их скрипты должны встать до первого документа. На Windows —
-    // всегда: запрет на локальную сеть (`local_net`) ставится на готовый webview.
+    // На Windows запрет на локальную сеть ставится на готовый webview.
     let defer = cfg!(windows) || super::identity::defer_load();
 
     let builder = WebViewBuilder::new_with_web_context(context);
@@ -179,6 +178,9 @@ fn tab_builder<'a>(
     // Исходный код (Ctrl+U) открывается только во вкладке, созданной для него браузером:
     // сайты сами на `view-source:` перейти не могут.
     let source = super::tools::is_source(spec.url);
+    let extension = url::Url::parse(spec.url)
+        .ok()
+        .filter(|url| url.scheme() == "chrome-extension");
     let (title_tx, load_tx, open_tx) = (events.clone(), events.clone(), events.clone());
     let nav_tx = events.clone();
     // Для окон, которые откроет страница этой вкладки.
@@ -211,6 +213,12 @@ fn tab_builder<'a>(
             omnibox::is_navigable(&url)
                 || omnibox::take_typed(id, &url)
                 || (source && super::tools::is_source(&url))
+                || extension.as_ref().is_some_and(|origin| {
+                    url::Url::parse(&url).is_ok_and(|target| {
+                        target.scheme() == "chrome-extension"
+                            && target.host_str() == origin.host_str()
+                    })
+                })
                 || (!omnibox::is_page(&url) && super::external::on_navigation(id, &url, &nav_tx))
         })
         .with_document_title_changed_handler(move |title| {

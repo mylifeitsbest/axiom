@@ -1,4 +1,5 @@
 mod crx;
+mod pages;
 pub(crate) mod store;
 
 use std::path::PathBuf;
@@ -26,9 +27,13 @@ use crate::{
 #[derive(Debug)]
 pub(crate) enum Event {
     Listed(Result<Vec<Entry>>),
+    Opened(Result<(String, String)>),
     Changed(Result<()>),
     StorePrepared(Result<store::Package>),
-    StoreInstalled(Result<()>),
+    Loaded {
+        result: Result<(String, PathBuf)>,
+        store: bool,
+    },
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -36,10 +41,12 @@ pub(crate) struct Entry {
     id: String,
     name: String,
     enabled: bool,
+    can_open: bool,
 }
 
 pub(super) enum Action {
     List,
+    Open(String),
     Load(PathBuf, Option<String>),
     Enable(String, bool),
     Remove(String),
@@ -123,12 +130,24 @@ impl super::App {
     }
 
     fn start_extension_action(&self, action: Action) -> Result<()> {
-        let profile = self.extension_host.webview().cast::<ICoreWebView2_13>();
-        // SAFETY: all profile calls and completions run on the WebView2 UI thread.
-        let profile =
-            unsafe { profile.and_then(|view| view.Profile()?.cast::<ICoreWebView2Profile7>()) }
-                .context("Обновите WebView2 Runtime для работы с расширениями")?;
-        start(&profile, action, self.events.clone())
+        let view = self.extension_host.webview().cast::<ICoreWebView2_13>()?;
+        let mut path = PWSTR::null();
+        // SAFETY: the profile belongs to this UI thread; ProfilePath returns owned COM memory.
+        let profile = unsafe {
+            let profile = view.Profile()?;
+            profile.ProfilePath(&mut path)?;
+            profile.cast::<ICoreWebView2Profile7>()
+        };
+        let path = PathBuf::from(take_pwstr(path));
+        let profile = profile.context("Обновите WebView2 Runtime для работы с расширениями")?;
+        start(
+            &profile,
+            action,
+            path,
+            self.paths.root.join("extension-store"),
+            self.extension_folders.clone(),
+            self.events.clone(),
+        )
     }
 
     fn finish_store_install(&mut self, result: Result<()>) {
@@ -157,7 +176,16 @@ impl super::App {
                     });
                 }
             }
-            Event::StoreInstalled(result) => self.finish_store_install(result),
+            Event::Loaded { result, store } => {
+                let result = result.map(|(id, path)| {
+                    self.extension_folders.insert(id, path);
+                });
+                if store {
+                    self.finish_store_install(result);
+                } else {
+                    self.on_extension_list_event(Event::Changed(result));
+                }
+            }
             Event::StorePrepared(Err(error)) => self.finish_store_install(Err(error)),
             event => self.on_extension_list_event(event),
         }
@@ -166,6 +194,18 @@ impl super::App {
     fn on_extension_list_event(&mut self, event: Event) {
         self.extensions_busy = false;
         match event {
+            Event::Opened(Ok((url, name))) => {
+                let existing = self
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.url == url)
+                    .map(|tab| tab.id);
+                let id = existing.unwrap_or_else(|| self.tabs.add(url, name, false, None));
+                self.activate(id);
+            }
+            Event::Opened(Err(error)) => self.send(&ToUi::Toast {
+                text: &format!("{error:#}"),
+            }),
             Event::Changed(Ok(())) => self.run_extensions(Action::List),
             Event::Listed(Ok(items)) => self.send(&ToUi::Extensions {
                 items: &items,
@@ -185,6 +225,9 @@ impl super::App {
 fn start(
     profile: &ICoreWebView2Profile7,
     action: Action,
+    profile_path: PathBuf,
+    managed: PathBuf,
+    folders: std::collections::HashMap<String, PathBuf>,
     events: EventLoopProxy<UserEvent>,
 ) -> Result<()> {
     let notify = move |event| {
@@ -195,22 +238,22 @@ fn start(
             path.is_absolute() && path.join("manifest.json").is_file(),
             "Укажите полный путь к папке с manifest.json"
         );
+        let load_path = path.clone();
         let done = ProfileAddBrowserExtensionCompletedHandler::create(Box::new(
             move |result, extension| {
-                let result = result.context("WebView2 не загрузил расширение");
-                if let Some(expected_id) = expected_id {
-                    let result = result.and_then(|()| {
+                let store = expected_id.is_some();
+                let result = result
+                    .context("WebView2 не загрузил расширение")
+                    .and_then(|()| {
                         let extension = extension.context("WebView2 не вернул расширение")?;
+                        let actual = id(&extension)?;
                         ensure!(
-                            id(&extension)? == expected_id,
+                            expected_id.is_none_or(|expected| actual == expected),
                             "WebView2 изменил идентификатор расширения"
                         );
-                        Ok(())
+                        Ok((actual, load_path))
                     });
-                    notify(Event::StoreInstalled(result));
-                } else {
-                    notify(Event::Changed(result));
-                }
+                notify(Event::Loaded { result, store });
                 Ok(())
             },
         ));
@@ -224,10 +267,30 @@ fn start(
             let list = result
                 .context("WebView2 не вернул список расширений")
                 .and_then(|()| list.context("Список расширений недоступен"));
-            if matches!(action, Action::List) {
-                notify(Event::Listed(list.and_then(|list| entries(&list))));
-            } else if let Err(error) = list.and_then(|list| change(&list, action, &notify)) {
-                notify(Event::Changed(Err(error)));
+            match action {
+                Action::List => {
+                    let pages = pages::Pages::read(profile_path, managed, folders);
+                    notify(Event::Listed(list.and_then(|list| entries(&list, &pages))));
+                }
+                Action::Open(id) => {
+                    let pages = pages::Pages::read(profile_path, managed, folders);
+                    let opened = list.and_then(|list| {
+                        let extension = entries(&list, &pages)?
+                            .into_iter()
+                            .find(|entry| entry.id == id && entry.enabled)
+                            .context("Расширение выключено или удалено")?;
+                        let url = pages
+                            .url(&id)
+                            .context("У расширения нет доступной страницы")?;
+                        Ok((url, extension.name))
+                    });
+                    notify(Event::Opened(opened));
+                }
+                _ => {
+                    if let Err(error) = list.and_then(|list| change(&list, action, &notify)) {
+                        notify(Event::Changed(Err(error)));
+                    }
+                }
             }
             Ok(())
         }));
@@ -264,7 +327,7 @@ fn browser_component(id: &str) -> bool {
     )
 }
 
-fn entries(list: &ICoreWebView2BrowserExtensionList) -> Result<Vec<Entry>> {
+fn entries(list: &ICoreWebView2BrowserExtensionList, pages: &pages::Pages) -> Result<Vec<Entry>> {
     extensions(list)?
         .into_iter()
         .filter_map(|extension| {
@@ -273,12 +336,16 @@ fn entries(list: &ICoreWebView2BrowserExtensionList) -> Result<Vec<Entry>> {
                 Ok(id) => id,
                 Err(error) => return Some(Err(error)),
             };
-            Some(read_entry(&extension, id))
+            Some(read_entry(&extension, id, pages))
         })
         .collect()
 }
 
-fn read_entry(extension: &ICoreWebView2BrowserExtension, id: String) -> Result<Entry> {
+fn read_entry(
+    extension: &ICoreWebView2BrowserExtension,
+    id: String,
+    pages: &pages::Pages,
+) -> Result<Entry> {
     let mut name = PWSTR::null();
     let mut enabled = BOOL::default();
     // SAFETY: both output pointers refer to writable storage.
@@ -286,6 +353,7 @@ fn read_entry(extension: &ICoreWebView2BrowserExtension, id: String) -> Result<E
     let name = take_pwstr(name);
     unsafe { extension.IsEnabled(&mut enabled)? };
     Ok(Entry {
+        can_open: pages.url(&id).is_some(),
         id,
         name,
         enabled: enabled.as_bool(),

@@ -257,7 +257,7 @@ function createPanels(ax) {
           ${row('Кнопки навигации', 'Назад, вперёд, обновить', toggle('data-key', 'showNav'))}
           ${row('Кнопка ИИ', 'Панель открывается и по Ctrl+K', toggle('data-key', 'showAiBtn'))}
           ${row('Панель закладок', 'Под адресной строкой, видна, когда есть закладки. Ctrl+Shift+B', toggle('data-key', 'bookmarksBar'), 'data-kw="закладки избранное bookmarks панель закладок"')}
-          ${row('Кнопка прокси', 'Щит рядом с кнопкой ИИ: WARP от Cloudflare одной кнопкой', toggle('data-key', 'showNetBtn'), 'data-kw="прокси proxy warp vpn впн cloudflare щит обход блокировок"')}
+          ${row('Кнопка прокси', 'Щит рядом с кнопкой ИИ появляется при включённом WARP или выбранном своём прокси', toggle('data-key', 'showNetBtn'), 'data-kw="прокси proxy warp vpn впн cloudflare щит обход блокировок"')}
           ${row('Островок', 'Чёлка сверху: видео на других вкладках и загрузки', toggle('data-key', 'island'), 'id="islRow"')}
           ${row('Видео в островке', 'Навели мышь на чёлку — из неё вылетает видео той вкладки', toggle('data-key', 'islandVideo'), 'id="islVideoRow"')}
           ${row('Кнопка «Видео в окне»', 'В островке: видео в отдельное окошко, его можно таскать и закрыть', toggle('data-key', 'islandPip'), 'id="islPipRow"')}
@@ -323,7 +323,7 @@ function createPanels(ax) {
           <div class="srow" data-kw="добавить сайт напрямую домен"><span class="inline"><input type="text" id="pxBypassIn" placeholder="yandex.ru" spellcheck="false" maxlength="2048"><button class="btn primary" data-act="px-bypass-add">Добавить</button></span></div>
           <div class="ns-list" id="pxBypassList"></div>
         </div>
-        <div class="note">${icon('net')}<span>Включает и выключает щит на панели — сразу, без перезапуска; правый клик по нему показывает, что с прокси. WARP ставится сам по первому нажатию. Через прокси идут вкладки и панель ИИ, а остальные программы на компьютере — напрямую, как и локальная сеть (роутер, localhost). Свой прокси в первый раз подключится после перезапуска Axiom — он произойдёт сам.</span></div>`,
+        <div class="note">${icon('net')}<span>Свой прокси можно переключать щитом на панели. Включить WARP можно в разделе «WARP». Правый клик по щиту показывает состояние подключения. Через прокси идут вкладки и панель ИИ, а остальные программы на компьютере — напрямую, как и локальная сеть (роутер, localhost). Свой прокси в первый раз подключится после перезапуска Axiom — он произойдёт сам.</span></div>`,
       memory: `
         <div class="card">
           ${row('Диспетчер задач', 'Сколько оперативной памяти и процессора занимает каждая вкладка и сам браузер. Там же — усыпить тяжёлую вкладку. Сколько занимает вкладка, видно и при наведении на неё', '<button class="btn" data-act="tasks">Открыть · Shift+Esc</button>', 'data-kw="диспетчер задач память оперативка процессор нагрузка мегабайты тормозит жрёт shift esc"')}
@@ -421,7 +421,7 @@ function createPanels(ax) {
     sheet.classList.remove('searching');
     $('#nothing').hidden = true;
     $('#sscroll').scrollTop = 0;
-    if (s.id === 'extensions') syncExtensions();
+    if (s.id === 'extensions') syncExtensions(true);
     if (s.id === 'warp') syncWarp(sheet);
   }
 
@@ -871,6 +871,9 @@ function createPanels(ax) {
         else input.focus();
         break;
       }
+      case 'extension-open':
+        ax.send({ cmd: 'extension_open', id: b.dataset.extensionId });
+        break;
       case 'extension-remove':
         requestExtensions({ cmd: 'extension_remove', id: b.dataset.extensionId });
         break;
@@ -1170,7 +1173,7 @@ function createPanels(ax) {
       : s === 'installing' ? 'WARP ставится…'
       : s === 'unset' ? 'Впишите адрес своего прокси ниже'
       : s === 'absent' ? 'WARP можно установить в разделе «WARP»'
-      : s === 'failed' ? 'WARP не поставился — нажмите щит, чтобы попробовать ещё раз'
+      : s === 'failed' ? 'Установка WARP не удалась. Повторите её в разделе «WARP».'
       : !PX.on ? 'Выключен: вкладки идут напрямую. Включается щитом на панели'
       : s === 'down' ? 'Включён, но не подключается — страницы не открываются'
       : s === 'up' ? 'Включён и работает'
@@ -1200,11 +1203,11 @@ function createPanels(ax) {
 
   let extensions = null;
   let extensionRequest = null;
-  function syncExtensions() {
+  function syncExtensions(refresh = false) {
     const platform = ax.system().platform;
     $('#extWindows', sheet).hidden = platform !== 'windows';
     $('#extUnavailable', sheet).hidden = !platform || platform === 'windows';
-    if (platform === 'windows' && !extensions && !extensionRequest) {
+    if (platform === 'windows' && (!extensions || refresh) && !extensionRequest) {
       requestExtensions({ cmd: 'extensions_list' });
     } else if (platform === 'windows' && extensions && !extensionRequest) {
       renderExtensions();
@@ -1228,10 +1231,37 @@ function createPanels(ax) {
     const status = $('#extStatus', sheet);
     const busy = !!extensionRequest;
     $('[data-act="extension-load"]', sheet).disabled = busy;
-    $('#extItems', sheet).innerHTML = (extensions || []).map((item) => `<div class="srow ext-installed">
-      <label class="ext-toggle"><input type="checkbox" class="tg" data-extension-toggle="${esc(item.id)}" ${item.enabled ? 'checked' : ''} ${busy ? 'disabled' : ''}> <span>${esc(item.name)}</span></label>
-      <button type="button" class="btn" data-act="extension-remove" data-extension-id="${esc(item.id)}" ${busy ? 'disabled' : ''}>Удалить</button>
-    </div>`).join('') || (extensions ? '<div class="srow">Расширений пока нет</div>' : '');
+    const list = $('#extItems', sheet);
+    const rows = new Map(Array.from(list.querySelectorAll('[data-extension-row]'), (row) => [row.dataset.extensionRow, row]));
+    if (extensions?.length) $('.ext-empty', list)?.remove();
+    for (const item of extensions || []) {
+      let row = rows.get(item.id);
+      if (!row) {
+        row = document.createElement('div');
+        row.className = 'srow ext-installed ext-enter';
+        row.dataset.extensionRow = item.id;
+        row.innerHTML = `
+          <label class="ext-toggle"><input type="checkbox" class="tg" data-extension-toggle="${esc(item.id)}"> <span></span></label>
+          <div class="ext-actions">
+            <button type="button" class="btn" data-act="extension-open" data-extension-id="${esc(item.id)}">Открыть</button>
+            <button type="button" class="btn" data-act="extension-remove" data-extension-id="${esc(item.id)}">Удалить</button>
+          </div>`;
+        list.append(row);
+      }
+      rows.delete(item.id);
+      $('.ext-toggle span', row).textContent = item.name;
+      const control = $('[data-extension-toggle]', row);
+      if (extensionRequest?.cmd !== 'extension_toggle' || extensionRequest.id !== item.id) control.checked = item.enabled;
+      control.disabled = busy;
+      const open = $('[data-act="extension-open"]', row);
+      open.hidden = !item.can_open;
+      open.disabled = busy || !item.enabled;
+      $('[data-act="extension-remove"]', row).disabled = busy;
+    }
+    for (const row of rows.values()) row.remove();
+    if (extensions?.length === 0 && !$('.ext-empty', list)) {
+      list.insertAdjacentHTML('beforeend', '<div class="srow ext-empty">Расширений пока нет</div>');
+    }
     status.textContent = error || (busy ? 'Обновляю список расширений…' : '');
     status.hidden = !status.textContent;
   }

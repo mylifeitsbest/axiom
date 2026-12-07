@@ -872,7 +872,7 @@ function createPanels(ax) {
         break;
       }
       case 'extension-open':
-        ax.send({ cmd: 'extension_open', id: b.dataset.extensionId });
+        ax.openExtension(b.dataset.extensionId);
         break;
       case 'extension-remove':
         requestExtensions({ cmd: 'extension_remove', id: b.dataset.extensionId });

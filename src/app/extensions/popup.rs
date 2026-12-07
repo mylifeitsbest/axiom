@@ -1,0 +1,214 @@
+use anyhow::{Context, Result};
+use tao::{
+    dpi::{LogicalPosition, LogicalSize},
+    event_loop::EventLoopProxy,
+    window::Window,
+};
+use url::Url;
+use webview2_com::FocusChangedEventHandler;
+use wry::{
+    NewWindowResponse, Rect, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows,
+    WebViewExtWindows,
+};
+
+use crate::{
+    events::UserEvent,
+    ipc,
+    tabs::{
+        local_net, popups,
+        webview::{self, Look},
+    },
+};
+
+use super::Event;
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Request {
+    pub(super) anchor: ipc::Rect,
+    pub(super) token: u64,
+}
+
+#[derive(Debug)]
+pub(crate) enum Change {
+    Resize(u64, f64, f64),
+    Close(u64),
+}
+
+pub(crate) struct Popup {
+    pub(super) id: String,
+    pub(super) request: Request,
+    webview: WebView,
+}
+
+// Popup documents normally size their body for an extension action, not an entire tab.
+// Measure their content in CSS pixels and keep the result within our native bounds.
+const SIZING: &str = r#"
+addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') window.ipc.postMessage('close');
+}, true);
+addEventListener('DOMContentLoaded', () => {
+  let timer = 0;
+  let previous = '';
+  const update = () => {
+    timer = 0;
+    const body = document.body;
+    if (!body) return;
+    const box = body.getBoundingClientRect();
+    let right = box.right;
+    let bottom = 0;
+    for (const child of body.children) {
+      const bounds = child.getBoundingClientRect();
+      if (bounds.width && bounds.height) {
+        right = Math.max(right, bounds.right, bounds.left + child.scrollWidth);
+        bottom = Math.max(bottom, bounds.bottom);
+      }
+    }
+    const width = Math.ceil(Math.max(right, body.scrollWidth + box.left) + Math.max(0, box.left));
+    const height = Math.ceil(Math.max(bottom, box.top + body.scrollHeight) + Math.max(0, box.top));
+    const message = JSON.stringify([width, height]);
+    if (previous !== message) {
+      previous = message;
+      window.ipc.postMessage(message);
+    }
+  };
+  const schedule = () => { if (!timer) timer = setTimeout(update, 75); };
+  const observer = new ResizeObserver(schedule);
+  observer.observe(document.body);
+  new MutationObserver(schedule).observe(document.body, {subtree: true, childList: true, attributes: true});
+  addEventListener('load', schedule);
+  schedule();
+});
+"#;
+
+impl Popup {
+    pub(super) fn build(
+        window: &Window,
+        context: &mut WebContext,
+        events: &EventLoopProxy<UserEvent>,
+        look: Look,
+        request: Request,
+        url: &str,
+    ) -> Result<Self> {
+        let origin = Url::parse(url)?;
+        let id = origin
+            .host_str()
+            .context("У расширения нет идентификатора")?
+            .to_owned();
+        let token = request.token;
+        let nav_id = id.clone();
+        let ipc_id = id.clone();
+        let nav_events = events.clone();
+        let link_events = events.clone();
+        let ipc_events = events.clone();
+        let builder = WebViewBuilder::new_with_web_context(context)
+            .with_browser_extensions_enabled(true)
+            .with_bounds(bounds(window, request.anchor, 380.0, 360.0))
+            .with_visible(true)
+            .with_focused(false)
+            .with_hotkeys_zoom(false)
+            .with_initialization_script(SIZING)
+            .with_navigation_handler(move |url| {
+                if same_extension(&url, &nav_id) {
+                    return true;
+                }
+                external_link(&nav_events, token, url);
+                false
+            })
+            .with_new_window_req_handler(move |url, _| {
+                if popups::allowed(&url) {
+                    external_link(&link_events, token, url);
+                }
+                NewWindowResponse::Deny
+            })
+            .with_ipc_handler(move |request| {
+                if !same_extension(&request.uri().to_string(), &ipc_id) {
+                    return;
+                }
+                let body = request.into_body();
+                let change = if body == "close" {
+                    Change::Close(token)
+                } else if body.len() <= 80
+                    && let Ok([w, h]) = serde_json::from_str::<[f64; 2]>(&body)
+                    && w.is_finite()
+                    && h.is_finite()
+                {
+                    Change::Resize(token, w, h)
+                } else {
+                    return;
+                };
+                let _ = ipc_events.send_event(UserEvent::Extensions(Event::Popup(change)));
+            });
+        let webview = webview::build_child(webview::styled(builder, look), window)?;
+        local_net::install(&webview);
+        popups::install(&webview);
+
+        let focus_events = events.clone();
+        let lost = FocusChangedEventHandler::create(Box::new(move |_, _| {
+            let _ =
+                focus_events.send_event(UserEvent::Extensions(Event::Popup(Change::Close(token))));
+            Ok(())
+        }));
+        let mut handler_token = 0;
+        // SAFETY: this controller belongs to this webview on the UI thread.
+        unsafe {
+            webview
+                .controller()
+                .add_LostFocus(&lost, &mut handler_token)?
+        };
+        webview.load_url(url)?;
+        webview::raise(&webview);
+        if !webview::test_mode() {
+            webview.focus()?;
+        }
+        Ok(Self {
+            id,
+            request,
+            webview,
+        })
+    }
+
+    pub(super) fn resize(&self, window: &Window, width: f64, height: f64) {
+        webview::set_bounds(
+            &self.webview,
+            bounds(window, self.request.anchor, width, height),
+        );
+        webview::raise(&self.webview);
+    }
+}
+
+fn same_extension(raw: &str, id: &str) -> bool {
+    Url::parse(raw)
+        .is_ok_and(|url| url.scheme() == "chrome-extension" && url.host_str() == Some(id))
+}
+
+fn external_link(events: &EventLoopProxy<UserEvent>, token: u64, url: String) {
+    if Url::parse(&url).is_ok_and(|url| matches!(url.scheme(), "http" | "https")) {
+        let _ = events.send_event(UserEvent::Extensions(Event::Popup(Change::Close(token))));
+        let _ = events.send_event(UserEvent::OpenTab {
+            url,
+            ai: false,
+            from: None,
+        });
+    }
+}
+
+fn bounds(window: &Window, anchor: ipc::Rect, width: f64, height: f64) -> Rect {
+    let area = window.inner_size().to_logical::<f64>(window.scale_factor());
+    let top = anchor.y + anchor.h + 6.0;
+    let below = (area.height - top - 8.0).max(1.0);
+    let above = (anchor.y - 14.0).max(1.0);
+    let open_up = below < height && above > below;
+    let available_height = if open_up { above } else { below };
+    let width = width.clamp(220.0, 800.0).min((area.width - 16.0).max(1.0));
+    let height = height.clamp(96.0, 700.0).min(available_height);
+    let left = (anchor.x + anchor.w - width).clamp(8.0, (area.width - width - 8.0).max(8.0));
+    let y = if open_up {
+        (anchor.y - height - 6.0).max(8.0)
+    } else {
+        top
+    };
+    Rect {
+        position: LogicalPosition::new(left, y).into(),
+        size: LogicalSize::new(width, height).into(),
+    }
+}

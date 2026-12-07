@@ -253,7 +253,10 @@ pub enum UiCmd {
     #[cfg(windows)]
     ExtensionOpen {
         id: String,
+        anchor: Option<Rect>,
     },
+    #[cfg(windows)]
+    ExtensionPopupClose,
     #[cfg(windows)]
     ExtensionLoad {
         folder: String,
@@ -644,11 +647,17 @@ fn validate(cmd: &UiCmd) -> Result<(), IpcError> {
             }
         }
         #[cfg(windows)]
+        UiCmd::ExtensionOpen { id, anchor } => {
+            short(id, 64, "extension id")?;
+            if let Some(rect) = anchor {
+                rect.validate()?;
+            }
+        }
+        #[cfg(windows)]
         UiCmd::ExtensionLoad { folder } => short(folder, 4096, "extension folder")?,
         #[cfg(windows)]
         UiCmd::ExtensionToggle { id, .. }
         | UiCmd::ExtensionRemove { id }
-        | UiCmd::ExtensionOpen { id }
         | UiCmd::ExtensionInstall { id } => short(id, 64, "extension id")?,
         UiCmd::SaveSettings { settings } => {
             let size = serde_json::to_string(&settings.appearance)?.len();
@@ -1014,6 +1023,10 @@ pub enum ToUi<'a> {
     },
     /// Замер для диспетчера задач: ответ на `tasks`.
     Tasks(crate::taskman::View),
+    #[cfg(windows)]
+    ExtensionPopup {
+        id: Option<&'a str>,
+    },
     #[cfg(windows)]
     ExtensionInstallState {
         busy: bool,

@@ -84,6 +84,10 @@ pub struct App {
     extension_install: Option<extensions::store::Package>,
     #[cfg(windows)]
     extension_folders: std::collections::HashMap<String, std::path::PathBuf>,
+    #[cfg(windows)]
+    extension_popup: Option<extensions::popup::Popup>,
+    #[cfg(windows)]
+    extension_popup_token: u64,
     context: WebContext,
     window: Window,
     events: EventLoopProxy<UserEvent>,
@@ -257,6 +261,10 @@ impl App {
             extension_install: None,
             #[cfg(windows)]
             extension_folders: std::collections::HashMap::new(),
+            #[cfg(windows)]
+            extension_popup: None,
+            #[cfg(windows)]
+            extension_popup_token: 0,
             context,
             window,
             events,
@@ -522,7 +530,9 @@ impl App {
             #[cfg(windows)]
             UiCmd::ExtensionsList => self.run_extensions(extensions::Action::List),
             #[cfg(windows)]
-            UiCmd::ExtensionOpen { id } => self.run_extensions(extensions::Action::Open(id)),
+            UiCmd::ExtensionOpen { id, anchor } => self.open_extension(id, anchor),
+            #[cfg(windows)]
+            UiCmd::ExtensionPopupClose => self.close_extension_popup(),
             #[cfg(windows)]
             UiCmd::ExtensionLoad { folder } => {
                 self.run_extensions(extensions::Action::Load(folder.into(), None))
@@ -867,6 +877,8 @@ impl App {
     }
 
     fn activate(&mut self, id: TabId) {
+        #[cfg(windows)]
+        self.close_extension_popup();
         if self.mini.as_ref().is_some_and(|s| s.id == id) {
             self.mini_finish(id);
         }
@@ -1847,6 +1859,10 @@ impl App {
 
     /// Окно интерфейса поверх контента открылось или закрылось.
     fn set_overlay(&mut self, open: bool) {
+        #[cfg(windows)]
+        if open {
+            self.close_extension_popup();
+        }
         self.overlay = open;
         if open && let Some(show) = &self.mini {
             show.stop();
@@ -1894,6 +1910,8 @@ impl App {
     }
 
     pub fn on_resize(&mut self) {
+        #[cfg(windows)]
+        self.close_extension_popup();
         tab_webview::fill_window(&self.ui, full_bounds(&self.window));
         // Окно разворачивается на монитор не сразу, а размер монитора может смениться.
         if self.fullscreen.is_on() {

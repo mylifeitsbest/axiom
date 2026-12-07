@@ -1,3 +1,5 @@
+pub(crate) mod store;
+
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, ensure};
@@ -24,6 +26,7 @@ use crate::{
 pub(crate) enum Event {
     Listed(Result<Vec<Entry>>),
     Changed(Result<()>),
+    StorePrepared(Result<store::Package>),
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -35,7 +38,7 @@ pub(crate) struct Entry {
 
 pub(super) enum Action {
     List,
-    Load(String),
+    Load(PathBuf, Option<store::Package>),
     Enable(String, bool),
     Remove(String),
 }
@@ -49,6 +52,23 @@ pub(super) fn build_host(window: &Window, context: &mut WebContext, look: Look) 
 }
 
 impl super::App {
+    pub(super) fn install_store_extension(&mut self, id: String) {
+        if self.extensions_busy {
+            return;
+        }
+        let root = self.paths.root.clone();
+        let events = self.events.clone();
+        match std::thread::Builder::new()
+            .name("axiom-extension-store".into())
+            .spawn(move || {
+                let result = store::prepare(&root, &id);
+                let _ = events.send_event(UserEvent::Extensions(Event::StorePrepared(result)));
+            }) {
+            Ok(_) => self.extensions_busy = true,
+            Err(error) => self.on_extensions(Event::Changed(Err(error.into()))),
+        }
+    }
+
     pub(super) fn run_extensions(&mut self, action: Action) {
         if self.extensions_busy {
             return;
@@ -70,14 +90,21 @@ impl super::App {
     pub(super) fn on_extensions(&mut self, event: Event) {
         self.extensions_busy = false;
         match event {
+            Event::StorePrepared(Ok(package)) => {
+                self.run_extensions(Action::Load(package.folder.clone(), Some(package)));
+            }
             Event::Changed(Ok(())) => self.run_extensions(Action::List),
             Event::Listed(Ok(items)) => self.send(&ToUi::Extensions {
                 items: &items,
+                catalog: &store::catalog(&self.paths.root, &items),
                 error: None,
             }),
-            Event::Changed(Err(error)) | Event::Listed(Err(error)) => {
+            Event::Changed(Err(error))
+            | Event::Listed(Err(error))
+            | Event::StorePrepared(Err(error)) => {
                 self.send(&ToUi::Extensions {
                     items: &[],
+                    catalog: &[],
                     error: Some(&format!("{error:#}")),
                 });
             }
@@ -93,19 +120,26 @@ fn start(
     let notify = move |event| {
         let _ = events.send_event(UserEvent::Extensions(event));
     };
-    if let Action::Load(folder) = action {
-        let path = PathBuf::from(folder);
+    if let Action::Load(path, package) = action {
         ensure!(
             path.is_absolute() && path.join("manifest.json").is_file(),
             "Укажите полный путь к папке с manifest.json"
         );
-        let done =
-            ProfileAddBrowserExtensionCompletedHandler::create(Box::new(move |result, _| {
-                notify(Event::Changed(
-                    result.context("WebView2 не загрузил расширение"),
-                ));
+        let done = ProfileAddBrowserExtensionCompletedHandler::create(Box::new(
+            move |result, extension| {
+                let result = result
+                    .context("WebView2 не загрузил расширение")
+                    .and_then(|()| {
+                        if let Some(package) = package {
+                            let extension = extension.context("WebView2 не вернул расширение")?;
+                            package.registered(&id(&extension)?)?;
+                        }
+                        Ok(())
+                    });
+                notify(Event::Changed(result));
                 Ok(())
-            }));
+            },
+        ));
         // SAFETY: the profile and path are valid for the duration of this call.
         unsafe { profile.AddBrowserExtension(&HSTRING::from(path.as_path()), &done)? };
         return Ok(());

@@ -29,6 +29,7 @@ url = "2.5.9"
 wry = { version = "0.57.3", features = ["devtools"] }
 
 [target.'cfg(windows)'.dependencies]
+tempfile = "3.27.0"
 # Та же версия, что использует wry: нужна для перехвата горячих клавиш внутри страниц.
 webview2-com = "0.39"
 # Поток в памяти для снимка страницы (CapturePreview); те же версия и возможности, что у wry.
@@ -46,6 +47,7 @@ windows = { version = "0.62", features = [
 ] }
 windows-core = "0.62"
 windows-registry = "0.100.0"
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Linux: фильтры — в формат блокировщиков Safari, его WebKitGTK компилирует сам.

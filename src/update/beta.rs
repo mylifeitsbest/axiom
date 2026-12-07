@@ -387,7 +387,15 @@ pub(super) enum Got {
 #[cfg(windows)]
 pub(super) fn get(name: &str, token: &str, out: Option<&Path>, max_time: u32) -> Result<Got> {
     let url = endpoint(&format!("b/{name}")).ok_or_else(|| anyhow!("бета в отладочной сборке"))?;
-    let mut response = super::winhttp::Response::get(&url, false, Some(token), max_time)?;
+    let mut response = match super::winhttp::Response::get(&url, false, Some(token), max_time) {
+        Ok(response) => response,
+        // WinHTTP не достучался — тот же запрос через curl.exe, если он есть.
+        Err(err) if super::has_curl() => {
+            return get_curl(&url, token, out, max_time)
+                .map_err(|e| e.context(format!("WinHTTP: {err:#}")));
+        }
+        Err(err) => return Err(err),
+    };
     match response.status {
         200 => match out {
             Some(path) => {
@@ -404,11 +412,15 @@ pub(super) fn get(name: &str, token: &str, out: Option<&Path>, max_time: u32) ->
     }
 }
 
-/// `GET /b/<имя>` с ключом в заголовке (через stdin curl, а не в командной строке:
-/// её видят другие программы). С `out` — файл пишется туда, а не в память.
 #[cfg(not(windows))]
 pub(super) fn get(name: &str, token: &str, out: Option<&Path>, max_time: u32) -> Result<Got> {
     let url = endpoint(&format!("b/{name}")).ok_or_else(|| anyhow!("бета в отладочной сборке"))?;
+    get_curl(&url, token, out, max_time)
+}
+
+/// `GET /b/<имя>` с ключом в заголовке (через stdin curl, а не в командной строке:
+/// её видят другие программы). С `out` — файл пишется туда, а не в память.
+fn get_curl(url: &str, token: &str, out: Option<&Path>, max_time: u32) -> Result<Got> {
     let mut cmd = crate::stats::curl();
     cmd.args(["--max-time", &max_time.to_string(), "--config", "-"])
         .args(["--write-out", "\n%{http_code}"]);
@@ -417,7 +429,7 @@ pub(super) fn get(name: &str, token: &str, out: Option<&Path>, max_time: u32) ->
         None => cmd.args(["--max-filesize", "1048576"]),
     };
     let mut child = cmd
-        .arg(&url)
+        .arg(url)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()

@@ -3,7 +3,8 @@
 //! Номер последней версии берём из перенаправления `releases/latest` →
 //! `releases/tag/vX.Y.Z`: это обычная страница GitHub, а не API, поэтому лимита
 //! запросов нет, и кроме номера версии ничего не скачивается. На Windows
-//! обновления используют WinHTTP, на Linux — системный `curl`.
+//! обновления используют WinHTTP (он есть и в Windows 8, где нет `curl.exe`), а если
+//! WinHTTP не достучался — системный `curl.exe`; на Linux — системный `curl`.
 //!
 //! Windows: новый exe скачивается рядом с текущим, сверяется с SHA256SUMS.txt
 //! релиза и встаёт на его место. Работающий exe можно переименовать, но нельзя
@@ -399,8 +400,16 @@ impl Updater {
             return false;
         }
         self.beta = beta;
-        if beta && matches!(self.how, How::Aur | How::Pacman) {
-            self.rollback = false;
+        // Заявку одобрили — откат на выпуск больше не нужен. Тот, что не удался (нет
+        // связи, папка только для чтения), сам больше не повторится — снимаем и его,
+        // иначе проверка выбрасывала бы каждую найденную версию.
+        if beta
+            && !matches!(self.phase, Phase::Downloading | Phase::Restarting)
+            && std::mem::take(&mut self.rollback)
+            && self.phase == Phase::Failed
+        {
+            self.phase = Phase::Idle;
+            self.error.clear();
         }
         self.latest = None;
         self.checked = Checked::Never;
@@ -447,7 +456,9 @@ impl Updater {
             self.phase = Phase::Idle;
         }
         if self.rollback {
-            // Возвращаемся на выпуск: новее этой беты ничего не предлагаем.
+            // Возвращаемся на выпуск: новее этой беты ничего не предлагаем. И не
+            // спрашиваем GitHub на каждом тике (раз в 30 с), пока откат не кончится.
+            self.next_check = Instant::now() + RETRY;
             return std::mem::take(&mut self.manual);
         }
         if beta != self.beta {
@@ -604,18 +615,32 @@ fn base_url() -> String {
     REPO.to_string()
 }
 
+#[cfg(windows)]
+const NULL_DEVICE: &str = "NUL";
 #[cfg(not(windows))]
 const NULL_DEVICE: &str = "/dev/null";
+
+/// Системный curl.exe (Windows 10 1803 и новее). Полный путь: чужой curl.exe из
+/// текущей папки или PATH не подставится.
+#[cfg(windows)]
+fn curl_exe() -> PathBuf {
+    std::env::var_os("SystemRoot")
+        .map(|root| PathBuf::from(root).join(r"System32\curl.exe"))
+        .unwrap_or_else(|| PathBuf::from("curl.exe"))
+}
+
+/// Есть ли curl.exe — запасной путь, если WinHTTP не достучался (системный прокси
+/// WinHTTP, защитная программа, которая режет WinHTTP, но не curl).
+#[cfg(windows)]
+pub(super) fn has_curl() -> bool {
+    curl_exe().is_file()
+}
 
 pub(crate) fn curl() -> Command {
     #[cfg(windows)]
     let mut cmd = {
         use std::os::windows::process::CommandExt;
-        // Полный путь: чужой curl.exe из текущей папки или PATH не подставится.
-        let exe = std::env::var_os("SystemRoot")
-            .map(|root| PathBuf::from(root).join(r"System32\curl.exe"))
-            .unwrap_or_else(|| PathBuf::from("curl.exe"));
-        let mut cmd = Command::new(exe);
+        let mut cmd = Command::new(curl_exe());
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: без мигающей консоли
         cmd
     };
@@ -633,7 +658,6 @@ pub(crate) fn curl() -> Command {
     cmd
 }
 
-#[cfg(not(windows))]
 fn curl_error(out: &std::process::Output) -> anyhow::Error {
     match out.status.code() {
         // Нет DNS, соединения или ответа вовремя.
@@ -699,12 +723,22 @@ fn beta_version(text: &str) -> Option<Version> {
 #[cfg(windows)]
 fn fetch_stable() -> Result<Version> {
     let url = format!("{}/releases/latest", base_url());
-    let target = winhttp::Response::get(&url, false, None, 30)?.location()?;
+    let target = match winhttp::Response::get(&url, false, None, 30) {
+        Ok(response) => response.location()?,
+        Err(err) if has_curl() => {
+            return fetch_stable_curl().map_err(|e| e.context(format!("WinHTTP: {err:#}")));
+        }
+        Err(err) => return Err(err),
+    };
     version_from_tag_url(&target).ok_or_else(|| anyhow!("GitHub не назвал последнюю версию"))
 }
 
 #[cfg(not(windows))]
 fn fetch_stable() -> Result<Version> {
+    fetch_stable_curl()
+}
+
+fn fetch_stable_curl() -> Result<Version> {
     let out = curl()
         .args(["--max-time", "30", "--output", NULL_DEVICE])
         .args(["--write-out", "%{redirect_url}"])
@@ -749,10 +783,28 @@ fn download(version: Version, events: &EventLoopProxy<UserEvent>) -> Result<Down
             beta::Got::Denied(_) => return Err(denied()),
         },
         None => {
-            let response = winhttp::Response::get(&format!("{base}/{SUMS}"), true, None, 60)
-                .context("контрольные суммы")?;
-            response.require_success().context("контрольные суммы")?;
-            String::from_utf8_lossy(&response.body(1024 * 1024)?).into_owned()
+            let url = format!("{base}/{SUMS}");
+            match winhttp::Response::get(&url, true, None, 60) {
+                Ok(response) => {
+                    response.require_success().context("контрольные суммы")?;
+                    String::from_utf8_lossy(&response.body(1024 * 1024)?).into_owned()
+                }
+                Err(err) if has_curl() => {
+                    let out = curl()
+                        .args(["--fail", "--location", "--max-time", "60"])
+                        .args(["--max-filesize", "1048576"])
+                        .arg(&url)
+                        .output()
+                        .context("не удалось запустить curl")?;
+                    if !out.status.success() {
+                        return Err(curl_error(&out)
+                            .context(format!("WinHTTP: {err:#}"))
+                            .context("контрольные суммы"));
+                    }
+                    String::from_utf8_lossy(&out.stdout).into_owned()
+                }
+                Err(err) => return Err(err.context("контрольные суммы")),
+            }
         }
     };
     let expected =
@@ -797,10 +849,19 @@ fn download(version: Version, events: &EventLoopProxy<UserEvent>) -> Result<Down
             sha256: expected,
         });
     }
+    let url = format!("{base}/{ASSET}");
     let checked = (|| {
         use std::io::{Read, Write};
 
-        let mut response = winhttp::Response::get(&format!("{base}/{ASSET}"), true, None, 900)?;
+        let mut response = match winhttp::Response::get(&url, true, None, 900) {
+            Ok(response) => response,
+            Err(err) if has_curl() => {
+                return download_curl(&url, &part, events)
+                    .map_err(|e| e.context(format!("WinHTTP: {err:#}")))
+                    .and_then(|()| verify(&part, &expected));
+            }
+            Err(err) => return Err(err),
+        };
         response.require_success()?;
         let mut file = fs::File::create(&part)?;
         let mut buffer = [0; 64 * 1024];
@@ -829,6 +890,37 @@ fn download(version: Version, events: &EventLoopProxy<UserEvent>) -> Result<Down
         part,
         sha256: expected,
     })
+}
+
+/// Запасной путь загрузки exe — системный curl.exe (как до 0.7.3).
+#[cfg(windows)]
+fn download_curl(url: &str, part: &Path, events: &EventLoopProxy<UserEvent>) -> Result<()> {
+    let mut child = curl()
+        .args(["--fail", "--location", "--retry", "2", "--max-time", "900"])
+        .arg("--output")
+        .arg(part)
+        .arg(url)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("не удалось запустить curl")?;
+    let mut reported = 0;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        let size = std::fs::metadata(part).map(|m| m.len()).unwrap_or(0);
+        if size != reported {
+            reported = size;
+            let _ = events.send_event(UserEvent::Update(UpdateEvent::Progress(size)));
+        }
+        thread::sleep(Duration::from_millis(250));
+    };
+    if status.success() {
+        Ok(())
+    } else {
+        Err(curl_error(&child.wait_with_output()?))
+    }
 }
 
 #[cfg(not(windows))]
@@ -1182,6 +1274,35 @@ mod tests {
             assert!(!up.rolling_back());
             assert_eq!(up.latest, Some(next));
         }
+    }
+
+    /// Windows: откат не удался (нет связи), а заявку тем временем одобрили — откат
+    /// снят, и найденную бету предлагают, а не выбрасывают.
+    #[test]
+    fn approval_cancels_a_failed_rollback_on_windows() {
+        let mut up = Updater::new();
+        up.how = How::InPlace;
+        up.rollback = true;
+        up.phase = Phase::Failed;
+        up.error = "нет связи с GitHub".into();
+        assert!(up.set_beta(true));
+        assert!(!up.rolling_back());
+        assert_eq!(up.phase, Phase::Idle);
+        assert!(up.error.is_empty());
+        let next = beta(9, 9, 9, 1);
+        up.on_checked(Ok(next), true);
+        assert_eq!(up.latest, Some(next));
+    }
+
+    /// Пока идёт откат, проверка не повторяется на каждом тике таймера (раз в 30 с).
+    #[test]
+    fn rollback_does_not_recheck_every_tick() {
+        let mut up = Updater::new();
+        up.how = How::Aur;
+        up.rollback = true;
+        up.on_checked(Ok(beta(9, 9, 9, 1)), false);
+        assert!(up.next_check > Instant::now() + Duration::from_secs(60));
+        assert_eq!(up.latest, None);
     }
 
     /// Пустое устройство для `curl --output` есть на самом деле (однажды путь

@@ -344,10 +344,13 @@ impl App {
             });
             return;
         };
-        let Some(show) = self.mini.as_mut() else {
-            return;
+        let shared = match self.mini.as_mut() {
+            Some(show) => {
+                show.video = Some(size);
+                show.shared.clone()
+            }
+            None => return,
         };
-        show.video = Some(size);
         self.place_mini();
         if let Some(webview) = self.tabs.get(id).and_then(|t| t.webview.as_ref()) {
             let _ = webview.set_visible(true);
@@ -360,6 +363,12 @@ impl App {
             self.place_mini();
         }
         self.sync_mini_areas();
+        // Мышь следим уже сейчас: ушла с чёлки или показ сняли (адресная строка, окно
+        // свернули), пока страница готовит видео, — остров так и не выезжает.
+        let events = self.events.clone();
+        mini::watch(shared, move || {
+            let _ = events.send_event(UserEvent::MiniEnded(id));
+        });
         let serial = self.mini.as_ref().map_or(0, |s| s.serial);
         let events = self.events.clone();
         let asked = self
@@ -378,7 +387,8 @@ impl App {
             self.mini_shown(id, serial, !cfg!(windows));
             return;
         }
-        // Если WebView2 не ответил, возвращаем вкладку на место: в вырезе был бы сайт.
+        // Страница не ответила и за свой предел (`media` — 500 мс): на Windows возвращаем
+        // вкладку на место — в вырезе был бы сайт. Первый ответ решает, второй не ждут.
         let events = self.events.clone();
         std::thread::spawn(move || {
             std::thread::sleep(mini::PAINT_WAIT);
@@ -389,14 +399,10 @@ impl App {
 
     /// Видео нарисовано: остров выезжает, чёлка в тот же миг раздаётся до его ширины.
     pub(super) fn mini_shown(&mut self, id: TabId, serial: u32, ready: bool) {
-        if let Some(show) = self.mini.as_ref().filter(|s| {
+        if self.mini.as_ref().is_some_and(|s| {
             s.id == id && s.serial == serial && !s.closing && s.anim.is_none() && s.video.is_some()
         }) {
             if ready {
-                let events = self.events.clone();
-                mini::watch(show.shared.clone(), move || {
-                    let _ = events.send_event(UserEvent::MiniEnded(id));
-                });
                 self.mini_animate(true);
             } else {
                 self.mini_finish(id);

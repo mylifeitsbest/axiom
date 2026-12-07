@@ -288,7 +288,8 @@ pub const SCRIPT: &str = r#"(() => {
         const v = shownEl?.deref();
         if (v && quiet(() => v.matches(':popover-open')) !== true) quiet(startPreview);
       }
-      later(() => ok(false), 200);
+      // Только что показанная вкладка на слабой машине рисует первые кадры не сразу.
+      later(() => ok(false), 500);
       raf(() => raf(() => {
         if (preview) {
           ok(preview.isConnected && hasFrame && D.adoptedStyleSheets.includes(sheet));
@@ -369,7 +370,7 @@ pub fn mini_fade(on: bool, ms: f64, curve: Bezier) -> String {
     )
 }
 
-/// Проверить через два кадра, что видео в верхнем слое. При таймауте — `false`.
+/// Проверить через два кадра, что видео в верхнем слое. Нет кадров 500 мс — `false`.
 /// Для [`crate::tabs::script::ask_after`].
 pub const MINI_PAINTED: &str =
     "typeof window.__axiomMedia === 'function' ? window.__axiomMedia('painted') : false";

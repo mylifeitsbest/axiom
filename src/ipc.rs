@@ -259,6 +259,10 @@ pub enum UiCmd {
         id: String,
     },
     #[cfg(windows)]
+    ExtensionInstallConfirm {
+        install: bool,
+    },
+    #[cfg(windows)]
     ExtensionToggle {
         id: String,
         on: bool,
@@ -1006,9 +1010,16 @@ pub enum ToUi<'a> {
     /// Замер для диспетчера задач: ответ на `tasks`.
     Tasks(crate::taskman::View),
     #[cfg(windows)]
+    ExtensionInstallState {
+        busy: bool,
+    },
+    #[cfg(windows)]
+    ExtensionInstallPrompt {
+        info: &'a crate::app::extensions::store::Info,
+    },
+    #[cfg(windows)]
     Extensions {
         items: &'a [crate::app::extensions::Entry],
-        catalog: &'a [crate::app::extensions::store::Listing],
         error: Option<&'a str>,
     },
 }

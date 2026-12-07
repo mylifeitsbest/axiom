@@ -80,6 +80,8 @@ pub struct App {
     extension_host: WebView,
     #[cfg(windows)]
     extensions_busy: bool,
+    #[cfg(windows)]
+    extension_install: Option<extensions::store::Package>,
     context: WebContext,
     window: Window,
     events: EventLoopProxy<UserEvent>,
@@ -249,6 +251,8 @@ impl App {
             extension_host,
             #[cfg(windows)]
             extensions_busy: false,
+            #[cfg(windows)]
+            extension_install: None,
             context,
             window,
             events,
@@ -517,6 +521,8 @@ impl App {
             }
             #[cfg(windows)]
             UiCmd::ExtensionInstall { id } => self.install_store_extension(id),
+            #[cfg(windows)]
+            UiCmd::ExtensionInstallConfirm { install } => self.confirm_store_extension(install),
             #[cfg(windows)]
             UiCmd::ExtensionToggle { id, on } => {
                 self.run_extensions(extensions::Action::Enable(id, on))

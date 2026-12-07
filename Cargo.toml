@@ -29,6 +29,10 @@ url = "2.5.9"
 wry = { version = "0.57.3", features = ["devtools"] }
 
 [target.'cfg(windows)'.dependencies]
+base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }
+prost = { version = "0.14.6", default-features = false, features = ["derive", "std"] }
+ring = { version = "0.17.14", default-features = false, features = ["alloc"] }
+spki = { version = "0.8.1", default-features = false }
 tempfile = "3.27.0"
 # Та же версия, что использует wry: нужна для перехвата горячих клавиш внутри страниц.
 webview2-com = "0.39"

@@ -149,7 +149,9 @@ impl AiPanel {
                 #[cfg(windows)]
                 let builder = {
                     use wry::WebViewBuilderExtWindows;
-                    builder.with_profile_name(PROFILE)
+                    builder
+                        .with_browser_extensions_enabled(true)
+                        .with_profile_name(PROFILE)
                 };
                 let builder = downloads::attach(builder, events);
                 // Linux: расширение веб-процесса не даёт панели обращаться к локальной сети

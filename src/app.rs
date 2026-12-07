@@ -5,9 +5,10 @@ mod ai_tabs;
 mod app_links;
 mod beta_access;
 mod bookmarks_bar;
+#[cfg(windows)]
+pub(crate) mod extensions;
 mod history_page;
 mod permissions;
-mod plugins;
 mod tab_actions;
 mod task_manager;
 mod translation;
@@ -75,6 +76,10 @@ pub struct App {
     parked: Vec<(TabId, WebView)>,
     ai: AiPanel,
     ui: WebView,
+    #[cfg(windows)]
+    extension_host: WebView,
+    #[cfg(windows)]
+    extensions_busy: bool,
     context: WebContext,
     window: Window,
     events: EventLoopProxy<UserEvent>,
@@ -127,13 +132,6 @@ pub struct App {
     mini: Option<crate::tabs::mini::Show>,
     /// Подсказки поисковой системы в адресной строке.
     suggest: crate::suggest::Remote,
-    /// Плагины из профиля и их скрипты для вкладок.
-    plugins: crate::plugins::Registry,
-    /// Скрипт плагина в самой странице вкладки (контекст его мира): туда идут
-    /// нажатия кнопки плагина и новые настройки. `None` — главный фрейм (Linux).
-    plugin_pages: std::collections::HashMap<(TabId, String), Option<i64>>,
-    /// Магазин плагинов: каталог и что сейчас ставится или публикуется.
-    market: crate::plugins::market::State,
     /// Блокировка рекламы: списки, сборка движка, обновления.
     adblock: crate::adblock::Manager,
     /// Прокси для вкладок и панели ИИ (кнопка на панели).
@@ -186,7 +184,6 @@ impl App {
         let bookmarks = Bookmarks::load(&paths);
         let downloads = Downloads::load(&paths);
         let zoom = zoom::State::load(&paths);
-        let plugins = crate::plugins::Registry::load(&paths);
         let window = build_window(event_loop)?;
         // Окна, которые открывают сайты, — вкладки в этом окне.
         #[cfg(windows)]
@@ -213,6 +210,16 @@ impl App {
         };
         #[cfg(target_os = "linux")]
         tab_webview::apply_theme_globally(ui_look.theme);
+        // Интерфейс с доступом к командам браузера живёт в отдельном окружении без расширений.
+        #[cfg(windows)]
+        let ui = {
+            let path = paths.root.join("webview-ui");
+            crate::storage::private_dir(&path)?;
+            build_ui(&window, &mut WebContext::new(Some(path)), &events, ui_look)?
+        };
+        #[cfg(windows)]
+        let extension_host = extensions::build_host(&window, &mut context, ui_look)?;
+        #[cfg(not(windows))]
         let ui = build_ui(&window, &mut context, &events, ui_look)?;
         // Linux: прокси — на окружение WebKitGTK, общее для интерфейса и вкладок.
         #[cfg(target_os = "linux")]
@@ -225,7 +232,7 @@ impl App {
         #[cfg(windows)]
         {
             let events = events.clone();
-            crate::tabs::permissions::take_saved(&ui, move |saved| {
+            crate::tabs::permissions::take_saved(&extension_host, move |saved| {
                 if !saved.is_empty() {
                     let _ = events.send_event(UserEvent::PermissionsSaved(saved));
                 }
@@ -238,6 +245,10 @@ impl App {
             parked: Vec::new(),
             ai,
             ui,
+            #[cfg(windows)]
+            extension_host,
+            #[cfg(windows)]
+            extensions_busy: false,
             context,
             window,
             events,
@@ -270,9 +281,6 @@ impl App {
             island_dock: None,
             mini: None,
             suggest: crate::suggest::Remote::default(),
-            plugins,
-            plugin_pages: std::collections::HashMap::new(),
-            market: crate::plugins::market::State::default(),
             adblock,
             net,
             tasks: task_manager::State::default(),
@@ -306,12 +314,11 @@ impl App {
                 }
             },
             UserEvent::Hotkey(hotkey) => self.on_hotkey(hotkey)?,
-            UserEvent::Plugin(msg) => self.on_plugin(msg),
             UserEvent::Adblock(event) => self.on_adblock(event),
-            UserEvent::Market(event) => self.on_market(event),
+            #[cfg(windows)]
+            UserEvent::Extensions(event) => self.on_extensions(event),
             UserEvent::Proxy(health) => self.on_proxy_health(health),
             UserEvent::Warp(event) => self.on_warp(event),
-            UserEvent::PluginMissed { tab, plugin } => self.plugin_missed(tab, &plugin),
             UserEvent::TabTitle(id, title) => self.on_title(id, title),
             UserEvent::TabLoad { id, started, url } => self.on_load(id, started, url),
             UserEvent::OpenTab { url, ai, from } => {
@@ -432,7 +439,6 @@ impl App {
                 self.push_downloads();
                 self.push_bookmarks();
                 self.push_permissions();
-                self.push_plugins();
                 self.push_adblock();
                 self.push_update(false);
                 self.push_answers(false);
@@ -503,6 +509,18 @@ impl App {
             UiCmd::AiPopOut => self.pop_out_ai(),
             UiCmd::Overlay { open } => self.set_overlay(open),
             UiCmd::OpenSettings => self.open_settings(),
+            #[cfg(windows)]
+            UiCmd::ExtensionsList => self.run_extensions(extensions::Action::List),
+            #[cfg(windows)]
+            UiCmd::ExtensionLoad { folder } => {
+                self.run_extensions(extensions::Action::Load(folder))
+            }
+            #[cfg(windows)]
+            UiCmd::ExtensionToggle { id, on } => {
+                self.run_extensions(extensions::Action::Enable(id, on))
+            }
+            #[cfg(windows)]
+            UiCmd::ExtensionRemove { id } => self.run_extensions(extensions::Action::Remove(id)),
             UiCmd::Proxy { on } => self.toggle_proxy(on),
             UiCmd::ProxySetup => {
                 self.net.begin_setup();
@@ -713,14 +731,6 @@ impl App {
                 });
             }
             UiCmd::ReportFileDrop { slot } => crate::reports::detach(slot),
-            UiCmd::PluginToggle { id, on } => self.plugin_toggle(&id, on),
-            UiCmd::PluginSettings { id, values } => self.plugin_settings(&id, &values),
-            UiCmd::PluginAction { id } => self.plugin_action(&id),
-            UiCmd::PluginsReload => self.plugins_reload(),
-            UiCmd::PluginsFolder => self.plugins_folder(),
-            UiCmd::PluginRemove { folder } => self.plugin_remove(&folder),
-            UiCmd::MarketOpen => self.market_open(),
-            UiCmd::MarketInstall { id } => self.market_install(&id),
         }
         Ok(Flow::Continue)
     }
@@ -923,7 +933,6 @@ impl App {
             ai,
             muted,
             zoom,
-            plugins: self.plugins.scripts(),
         };
         let webview = tab_webview::build_tab(&self.window, &mut self.context, &self.events, spec)?;
         if let Some(tab) = self.tabs.get_mut(id) {
@@ -1941,7 +1950,6 @@ impl App {
         self.sleep_idle_tabs(idle);
         self.limit_live_tabs();
         self.prune_permission_asks();
-        self.prune_plugin_pages();
         // Скачивание из панели ИИ прервалось бы вместе с её webview.
         if !self.downloads.busy_untracked() {
             self.ai.sleep_if_idle(idle);

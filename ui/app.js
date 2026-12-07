@@ -155,8 +155,6 @@
   const xap = createAppLink({ esc, send, setOverlay });
   // ---------- разрешения сайтов (ui/permissions.js) ----------
   // Функции ниже объявлены через function: к первому вызову они уже есть.
-  // ---------- плагины (ui/plugins.js) ----------
-  const plg = createPlugins({ esc, send, toast: (t) => toast(t), closeSettings: () => closeSettings() });
   const pm = createPermissions({ esc, send, setOverlay, isPage, toast: (t) => toast(t), activeTab: () => activeTab(), favHtml: (u) => favHtml(u), openSettings: (s) => openSettings(s) });
   // ---------- блокировка рекламы (ui/adblock.js) ----------
   const ab = createAdblock({ esc, send, isPage, activeTab: () => activeTab(), tabs: () => S.tabs, openSettings: (s) => openSettings(s), closeZoom: () => { zm.close(); wp.close(); } });
@@ -1264,7 +1262,6 @@
     translate: tr,
     perms: pm,
     adblock: ab,
-    plugins: plg,
     openUpdate() { dl.close(); upd.open(); },
     openNotes() { dl.close(); upd.openNotes(); },
     closeSettings,
@@ -1376,6 +1373,7 @@
       sugRemote = { q: m.q, items: m.items || [] };
       if (!sugNav) renderSug();
     },
+    extensions(m) { panels.onExtensions(m); },
     proxy(m) { wp.onState(m); panels.onProxy(m); },
     warp_log(m) { wp.onLog(m); },
     hotkey(m) { hotkey(m.action); },
@@ -1405,9 +1403,6 @@
     permissions(m) { pm.onList(m); },
     adblock(m) { ab.onState(m); },
     blocked(m) { ab.onBlocked(m); },
-    plugins(m) { plg.onList(m); },
-    plugin_toast(m) { plg.onPluginToast(m); },
-    market(m) { plg.onMarket(m); },
     zoom(m) { zm.onZoom(m); },
     report_info(m) { panels.onReportInfo(m); },
     reported(m) { panels.onReported(m); },

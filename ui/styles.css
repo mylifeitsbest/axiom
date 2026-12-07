@@ -1148,55 +1148,6 @@ button.trp-row .i{width:15px;height:15px;color:var(--t2)}
 ::view-transition-old(root),::view-transition-new(root){animation:none;mix-blend-mode:normal}
 @media (prefers-reduced-motion:reduce){:root{--k:0}}
 
-/* ---------- плагины (ui/plugins.js) ---------- */
-.pl{padding:2px 20px 10px}
-.pl-top{justify-content:flex-start}
-.pl-top .sl{flex:1}
-.pl-ic{display:grid;place-items:center;flex:none;width:40px;height:40px;border-radius:11px;background:color-mix(in oklab,var(--acc) 14%,transparent);color:var(--acc);font-weight:700;font-size:17px;overflow:hidden}
-.pl-ic img{width:28px;height:28px;object-fit:contain}
-.pl-info{display:flex;flex-wrap:wrap;gap:6px;padding:0 0 12px}
-.pl-tag{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 10px;border-radius:99px;background:var(--bg);color:var(--t2);font-size:12px;box-shadow:inset 0 0 0 1px var(--line);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.pl-tag .i{width:13px;height:13px;flex:none;color:var(--t3)}
-.pl-set{border-top:1px solid var(--line);transition:opacity var(--d2)}
-.pl-set[data-off]{opacity:.55}
-.pl-foot{display:flex;align-items:center;gap:8px;padding-top:10px;border-top:1px solid var(--line)}
-.pl-foot .grow{flex:1}
-.ssec .pl-foot .btn{height:30px;padding:0 12px}
-.btn.danger,.btn.ghost.danger{background:color-mix(in oklab,#e5484d 16%,transparent);color:#e5484d}
-.btn.danger:hover,.btn.ghost.danger:hover{background:color-mix(in oklab,#e5484d 26%,transparent);color:#e5484d}
-.pl.bad .srow{justify-content:flex-start}
-.pl.bad .sl{flex:1}
-.pl.bad .pl-ic{background:color-mix(in oklab,#e5484d 16%,transparent);color:#e5484d}
-.pl.bad .sl small{color:var(--t2);white-space:pre-wrap}
-.sheet input[type=number]{height:36px;width:110px;background:var(--bg);border:0;border-radius:calc(var(--r)*.75);padding:0 10px;outline:0;box-shadow:inset 0 0 0 1px var(--line);color:var(--t1);font:inherit;transition:box-shadow var(--d1)}
-.sheet input[type=number]:hover{box-shadow:inset 0 0 0 1px var(--s3)}
-.sheet input[type=number]:focus{box-shadow:inset 0 0 0 2px var(--acc)}
-.sheet input.bad,.sheet input.bad:focus{box-shadow:inset 0 0 0 2px #e5484d}
-.sheet .pl-text{width:240px}
-.note .lnk{display:inline;height:auto;padding:0;color:var(--acc);text-decoration:underline;text-underline-offset:2px}
-.note .lnk:hover{background:none;color:var(--acc)}
-.pl-acts{display:flex;gap:1px}
-.pl-acts[hidden]{display:none}
-/* Сообщение плагина (кнопка на панели): только в хроме — страницу не прячет. */
-.pnote{position:fixed;left:50%;top:var(--gap);z-index:30;max-width:min(720px,calc(100vw - 32px));height:32px;padding:0 14px;border-radius:10px;background:var(--s2);color:var(--t1);font:13px/32px var(--font);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:0 8px 28px rgba(0,0,0,.32),inset 0 0 0 1px var(--line);opacity:0;visibility:hidden;pointer-events:none;transform:translate(-50%,-6px);transition:opacity calc(140ms*var(--k)) var(--e),transform calc(140ms*var(--k)) var(--e),visibility 0s calc(140ms*var(--k))}
-.pnote.on{opacity:1;visibility:visible;transform:translate(-50%,0);transition:opacity calc(120ms*var(--k)) var(--e),transform calc(120ms*var(--k)) var(--e),visibility 0s}
-.app[data-bar=bottom]:not([data-layout=side]) .pnote{top:auto;bottom:var(--gap);transform:translate(-50%,6px)}
-.app[data-bar=bottom]:not([data-layout=side]) .pnote.on{transform:translate(-50%,0)}
-.app[data-layout=side] .pnote{left:var(--gap);top:auto;bottom:var(--gap);width:var(--side-w);max-width:none;height:auto;min-height:32px;padding:8px 12px;font:13px/1.35 var(--font);white-space:normal;overflow-wrap:anywhere;text-align:left;transform:translate(0,6px)}
-.app[data-layout=side] .pnote.on{transform:translate(0,0)}
-.pl-bi{display:grid;place-items:center;width:18px;height:18px;font-weight:700;font-size:11px;line-height:1}
-.pl-bi img{width:18px;height:18px;object-fit:contain}
-.pl-bi.letter{border-radius:5px;background:color-mix(in oklab,var(--acc) 20%,transparent);color:var(--acc)}
-/* магазин плагинов */
-.pl-tabs{margin:4px 0 6px}
-.pl-tabs button{display:inline-flex;align-items:center;gap:6px}
-.pl-tabs .i{width:15px;height:15px}
-.pl-sbar{display:flex;gap:10px;align-items:center;margin:10px 0}
-.pl-sbar .sfind{flex:1;margin:0}
-.pl-off{display:inline-block;margin-left:8px;padding:1px 7px;border-radius:99px;background:color-mix(in oklab,var(--acc) 18%,transparent);color:var(--acc);font:600 11px/1.6 var(--font);font-style:normal;vertical-align:2px}
-.pl-skel{display:grid;gap:10px;margin:10px 0}
-.pl-skel i{display:block;height:92px;border-radius:calc(var(--r) + 2px);background:color-mix(in oklab,var(--bg) 50%,var(--s1));animation:pulse 1.2s ease-in-out infinite}
-
 /* ---------- панель закладок (ui/bookmarks.js) ---------- */
 :root{--bm-h:30px}
 .bmbar{display:flex;align-items:center;gap:2px;height:var(--bm-h);padding:0 var(--gap) 2px;flex:none;min-width:0}

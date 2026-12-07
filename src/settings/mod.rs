@@ -205,12 +205,18 @@ impl Settings {
         // Прокси: интерфейс без этих полей их не шлёт — тогда не трогаем.
         // Адрес своего прокси приложение уже проверило.
         if let Some(mode) = incoming.proxy_mode {
+            if mode != self.proxy_mode && mode == crate::net::Mode::Warp {
+                self.proxy_on = false;
+            }
             self.proxy_mode = mode;
         }
         if let Some(custom) = incoming.proxy_custom {
             let custom = custom.trim().to_string();
             // Вписали новый адрес своего прокси — его затем и вписали: включаем.
-            if !custom.is_empty() && custom != self.proxy_custom {
+            if self.proxy_mode == crate::net::Mode::Custom
+                && !custom.is_empty()
+                && custom != self.proxy_custom
+            {
                 self.proxy_on = true;
             }
             self.proxy_custom = custom;
@@ -659,11 +665,13 @@ mod tests {
         s.apply(with(serde_json::json!({}))?);
         assert_eq!(s.proxy_mode, Mode::Custom);
         assert!(!s.proxy_on);
+        s.proxy_on = true;
         s.apply(with(
             serde_json::json!({ "proxy_mode": "warp", "warp_ipv6": true }),
         )?);
         assert_eq!(s.proxy_mode, Mode::Warp);
         assert!(s.warp_ipv6);
+        assert!(!s.proxy_on);
         assert_eq!(
             s.proxy_choice().custom,
             "socks5://127.0.0.1:18080",

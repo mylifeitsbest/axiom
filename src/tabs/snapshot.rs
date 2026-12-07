@@ -281,9 +281,10 @@ impl Snapshots {
                 }
             }
             Event::CaptureTimeout(seq) if seq == self.seq && self.phase == Phase::Capturing => {
-                // Опоздавший снимок не покажем: после пустого фона он был бы скачком.
-                self.next_seq();
-                self.taken.clear();
+                // Окно не ждёт дальше: webview прячется сразу. Но опоздавший снимок
+                // (большое окно, видео на YouTube, медленная машина) ещё ляжет на
+                // место — короткий пустой фон лучше, чем пустой всё время, пока окно
+                // открыто.
                 self.phase = Phase::Covered;
                 Step::Hide(Some(self.view(false)))
             }

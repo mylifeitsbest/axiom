@@ -40,6 +40,34 @@ pub(crate) enum Change {
     Close(u64),
     /// Окно потеряло фокус — щелчок мимо него, в том числе по его же значку на панели.
     Blur(u64),
+    /// Системный диалог окна закрылся: клавиатура — снова окну.
+    DialogClosed(u64),
+}
+
+/// Через сколько после потери фокуса решать, закрывать ли окно.
+const BLUR_SETTLE: Duration = Duration::from_millis(80);
+
+/// Окно расширения открыло системный диалог (выбор файла, «Сохранить как»):
+/// фокус ушёл в него, но щелчка мимо окна не было, и закрывать его нельзя —
+/// иначе диалог пропадает вместе с ним, и выбранный файл расширение не получит.
+/// WebView2 показывает такие диалоги модальными к главному окну: оно выключено,
+/// а у диалога на переднем плане оно владелец.
+pub(crate) fn dialog_open(main: isize) -> bool {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn IsWindowEnabled(hwnd: isize) -> i32;
+        fn GetForegroundWindow() -> isize;
+        fn GetWindow(hwnd: isize, cmd: u32) -> isize;
+    }
+    const GW_OWNER: u32 = 4;
+    // SAFETY: только чтение состояния окон; main — живое окно tao.
+    unsafe {
+        if IsWindowEnabled(main) == 0 {
+            return true;
+        }
+        let front = GetForegroundWindow();
+        front != 0 && front != main && GetWindow(front, GW_OWNER) == main
+    }
 }
 
 pub(crate) struct Popup {
@@ -160,8 +188,14 @@ impl Popup {
                 .get()
                 .is_some_and(|ready| ready.elapsed() >= Duration::from_millis(200))
             {
-                let _ = focus_events
-                    .send_event(UserEvent::Extensions(Event::Popup(Change::Blur(token))));
+                // Чуть позже: к тому времени системный диалог выбора файла, из-за
+                // которого окно могло потерять фокус, уже на экране (см. `dialog_open`).
+                let events = focus_events.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(BLUR_SETTLE);
+                    let _ =
+                        events.send_event(UserEvent::Extensions(Event::Popup(Change::Blur(token))));
+                });
             }
             Ok(())
         }));
@@ -191,6 +225,12 @@ impl Popup {
             webview,
             ready_at,
         })
+    }
+
+    pub(super) fn focus(&self) {
+        if !webview::test_mode() {
+            let _ = self.webview.focus();
+        }
     }
 
     pub(super) fn resize(&self, window: &Window, width: f64, height: f64) {

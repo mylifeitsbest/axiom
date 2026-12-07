@@ -493,6 +493,11 @@ impl App {
                 }
                 if self.tabs.active_tab().is_some_and(|t| t.is_newtab()) {
                     let _ = self.ui.focus();
+                } else {
+                    // Окно только что показано, и фокус у самого окна, а не у
+                    // страницы: без этого F на YouTube и другие клавиши сайта
+                    // не работали, пока по странице не щёлкнут мышью.
+                    self.focus_active_page();
                 }
             }
             UiCmd::Layout { content, ai } => {
@@ -1933,6 +1938,20 @@ impl App {
     /// отслеживаем в координатах экрана.
     pub fn on_moved(&mut self) {
         self.redock_mini();
+    }
+
+    /// Клавиатура — странице активной вкладки, если она на экране.
+    fn focus_active_page(&self) {
+        if self.covered() || crate::tabs::webview::test_mode() {
+            return;
+        }
+        if let Some(tab) = self.tabs.active_tab()
+            && !tab.is_internal()
+            && tab.page_visible()
+            && let Some(webview) = &tab.webview
+        {
+            let _ = webview.focus();
+        }
     }
 
     fn show_window(&mut self) {

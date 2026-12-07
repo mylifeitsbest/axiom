@@ -172,11 +172,33 @@ impl super::App {
                 self.close_extension_popup()
             }
             popup::Change::Blur(token) if token == self.extension_popup_token => {
+                let main = {
+                    use tao::platform::windows::WindowExtWindows;
+                    self.window.hwnd()
+                };
+                if popup::dialog_open(main) {
+                    // Окно остаётся. Диалог закроется — фокус снова у окна, и щелчок
+                    // мимо него закроет его, как обычно.
+                    let events = self.events.clone();
+                    std::thread::spawn(move || {
+                        while popup::dialog_open(main) {
+                            std::thread::sleep(std::time::Duration::from_millis(150));
+                        }
+                        let change = popup::Change::DialogClosed(token);
+                        let _ = events.send_event(UserEvent::Extensions(Event::Popup(change)));
+                    });
+                    return;
+                }
                 self.extension_popup_blurred = self
                     .extension_popup
                     .as_ref()
                     .map(|popup| (popup.id.clone(), std::time::Instant::now()));
                 self.close_extension_popup()
+            }
+            popup::Change::DialogClosed(token) if token == self.extension_popup_token => {
+                if let Some(popup) = &self.extension_popup {
+                    popup.focus();
+                }
             }
             _ => {}
         }

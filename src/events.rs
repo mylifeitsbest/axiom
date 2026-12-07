@@ -19,21 +19,14 @@ pub enum UserEvent {
     Ui(String),
     /// Горячая клавиша, нажатая внутри страницы или панели ИИ.
     Hotkey(Hotkey),
-    /// Запрос скрипта плагина из вкладки (`plugins::bridge`).
-    Plugin(crate::plugins::Message),
     /// Блокировка рекламы: движок собран, списки проверены, что-то заблокировано.
     Adblock(crate::adblock::Event),
-    /// Магазин плагинов: каталог, скачанный плагин, итог публикации.
-    Market(crate::plugins::market::Event),
+    #[cfg(windows)]
+    Extensions(crate::app::extensions::Event),
     /// Прокси вкладок перестал или снова начал отвечать (`net::relay`).
     Proxy(crate::net::Health),
     /// WARP: шаг установки, её итог, туннель подключился или отвалился.
     Warp(crate::net::WarpEvent),
-    /// Кнопку плагина нажали, а на странице активной вкладки его нет.
-    PluginMissed {
-        tab: TabId,
-        plugin: String,
-    },
     TabTitle(TabId, String),
     TabLoad {
         id: TabId,

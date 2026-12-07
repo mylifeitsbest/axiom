@@ -14,7 +14,6 @@ mod events;
 mod instance;
 mod ipc;
 mod net;
-mod plugins;
 mod reports;
 mod settings;
 mod stats;

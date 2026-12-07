@@ -45,7 +45,7 @@ impl Paths {
         Ok(Self { root })
     }
 
-    /// Данные webview вкладок и интерфейса (куки, кэш).
+    /// Данные webview вкладок (куки, кэш), на Linux также интерфейса.
     pub fn webview_data(&self) -> PathBuf {
         self.root.join("webview")
     }

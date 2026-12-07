@@ -167,7 +167,6 @@ mod linked {
     use std::{
         cell::{Cell, RefCell},
         num::NonZeroIsize,
-        rc::Rc,
         sync::atomic::{AtomicU64, Ordering},
     };
 
@@ -225,7 +224,6 @@ mod linked {
         ai: bool,
         opener: NewWindowOpener,
         look: Look,
-        plugins: Rc<[crate::plugins::Script]>,
         events: &EventLoopProxy<UserEvent>,
     ) -> Option<ICoreWebView2> {
         let parent = NonZeroIsize::new(PARENT.with(Cell::get))?;
@@ -239,7 +237,6 @@ mod linked {
             ai,
             muted: false,
             zoom: 1.0,
-            plugins,
         };
         let webview = match crate::tabs::webview::build_popup(
             &Parent(parent),

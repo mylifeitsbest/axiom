@@ -115,8 +115,6 @@ pub struct TabSpec<'a> {
     pub muted: bool,
     /// Масштаб страницы (1.0 — 100 %).
     pub zoom: f64,
-    /// Скрипты включённых плагинов.
-    pub plugins: std::rc::Rc<[crate::plugins::Script]>,
 }
 
 pub fn build_tab(
@@ -129,9 +127,11 @@ pub fn build_tab(
     // документ ушёл бы без неё. User-Agent wry ставит ещё до первого запроса.
     // Плагинам тоже: их скрипты должны встать до первого документа. На Windows —
     // всегда: запрет на локальную сеть (`local_net`) ставится на готовый webview.
-    let defer = cfg!(windows) || super::identity::defer_load() || !spec.plugins.is_empty();
+    let defer = cfg!(windows) || super::identity::defer_load();
 
     let builder = WebViewBuilder::new_with_web_context(context);
+    #[cfg(windows)]
+    let builder = wry::WebViewBuilderExtWindows::with_browser_extensions_enabled(builder, true);
     let builder = if defer {
         builder
     } else {
@@ -183,7 +183,7 @@ fn tab_builder<'a>(
     let nav_tx = events.clone();
     // Для окон, которые откроет страница этой вкладки.
     #[cfg(windows)]
-    let (look, plugins) = (spec.look, spec.plugins.clone());
+    let look = spec.look;
     let builder = match super::identity::agent() {
         Some(ua) => builder.with_user_agent(ua),
         None => builder,
@@ -226,15 +226,8 @@ fn tab_builder<'a>(
                 // Окошко (вход через Google и т.п.) — вкладкой со связью с этой страницей.
                 #[cfg(windows)]
                 if super::popups::wants_opener(&features)
-                    && let Some(webview) = super::popups::open_linked(
-                        &url,
-                        id,
-                        ai,
-                        features.opener,
-                        look,
-                        plugins.clone(),
-                        &open_tx,
-                    )
+                    && let Some(webview) =
+                        super::popups::open_linked(&url, id, ai, features.opener, look, &open_tx)
                 {
                     return NewWindowResponse::Create { webview };
                 }
@@ -279,7 +272,6 @@ fn finish_tab(webview: &WebView, events: &EventLoopProxy<UserEvent>, spec: TabSp
     }
     enable_autofill(webview);
     super::identity::install(webview);
-    crate::plugins::bridge::apply(webview, id, events, spec.plugins);
 }
 
 /// Сохранение паролей и автозаполнение форм (хранятся зашифрованными в профиле WebView2).

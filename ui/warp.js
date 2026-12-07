@@ -225,7 +225,7 @@ function createWarp(ax) {
   card.addEventListener('click', (e) => {
     const link = e.target.closest('[data-url]');
     if (link) { close(); ax.send({ cmd: 'new_tab', input: link.dataset.url }); return; }
-    if (e.target.closest('[data-net=settings]')) { close(); ax.openSettings('proxy'); return; }
+    if (e.target.closest('[data-net=settings]')) { close(); ax.openSettings(V.kind === 'warp' ? 'warp' : 'proxy'); return; }
     // Журнал собирает Rust (строки WARP и DPI-релея, без личного) — придёт warp_log.
     if (e.target.closest('[data-net=log]')) { ax.send({ cmd: 'warp_log' }); return; }
     if (e.target.closest('[data-net=report]')) { close(); ax.report(); return; }

@@ -133,9 +133,10 @@ function createPanels(ax) {
     { id: 'translate', icon: 'translate', title: 'Перевод', desc: 'Страницы на других языках — в пару кликов.' },
     { id: 'memory', icon: 'cpu', title: 'Память', desc: 'Спящие вкладки не занимают ни мегабайта.' },
     { id: 'data', icon: 'database', title: 'Данные', desc: 'Закладки и история из Chrome, Edge, Firefox и других браузеров.' },
+    { id: 'warp', icon: 'net', title: 'WARP', desc: 'Подключение вкладок через Cloudflare WARP.' },
+    { id: 'extensions', icon: 'puzzle', title: 'Расширения', desc: 'Установка и управление расширениями Chrome.' },
     { id: 'proxy', icon: 'net', title: 'Прокси', desc: 'WARP от Cloudflare или свой прокси. Включается щитом на панели.' },
     { id: 'security', icon: 'shield', title: 'Безопасность', desc: 'Блокировка рекламы и что сайтам можно: микрофон, камера, место, уведомления и запуск приложений.' },
-    { id: 'plugins', icon: 'puzzle', title: 'Плагины', desc: 'Свои скрипты и стили для сайтов — ваши или чужие.' },
     { id: 'system', icon: 'monitor', title: 'Система', desc: 'Установка, обновления и браузер по умолчанию.' },
     { id: 'keys', icon: 'keyboard', title: 'Клавиши', desc: 'Привычные сочетания плюс пара своих.' },
   ];
@@ -280,13 +281,33 @@ function createPanels(ax) {
         <div class="note">${icon('sparkles')}<span>В панели открывается только AI Mode. Ссылки из ответа, обычная выдача Google и другие сайты открываются в новой вкладке.</span></div>`,
       translate: ax.translate.sectionHtml(),
       security: ax.adblock.sectionHtml() + ax.perms.sectionHtml(),
+      warp: `<div class="card">
+        <label class="srow"><span class="sl"><b>Включить WARP</b><small id="warpStatus" role="status"></small></span><input type="checkbox" class="tg" id="warpSwitch"></label>
+        <div class="srow" id="warpSelect" hidden><button class="btn" data-act="warp-select">Выбрать WARP</button></div>
+        <div class="srow col" id="warpInstall" hidden>
+          <span class="sl"><small>Нажимая «Установить и включить», вы принимаете <button class="lnk" data-act="warp-terms">условия Cloudflare</button> и <button class="lnk" data-act="warp-privacy">политику конфиденциальности</button>.</small></span>
+          <button class="btn primary" data-act="warp-install">Установить и включить</button>
+        </div>
+        <div class="srow" id="warpCancel" hidden><button class="btn" data-act="warp-cancel">Отменить установку</button></div>
+        ${row('IPv6 через WARP', 'Включите, если нужен сайт, доступный только по IPv6.', toggle('data-bkey', 'warp_ipv6'))}
+      </div>`,
+      extensions: `<div class="card">
+        <div class="srow" id="extUnavailable" hidden>Расширения Chrome доступны в Axiom для Windows.</div>
+        <div id="extWindows" hidden>
+          <div class="srow col"><label class="sl" for="extFolder"><b>Распакованное расширение Chrome</b><small>Укажите полный путь к папке с manifest.json. WebView2 загружает расширение из этой папки.</small></label>
+            <input id="extFolder" type="text" maxlength="4096" placeholder="Путь к папке" spellcheck="false">
+            <button type="button" class="btn primary" data-act="extension-load">Загрузить расширение</button>
+          </div>
+          <div id="extItems"></div>
+          <div class="srow" id="extStatus" role="status" hidden></div>
+        </div>
+      </div>`,
       proxy: `
         <div class="card">
           <div class="srow col" data-kw="прокси proxy warp vpn впн socks socks5 usque masque cloudflare обход блокировок свой"><span class="sl"><b>Через что</b><small id="pxNote"></small></span>
             <span class="seg" id="pxSeg"><button data-px="warp">WARP от Cloudflare</button><button data-px="custom">Свой прокси</button></span></div>
           <div class="srow col" id="pxCustomRow" data-kw="свой прокси адрес socks5 http usque 18080"><span class="sl"><b>Адрес своего прокси</b><small>SOCKS5 или HTTP без логина и пароля. Например, свой usque: <code>usque socks -b 127.0.0.1 -p 18080</code></small></span>
             <span class="inline"><input type="text" id="pxIn" placeholder="socks5://127.0.0.1:18080" spellcheck="false" maxlength="512"><button class="btn primary" data-act="px-apply">Применить</button></span></div>
-          ${row('IPv6 через WARP', 'Выключено — сайты открываются по IPv4: WARP у многих теряет IPv6-пакеты, и страницы висят. Включите, если нужен сайт, который есть только в IPv6', toggle('data-bkey', 'warp_ipv6'), 'id="pxV6Row" data-kw="ipv6 warp пакеты висит"')}
         </div>
         <h4>Сайты напрямую</h4><div class="card">
           ${row('Не пускать через прокси', 'Эти сайты и их поддомены пойдут напрямую — полезно для российских сайтов, которые не работают через VPN. Сайт увидит ваш IP, а DNS спросит системный резолвер.', '', 'data-kw="исключения blacklist whitelist напрямую без прокси vpn russian сайты домены"')}
@@ -294,7 +315,6 @@ function createPanels(ax) {
           <div class="ns-list" id="pxBypassList"></div>
         </div>
         <div class="note">${icon('net')}<span>Включает и выключает щит на панели — сразу, без перезапуска; правый клик по нему показывает, что с прокси. WARP ставится сам по первому нажатию. Через прокси идут вкладки и панель ИИ, а остальные программы на компьютере — напрямую, как и локальная сеть (роутер, localhost). Свой прокси в первый раз подключится после перезапуска Axiom — он произойдёт сам.</span></div>`,
-      plugins: ax.plugins.sectionHtml(),
       memory: `
         <div class="card">
           ${row('Диспетчер задач', 'Сколько оперативной памяти и процессора занимает каждая вкладка и сам браузер. Там же — усыпить тяжёлую вкладку. Сколько занимает вкладка, видно и при наведении на неё', '<button class="btn" data-act="tasks">Открыть · Shift+Esc</button>', 'data-kw="диспетчер задач память оперативка процессор нагрузка мегабайты тормозит жрёт shift esc"')}
@@ -392,6 +412,8 @@ function createPanels(ax) {
     sheet.classList.remove('searching');
     $('#nothing').hidden = true;
     $('#sscroll').scrollTop = 0;
+    if (s.id === 'extensions') syncExtensions();
+    if (s.id === 'warp') syncWarp(sheet);
   }
 
   // Поиск по настройкам: показываем подходящие строки из всех разделов.
@@ -427,6 +449,7 @@ function createPanels(ax) {
     if (built) {
       const sys = ax.system();
       const win = sys.platform === 'windows';
+      if (section === 'extensions') syncExtensions();
       $('#instRow').hidden = !sys.can_install;
       $('#instNote').textContent = sys.installed ? 'Установлен в профиль пользователя, есть в меню «Пуск»' : 'Сейчас запущена переносная копия. Установка скопирует Axiom в профиль и добавит в «Пуск».';
       $('#instBtn').textContent = sys.installed ? 'Обновить регистрацию' : 'Установить';
@@ -450,7 +473,6 @@ function createPanels(ax) {
       ax.translate.syncSheet();
       ax.adblock.syncSheet();
       ax.perms.syncSheet();
-      ax.plugins.syncSheet();
     }
   }
 
@@ -773,6 +795,14 @@ function createPanels(ax) {
 
   function onInput(e) {
     const el = e.target;
+    if (el.id === 'warpSwitch') {
+      if (PX.ready && PX.kind === 'warp') ax.send({ cmd: 'proxy', on: el.checked });
+      return;
+    }
+    if (el.dataset.extensionToggle) {
+      requestExtensions({ cmd: 'extension_toggle', id: el.dataset.extensionToggle, on: el.checked });
+      return;
+    }
     if (el.id === 'setFind') { filter(el.value); return; }
     if (['seCustomIn', 'uaCustomIn', 'refCustomIn', 'nsIn'].includes(el.id)) { el.classList.remove('bad'); return; }
     if (el.dataset.key) ax.setA(el.dataset.key, readVal(el));
@@ -818,6 +848,20 @@ function createPanels(ax) {
       case 'ref-custom': applyCustomReferer(); break;
       case 'ns-add': addSleepSite(); break;
       case 'px-bypass-add': addBypassSite(); break;
+      case 'warp-install': ax.send({ cmd: 'proxy_setup' }); break;
+      case 'warp-cancel': ax.send({ cmd: 'proxy_setup_cancel' }); break;
+      case 'warp-select': pickProxy('warp'); break;
+      case 'warp-terms': ax.send({ cmd: 'new_tab', input: 'https://www.cloudflare.com/application/terms/' }); break;
+      case 'warp-privacy': ax.send({ cmd: 'new_tab', input: 'https://www.cloudflare.com/application/privacypolicy/' }); break;
+      case 'extension-load': {
+        const input = $('#extFolder', sheet);
+        if (input.value.trim()) requestExtensions({ cmd: 'extension_load', folder: input.value.trim() });
+        else input.focus();
+        break;
+      }
+      case 'extension-remove':
+        requestExtensions({ cmd: 'extension_remove', id: b.dataset.extensionId });
+        break;
       case 'px-apply': applyProxy(); break;
       case 'copy': ax.copyText(JSON.stringify(ax.A, null, 2)); ax.toast('Тема скопирована'); break;
       case 'import-toggle': { const box = $('.import-box', sheet); box.hidden = !box.hidden; break; }
@@ -1102,8 +1146,7 @@ function createPanels(ax) {
     $$('[data-px]', seg).forEach((b) => b.classList.toggle('on', b.dataset.px === mode));
     const custom = $('#pxCustomRow', box);
     if (custom) custom.hidden = mode !== 'custom';
-    const v6 = $('#pxV6Row', box);
-    if (v6) v6.hidden = mode !== 'warp';
+    syncWarp(box);
     const input = $('#pxIn', box);
     if (input && document.activeElement !== input) input.value = ax.B.proxy_custom || '';
     syncBypass(box);
@@ -1114,13 +1157,73 @@ function createPanels(ax) {
       : s === 'restarting' ? 'Axiom перезапускается, чтобы подключить прокси'
       : s === 'installing' ? 'WARP ставится…'
       : s === 'unset' ? 'Впишите адрес своего прокси ниже'
-      : s === 'absent' ? 'WARP поставится по первому нажатию щита на панели — ничего вписывать не нужно'
+      : s === 'absent' ? 'WARP можно установить в разделе «WARP»'
       : s === 'failed' ? 'WARP не поставился — нажмите щит, чтобы попробовать ещё раз'
       : !PX.on ? 'Выключен: вкладки идут напрямую. Включается щитом на панели'
       : s === 'down' ? 'Включён, но не подключается — страницы не открываются'
       : s === 'up' ? 'Включён и работает'
       : 'Включён, подключается…';
   }
+  function syncWarp(box) {
+    const control = $('#warpSwitch', box);
+    if (!control) return;
+    const warp = PX.kind === 'warp';
+    const install = warp && ['absent', 'failed'].includes(PX.state);
+    $('#warpInstall', box).hidden = !install;
+    $('#warpCancel', box).hidden = !warp || PX.state !== 'installing';
+    $('#warpSelect', box).hidden = warp || PX.env;
+    control.checked = warp && PX.on;
+    control.disabled = !warp || !PX.ready || PX.state === 'restart';
+    $('#warpStatus', box).textContent = !warp ? (PX.env ? 'Действует прокси из AXIOM_PROXY.' : 'Выбран свой прокси.')
+      : PX.state === 'failed' ? (PX.error || 'Установка WARP не удалась')
+      : PX.state === 'absent' ? 'Выключен. Для первого подключения установите WARP.'
+      : PX.state === 'installing' ? 'Установка WARP…'
+      : PX.state === 'restarting' ? 'Axiom перезапускается…'
+      : PX.state === 'restart' ? 'Перезапустите Axiom, чтобы подключить WARP.'
+      : !PX.on ? 'Выключен'
+      : PX.state === 'up' ? 'Подключён'
+      : PX.state === 'down' ? 'Соединение прервано'
+      : 'Подключение…';
+  }
+
+  let extensions = null;
+  let extensionRequest = null;
+  function syncExtensions() {
+    const platform = ax.system().platform;
+    $('#extWindows', sheet).hidden = platform !== 'windows';
+    $('#extUnavailable', sheet).hidden = !platform || platform === 'windows';
+    if (platform === 'windows' && !extensions && !extensionRequest) {
+      requestExtensions({ cmd: 'extensions_list' });
+    }
+  }
+  function requestExtensions(message) {
+    if (extensionRequest) return;
+    extensionRequest = message.cmd;
+    renderExtensions();
+    ax.send(message);
+  }
+  function onExtensions(message) {
+    if (!message.error) {
+      extensions = message.items;
+      if (extensionRequest === 'extension_load') $('#extFolder', sheet).value = '';
+    } else if (extensionRequest === 'extensions_list') {
+      extensions = [];
+    }
+    extensionRequest = null;
+    renderExtensions(message.error);
+  }
+  function renderExtensions(error) {
+    const status = $('#extStatus', sheet);
+    const busy = !!extensionRequest;
+    $('[data-act="extension-load"]', sheet).disabled = busy;
+    $('#extItems', sheet).innerHTML = (extensions || []).map((item) => `<div class="srow">
+      <label><input type="checkbox" class="tg" data-extension-toggle="${esc(item.id)}" ${item.enabled ? 'checked' : ''} ${busy ? 'disabled' : ''}> ${esc(item.name)}</label>
+      <button type="button" class="btn" data-act="extension-remove" data-extension-id="${esc(item.id)}" ${busy ? 'disabled' : ''}>Удалить</button>
+    </div>`).join('');
+    status.textContent = error || (busy ? 'Обновляю список расширений…' : extensions?.length === 0 ? 'Расширений пока нет' : '');
+    status.hidden = !status.textContent;
+  }
+
   function pickProxy(mode) {
     if (ax.B.proxy_mode === mode) return;
     ax.B.proxy_mode = mode;
@@ -1527,5 +1630,5 @@ function createPanels(ax) {
     return many;
   }
 
-  return { open, hide, leave, close, isOpen, sync, onProxy, openOnboarding, onImported, onInstalled, onSystem, importSoon, onReportInfo, onReported, onReportFile, bugSoon };
+  return { open, hide, leave, close, isOpen, sync, onProxy, onExtensions, openOnboarding, onImported, onInstalled, onSystem, importSoon, onReportInfo, onReported, onReportFile, bugSoon };
 }

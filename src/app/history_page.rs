@@ -81,6 +81,11 @@ impl App {
         if self.history.remove_since(since) > 0 {
             self.save_history();
         }
+        // На Windows у интерфейса своё окружение: история вкладок — в профиле вкладок,
+        // его держит скрытый webview расширений.
+        #[cfg(windows)]
+        clear_engine_history(&self.extension_host, since);
+        #[cfg(not(windows))]
         clear_engine_history(&self.ui, since);
     }
 
@@ -103,10 +108,11 @@ fn is_web(url: &str) -> bool {
 }
 
 /// Своя история движка (WebView2 ведёт её в папке профиля, рядом с куками) за тот же
-/// срок. Профиль у вкладок и интерфейса общий, поэтому хватает webview интерфейса.
+/// срок. `webview` — любой из профиля вкладок: профиль у них общий. Интерфейс на Windows
+/// живёт в отдельном окружении (`webview-ui`), его история — не та.
 /// Куки, кэш и пароли не трогаем: очищается только история.
 #[cfg(windows)]
-fn clear_engine_history(ui: &wry::WebView, since: u64) {
+fn clear_engine_history(webview: &wry::WebView, since: u64) {
     use webview2_com::{
         ClearBrowsingDataCompletedHandler,
         Microsoft::Web::WebView2::Win32::{
@@ -124,10 +130,11 @@ fn clear_engine_history(ui: &wry::WebView, since: u64) {
         }
         Ok(())
     }));
-    // SAFETY: ядро webview интерфейса живое, вызов идёт в потоке интерфейса;
+    // SAFETY: ядро webview живое, вызов идёт в потоке интерфейса;
     // обработчик COM держит сам, пока очистка не закончится.
     let result = unsafe {
-        ui.webview()
+        webview
+            .webview()
             .cast::<ICoreWebView2_13>()
             .and_then(|core| core.Profile())
             .and_then(|profile| profile.cast::<ICoreWebView2Profile2>())
@@ -148,7 +155,7 @@ fn clear_engine_history(ui: &wry::WebView, since: u64) {
 
 /// WebKitGTK своей истории посещений на диске не ведёт: чистить нечего.
 #[cfg(not(windows))]
-fn clear_engine_history(_ui: &wry::WebView, _since: u64) {}
+fn clear_engine_history(_webview: &wry::WebView, _since: u64) {}
 
 #[cfg(test)]
 mod tests {

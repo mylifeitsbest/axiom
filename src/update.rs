@@ -398,6 +398,9 @@ impl Updater {
             return false;
         }
         self.beta = beta;
+        if beta && matches!(self.how, How::Aur | How::Pacman) {
+            self.rollback = false;
+        }
         self.latest = None;
         self.checked = Checked::Never;
         self.check_error.clear();
@@ -1165,6 +1168,20 @@ mod tests {
         apt.how = How::Apt;
         apt.set_beta(true);
         assert!(!apt.beta);
+    }
+
+    #[test]
+    fn approval_unblocks_arch_after_rollback_was_offered() {
+        for how in [How::Aur, How::Pacman] {
+            let mut up = Updater::new();
+            up.how = how;
+            up.rollback = true;
+            assert!(up.set_beta(true));
+            let next = beta(9, 9, 9, 1);
+            up.on_checked(Ok(next), true);
+            assert!(!up.rolling_back());
+            assert_eq!(up.latest, Some(next));
+        }
     }
 
     /// Пустое устройство для `curl --output` есть на самом деле (однажды путь

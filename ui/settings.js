@@ -466,8 +466,8 @@ function createPanels(ax) {
     $('#betaRow').hidden = !u?.beta_available || access !== 'approved';
     $('#betaApplyRow').hidden = !u?.beta_available || access === 'approved';
     $('#betaNote').textContent = {
-      none: 'Бета-версии — по заявке. Подайте её: когда одобрят, бета включится сама',
-      pending: 'Заявка отправлена и ждёт решения. Когда её одобрят, бета включится сама',
+      none: 'Бета-версии — по заявке. Подайте её. После одобрения Axiom предложит установить бету',
+      pending: 'Заявка отправлена и ждёт решения. После одобрения Axiom предложит установить бету',
       rejected: 'Заявку отклонили. Можно подать снова',
       revoked: 'Доступ к бета-тесту отозван',
     }[access] || '';

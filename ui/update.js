@@ -298,6 +298,10 @@ function createUpdate(ax) {
   // ---------- сообщения из Rust ----------
   function onState(m) {
     U = m;
+    const offerArchBeta = (m.how === 'aur' || m.how === 'pacman')
+      && m.beta_access === 'approved' && !m.rollback && beta()
+      && m.latest !== announced && m.latest !== later
+      && !/-beta\.\d+$/.test(m.current);
     if (m.manual) {
       if (m.latest) ax.toast(`Доступна Axiom ${m.latest}`);
       else if (m.checked === 'failed') ax.toast(`Не удалось проверить: ${m.check_error}`);
@@ -311,6 +315,8 @@ function createUpdate(ax) {
       // Список изменений установленной версии от доступного обновления не зависит.
       if (view === 'notes' && !m.latest) which = 'current';
       if (m.latest || view === 'notes') { renderPanel(); position(); } else close();
+    } else if (offerArchBeta) {
+      open();
     } else {
       trySoon();
     }

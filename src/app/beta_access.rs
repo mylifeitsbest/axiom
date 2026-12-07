@@ -37,6 +37,7 @@ impl App {
             beta::Status::Approved if changed => {
                 // Пустили — бета включается сама.
                 self.set_beta_setting(true);
+                self.updater.check(&self.events, false);
                 self.send(&ToUi::Toast {
                     text: "Вас приняли в бета-тест: бета-версии включены",
                 });

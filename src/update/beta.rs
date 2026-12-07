@@ -4,7 +4,7 @@
 //! копии Axiom, чью заявку одобрили. Заявку подают из «Настройки → Система»:
 //! случайный ключ этой копии (128 бит, с пингами и отчётами не связан) уходит на
 //! `POST {STATS_URL}/ba` вместе с тем, что человек написал. Пока заявка ждёт
-//! решения, Axiom раз в 20 минут спрашивает о ней (`POST /bs`). Одобрили — бета
+//! решения, Axiom раз в минуту спрашивает о ней (`POST /bs`). Одобрили — бета
 //! включается сама, ключ идёт в заголовке Authorization за бета-сборками
 //! (`GET /b/<файл>`). Отозвали или отклонили — бета выключается, а бета-сборка
 //! возвращается на обычную версию (см. `Updater::rollback`). Пока заявка ждёт
@@ -36,7 +36,7 @@ use crate::events::UserEvent;
 
 const FILE: &str = "beta.json";
 /// Как часто спрашивать о заявке, которая ждёт решения.
-const ASK_EVERY: Duration = Duration::from_secs(20 * 60);
+const ASK_EVERY: Duration = Duration::from_secs(60);
 const WARMUP: Duration = Duration::from_secs(30);
 /// Что можно написать в заявке (столько же принимает сервер).
 pub const MAX_CONTACT: usize = 200;
@@ -297,7 +297,7 @@ fn send_apply(contact: &str, about: &str, former: bool) -> Result<Status> {
     Ok(status)
 }
 
-/// Пока заявка ждёт решения, раз в 20 минут спрашиваем сервер. Один раз за запуск.
+/// Пока заявка ждёт решения, раз в минуту спрашиваем сервер. Один раз за запуск.
 pub fn listen(events: EventLoopProxy<UserEvent>) {
     let spawned = thread::Builder::new().name("beta".into()).spawn(move || {
         thread::sleep(WARMUP);

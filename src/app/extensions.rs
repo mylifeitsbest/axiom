@@ -1,3 +1,4 @@
+mod crx;
 pub(crate) mod store;
 
 use std::path::PathBuf;
@@ -27,6 +28,7 @@ pub(crate) enum Event {
     Listed(Result<Vec<Entry>>),
     Changed(Result<()>),
     StorePrepared(Result<store::Package>),
+    StoreInstalled(Result<()>),
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -38,7 +40,7 @@ pub(crate) struct Entry {
 
 pub(super) enum Action {
     List,
-    Load(PathBuf, Option<store::Package>),
+    Load(PathBuf, Option<String>),
     Enable(String, bool),
     Remove(String),
 }
@@ -52,62 +54,130 @@ pub(super) fn build_host(window: &Window, context: &mut WebContext, look: Look) 
 }
 
 impl super::App {
-    pub(super) fn install_store_extension(&mut self, id: String) {
+    pub(super) fn install_store_extension(&mut self, expected: String) {
         if self.extensions_busy {
+            self.send(&ToUi::Toast {
+                text: "Дождитесь завершения операции с расширениями",
+            });
             return;
         }
+        let id = self
+            .tabs
+            .active_tab()
+            .and_then(|tab| store::extension_id(&tab.url));
+        let Some(id) = id.filter(|id| id == &expected) else {
+            return;
+        };
+        let Some(chromium) = crate::tabs::identity::chromium_major() else {
+            self.send(&ToUi::Toast {
+                text: "Не удалось определить версию WebView2",
+            });
+            return;
+        };
+
         let root = self.paths.root.clone();
         let events = self.events.clone();
-        match std::thread::Builder::new()
-            .name("axiom-extension-store".into())
+        self.extensions_busy = true;
+        self.send(&ToUi::ExtensionInstallState { busy: true });
+        if let Err(error) = std::thread::Builder::new()
+            .name("axiom-chrome-web-store".into())
             .spawn(move || {
-                let result = store::prepare(&root, &id);
+                let result = store::prepare(&root, id, chromium);
                 let _ = events.send_event(UserEvent::Extensions(Event::StorePrepared(result)));
-            }) {
-            Ok(_) => self.extensions_busy = true,
-            Err(error) => self.on_extensions(Event::Changed(Err(error.into()))),
+            })
+        {
+            self.finish_store_install(Err(error.into()));
+        }
+    }
+
+    pub(super) fn confirm_store_extension(&mut self, install: bool) {
+        let Some(package) = self.extension_install.take() else {
+            return;
+        };
+        if !install {
+            self.extensions_busy = false;
+            self.send(&ToUi::ExtensionInstallState { busy: false });
+            return;
+        }
+        let id = package.id.clone();
+        let result = package
+            .commit()
+            .and_then(|path| self.start_extension_action(Action::Load(path, Some(id))));
+        if let Err(error) = result {
+            self.finish_store_install(Err(error));
         }
     }
 
     pub(super) fn run_extensions(&mut self, action: Action) {
         if self.extensions_busy {
+            self.send(&ToUi::Extensions {
+                items: &[],
+                error: Some("Дождитесь завершения операции с расширениями"),
+            });
             return;
         }
-        let profile = self.extension_host.webview().cast::<ICoreWebView2_13>();
-        // SAFETY: all profile calls and completions run on the WebView2 UI thread.
-        let result = unsafe {
-            profile
-                .and_then(|view| view.Profile()?.cast::<ICoreWebView2Profile7>())
-                .context("Обновите WebView2 Runtime для работы с расширениями")
-                .and_then(|profile| start(&profile, action, self.events.clone()))
-        };
-        match result {
+        match self.start_extension_action(action) {
             Ok(()) => self.extensions_busy = true,
             Err(error) => self.on_extensions(Event::Listed(Err(error))),
         }
     }
 
-    pub(super) fn on_extensions(&mut self, event: Event) {
+    fn start_extension_action(&self, action: Action) -> Result<()> {
+        let profile = self.extension_host.webview().cast::<ICoreWebView2_13>();
+        // SAFETY: all profile calls and completions run on the WebView2 UI thread.
+        let profile =
+            unsafe { profile.and_then(|view| view.Profile()?.cast::<ICoreWebView2Profile7>()) }
+                .context("Обновите WebView2 Runtime для работы с расширениями")?;
+        start(&profile, action, self.events.clone())
+    }
+
+    fn finish_store_install(&mut self, result: Result<()>) {
         self.extensions_busy = false;
+        self.send(&ToUi::ExtensionInstallState { busy: false });
+        match result {
+            Ok(()) => {
+                self.send(&ToUi::Toast {
+                    text: "Расширение установлено",
+                });
+                self.run_extensions(Action::List);
+            }
+            Err(error) => self.send(&ToUi::Toast {
+                text: &format!("{error:#}"),
+            }),
+        }
+    }
+
+    pub(super) fn on_extensions(&mut self, event: Event) {
         match event {
             Event::StorePrepared(Ok(package)) => {
-                self.run_extensions(Action::Load(package.folder.clone(), Some(package)));
+                self.extension_install = Some(package);
+                if let Some(package) = &self.extension_install {
+                    self.send(&ToUi::ExtensionInstallPrompt {
+                        info: &package.info,
+                    });
+                }
             }
+            Event::StoreInstalled(result) => self.finish_store_install(result),
+            Event::StorePrepared(Err(error)) => self.finish_store_install(Err(error)),
+            event => self.on_extension_list_event(event),
+        }
+    }
+
+    fn on_extension_list_event(&mut self, event: Event) {
+        self.extensions_busy = false;
+        match event {
             Event::Changed(Ok(())) => self.run_extensions(Action::List),
             Event::Listed(Ok(items)) => self.send(&ToUi::Extensions {
                 items: &items,
-                catalog: &store::catalog(&self.paths.root, &items),
                 error: None,
             }),
-            Event::Changed(Err(error))
-            | Event::Listed(Err(error))
-            | Event::StorePrepared(Err(error)) => {
+            Event::Changed(Err(error)) | Event::Listed(Err(error)) => {
                 self.send(&ToUi::Extensions {
                     items: &[],
-                    catalog: &[],
                     error: Some(&format!("{error:#}")),
-                });
+                })
             }
+            _ => {}
         }
     }
 }
@@ -120,23 +190,27 @@ fn start(
     let notify = move |event| {
         let _ = events.send_event(UserEvent::Extensions(event));
     };
-    if let Action::Load(path, package) = action {
+    if let Action::Load(path, expected_id) = action {
         ensure!(
             path.is_absolute() && path.join("manifest.json").is_file(),
             "Укажите полный путь к папке с manifest.json"
         );
         let done = ProfileAddBrowserExtensionCompletedHandler::create(Box::new(
             move |result, extension| {
-                let result = result
-                    .context("WebView2 не загрузил расширение")
-                    .and_then(|()| {
-                        if let Some(package) = package {
-                            let extension = extension.context("WebView2 не вернул расширение")?;
-                            package.registered(&id(&extension)?)?;
-                        }
+                let result = result.context("WebView2 не загрузил расширение");
+                if let Some(expected_id) = expected_id {
+                    let result = result.and_then(|()| {
+                        let extension = extension.context("WebView2 не вернул расширение")?;
+                        ensure!(
+                            id(&extension)? == expected_id,
+                            "WebView2 изменил идентификатор расширения"
+                        );
                         Ok(())
                     });
-                notify(Event::Changed(result));
+                    notify(Event::StoreInstalled(result));
+                } else {
+                    notify(Event::Changed(result));
+                }
                 Ok(())
             },
         ));

@@ -1218,6 +1218,7 @@
     return null;
   }
   document.addEventListener('keydown', (e) => {
+    if (extensionPrompt.open) return;
     const a = keyAction(e);
     if (a) {
       if (overlayReasons.has('onb') && a !== 'reload') { e.preventDefault(); return; }
@@ -1305,12 +1306,54 @@
     send({ cmd: 'open_history' });
   }
 
+  // Кнопка браузера привязана к адресу карточки официального магазина.
+  let extensionInstallBusy = false;
+  function chromeStoreId(raw) {
+    try {
+      const url = new URL(raw);
+      if (url.origin !== 'https://chromewebstore.google.com' || url.username || url.password) return null;
+      return /^\/detail\/(?:[^/]+\/)?([a-p]{32})$/.exec(url.pathname)?.[1] || null;
+    } catch { return null; }
+  }
+  function renderChromeInstall() {
+    const button = $('#chromeExtensionInstall');
+    button.hidden = SYS.platform !== 'windows' || !chromeStoreId(activeTab()?.url);
+    button.disabled = extensionInstallBusy;
+    $('#chromeExtensionLabel').textContent = extensionInstallBusy ? 'Загрузка…' : 'Установить в Axiom';
+  }
+  $('#chromeExtensionInstall').addEventListener('click', () => {
+    const id = chromeStoreId(activeTab()?.url);
+    if (id && !extensionInstallBusy) send({ cmd: 'extension_install', id });
+  });
+
+  const extensionPrompt = $('#extensionPrompt');
+  function openExtensionPrompt(info) {
+    $('#extensionPromptName').textContent = info.name;
+    const hosts = info.hosts || [];
+    const permissions = info.permissions || [];
+    const allSites = hosts.includes('<all_urls>') || hosts.includes('*://*/*');
+    $('#extensionPromptAccess').hidden = !hosts.length && !permissions.length;
+    $('#extensionPromptAccess').open = !!hosts.length;
+    $('#extensionPromptHosts').textContent = allSites ? 'Доступ к страницам всех сайтов' : hosts.join(', ');
+    $('#extensionPromptHosts').hidden = !hosts.length;
+    $('#extensionPromptPermissions').textContent = permissions.join(', ');
+    $('#extensionPromptPermissions').hidden = !permissions.length;
+    extensionPrompt.returnValue = 'cancel';
+    setOverlay('extension-consent', true);
+    extensionPrompt.showModal();
+  }
+  extensionPrompt.addEventListener('close', () => {
+    setOverlay('extension-consent', false);
+    send({ cmd: 'extension_install_confirm', install: extensionPrompt.returnValue === 'install' });
+  });
+
   // ---------- приём сообщений из Rust ----------
   function render() {
     renderTabs();
     renderContent();
     renderOmni();
     zm.render(activeTab());
+    renderChromeInstall();
     renderAwake();
     renderAi();
     renderSettings();
@@ -1374,6 +1417,8 @@
       if (!sugNav) renderSug();
     },
     extensions(m) { panels.onExtensions(m); },
+    extension_install_state(m) { extensionInstallBusy = m.busy; renderChromeInstall(); },
+    extension_install_prompt(m) { openExtensionPrompt(m.info); },
     proxy(m) { wp.onState(m); panels.onProxy(m); },
     warp_log(m) { wp.onLog(m); },
     hotkey(m) { hotkey(m.action); },
@@ -1385,7 +1430,7 @@
       $('[data-win=maximize]').title = S.maximized ? 'Восстановить' : 'Развернуть';
       renderCaps();
     },
-    system(m) { SYS = { ...SYS, ...(m.status || {}) }; panels.onSystem(); newtab.onSystem(); configureIsland(); },
+    system(m) { SYS = { ...SYS, ...(m.status || {}) }; panels.onSystem(); newtab.onSystem(); renderChromeInstall(); configureIsland(); },
     imported(m) { panels.onImported(m); newtab.onImported(m); },
     installed(m) { panels.onInstalled(m); },
     downloads(m) { dl.onList(m); isl.onDownloads(m); },

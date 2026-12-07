@@ -270,6 +270,11 @@ fn today() -> u64 {
         .map_or(0, |d| d.as_secs() / 86_400)
 }
 
+#[cfg(windows)]
+pub fn chromium_major() -> Option<u64> {
+    engine().and_then(chrome_major)
+}
+
 /// Основная версия Chrome из строки движка (у WebView2 она есть, у WebKitGTK нет).
 fn chrome_major(engine: &str) -> Option<u64> {
     let rest = &engine[engine.find("Chrome/")? + "Chrome/".len()..];

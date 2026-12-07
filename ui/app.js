@@ -1257,6 +1257,7 @@
     get B() { return B; },
     PRESETS, ACCENTS,
     esc, send, toast, swap, ms, speed, setOverlay, copyText, setA, mergeAppearance,
+    openExtension: (id) => openExtensionFrom(id, $('#extensionsBtn')),
     cssLoads, cssCut: () => cssCut,
     system: () => SYS,
     update: () => upd.state(),
@@ -1306,6 +1307,51 @@
     wantHistory = q || null;
     send({ cmd: 'open_history' });
   }
+
+  let openExtensionId = null;
+  let extensionActions = [];
+  function openExtensionFrom(id, button) {
+    const { x, y, width: w, height: h } = button.getBoundingClientRect();
+    send({ cmd: 'extension_open', id, anchor: { x, y, w, h } });
+  }
+  function renderExtensionActions(items) {
+    const holder = $('#extensionActions');
+    const actions = items.filter((item) => item.enabled && item.can_open);
+    if (JSON.stringify(extensionActions) === JSON.stringify(actions)) return;
+    extensionActions = actions;
+    const buttons = new Map(Array.from(holder.children, (button) => [button.dataset.extensionAction, button]));
+    for (const item of actions) {
+      let button = buttons.get(item.id);
+      if (!button) {
+        button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'ib extension-action';
+        button.dataset.extensionAction = item.id;
+        holder.append(button);
+      }
+      buttons.delete(item.id);
+      button.title = item.name;
+      button.setAttribute('aria-label', item.name);
+      button.setAttribute('aria-pressed', String(openExtensionId === item.id));
+      if (item.icon) {
+        const image = document.createElement('img');
+        image.src = item.icon;
+        image.alt = '';
+        button.replaceChildren(image);
+      } else {
+        button.innerHTML = icon('puzzle');
+      }
+    }
+    for (const button of buttons.values()) button.remove();
+    holder.hidden = !actions.length;
+  }
+  $('#extensionActions').addEventListener('click', (event) => {
+    const button = event.target.closest('[data-extension-action]');
+    if (button) openExtensionFrom(button.dataset.extensionAction, button);
+  });
+  document.addEventListener('pointerdown', (event) => {
+    if (openExtensionId && !event.target.closest('[data-extension-action]')) send({ cmd: 'extension_popup_close' });
+  }, true);
 
   // Кнопка браузера привязана к адресу карточки официального магазина.
   let extensionInstallBusy = false;
@@ -1422,6 +1468,7 @@
     extensions(m) {
       panels.onExtensions(m);
       if (m.error) return;
+      renderExtensionActions(m.items);
       const ids = new Set(m.items.map((item) => item.id));
       if (knownExtensionIds && m.items.some((item) => !knownExtensionIds.has(item.id))) {
         const button = $('#extensionsBtn');
@@ -1430,6 +1477,12 @@
         button.classList.add('extension-added');
       }
       knownExtensionIds = ids;
+    },
+    extension_popup(m) {
+      openExtensionId = m.id;
+      for (const button of $('#extensionActions').children) {
+        button.setAttribute('aria-pressed', String(button.dataset.extensionAction === openExtensionId));
+      }
     },
     extension_install_state(m) { extensionInstallBusy = m.busy; renderChromeInstall(); },
     extension_install_prompt(m) { openExtensionPrompt(m.info); },

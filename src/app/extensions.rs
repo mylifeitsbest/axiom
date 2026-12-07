@@ -1,5 +1,6 @@
 mod crx;
 mod pages;
+pub(crate) mod popup;
 pub(crate) mod store;
 
 use std::path::PathBuf;
@@ -27,7 +28,11 @@ use crate::{
 #[derive(Debug)]
 pub(crate) enum Event {
     Listed(Result<Vec<Entry>>),
-    Opened(Result<(String, String)>),
+    Opened {
+        result: Result<Destination>,
+        request: Option<popup::Request>,
+    },
+    Popup(popup::Change),
     Changed(Result<()>),
     StorePrepared(Result<store::Package>),
     Loaded {
@@ -36,17 +41,25 @@ pub(crate) enum Event {
     },
 }
 
+#[derive(Debug)]
+pub(crate) struct Destination {
+    url: String,
+    name: String,
+    popup: bool,
+}
+
 #[derive(Debug, serde::Serialize)]
 pub(crate) struct Entry {
     id: String,
     name: String,
     enabled: bool,
     can_open: bool,
+    icon: Option<String>,
 }
 
 pub(super) enum Action {
     List,
-    Open(String),
+    Open(String, Option<popup::Request>),
     Load(PathBuf, Option<String>),
     Enable(String, bool),
     Remove(String),
@@ -115,6 +128,83 @@ impl super::App {
         }
     }
 
+    pub(super) fn open_extension(&mut self, id: String, anchor: Option<crate::ipc::Rect>) {
+        let was_open = self
+            .extension_popup
+            .as_ref()
+            .is_some_and(|popup| popup.id == id);
+        self.close_extension_popup();
+        if was_open {
+            return;
+        }
+        let request = anchor.map(|anchor| popup::Request {
+            anchor,
+            token: self.extension_popup_token,
+        });
+        self.run_extensions(Action::Open(id, request));
+    }
+
+    pub(super) fn close_extension_popup(&mut self) {
+        self.extension_popup_token = self.extension_popup_token.wrapping_add(1);
+        if self.extension_popup.take().is_some() {
+            self.send(&ToUi::ExtensionPopup { id: None });
+        }
+    }
+
+    fn on_extension_popup(&mut self, change: popup::Change) {
+        match change {
+            popup::Change::Resize(token, width, height) if token == self.extension_popup_token => {
+                if let Some(popup) = &self.extension_popup {
+                    popup.resize(&self.window, width, height);
+                }
+            }
+            popup::Change::Close(token) if token == self.extension_popup_token => {
+                self.close_extension_popup()
+            }
+            _ => {}
+        }
+    }
+
+    fn show_extension(
+        &mut self,
+        destination: Destination,
+        request: Option<popup::Request>,
+    ) -> Result<()> {
+        if let Some(request) = request {
+            if request.token != self.extension_popup_token {
+                return Ok(());
+            }
+            if destination.popup {
+                let look = self.look();
+                self.extension_popup = Some(
+                    popup::Popup::build(
+                        &self.window,
+                        &mut self.context,
+                        &self.events,
+                        look,
+                        request,
+                        &destination.url,
+                    )
+                    .context("Не удалось открыть окно расширения")?,
+                );
+                let id = self.extension_popup.as_ref().map(|popup| popup.id.as_str());
+                self.send(&ToUi::ExtensionPopup { id });
+                return Ok(());
+            }
+        }
+        let existing = self
+            .tabs
+            .iter()
+            .find(|tab| tab.url == destination.url)
+            .map(|tab| tab.id);
+        let id = existing.unwrap_or_else(|| {
+            self.tabs
+                .add(destination.url, destination.name, false, None)
+        });
+        self.activate(id);
+        Ok(())
+    }
+
     pub(super) fn run_extensions(&mut self, action: Action) {
         if self.extensions_busy {
             self.send(&ToUi::Extensions {
@@ -168,6 +258,7 @@ impl super::App {
 
     pub(super) fn on_extensions(&mut self, event: Event) {
         match event {
+            Event::Popup(change) => self.on_extension_popup(change),
             Event::StorePrepared(Ok(package)) => {
                 self.extension_install = Some(package);
                 if let Some(package) = &self.extension_install {
@@ -194,18 +285,15 @@ impl super::App {
     fn on_extension_list_event(&mut self, event: Event) {
         self.extensions_busy = false;
         match event {
-            Event::Opened(Ok((url, name))) => {
-                let existing = self
-                    .tabs
-                    .iter()
-                    .find(|tab| tab.url == url)
-                    .map(|tab| tab.id);
-                let id = existing.unwrap_or_else(|| self.tabs.add(url, name, false, None));
-                self.activate(id);
+            Event::Opened { result, request } => {
+                if let Err(error) =
+                    result.and_then(|destination| self.show_extension(destination, request))
+                {
+                    self.send(&ToUi::Toast {
+                        text: &format!("{error:#}"),
+                    });
+                }
             }
-            Event::Opened(Err(error)) => self.send(&ToUi::Toast {
-                text: &format!("{error:#}"),
-            }),
             Event::Changed(Ok(())) => self.run_extensions(Action::List),
             Event::Listed(Ok(items)) => self.send(&ToUi::Extensions {
                 items: &items,
@@ -272,19 +360,26 @@ fn start(
                     let pages = pages::Pages::read(profile_path, managed, folders);
                     notify(Event::Listed(list.and_then(|list| entries(&list, &pages))));
                 }
-                Action::Open(id) => {
+                Action::Open(id, request) => {
                     let pages = pages::Pages::read(profile_path, managed, folders);
                     let opened = list.and_then(|list| {
                         let extension = entries(&list, &pages)?
                             .into_iter()
                             .find(|entry| entry.id == id && entry.enabled)
                             .context("Расширение выключено или удалено")?;
-                        let url = pages
-                            .url(&id)
+                        let interface = pages
+                            .interface(&id)
                             .context("У расширения нет доступной страницы")?;
-                        Ok((url, extension.name))
+                        Ok(Destination {
+                            url: interface.page,
+                            name: extension.name,
+                            popup: interface.popup,
+                        })
                     });
-                    notify(Event::Opened(opened));
+                    notify(Event::Opened {
+                        result: opened,
+                        request,
+                    });
                 }
                 _ => {
                     if let Err(error) = list.and_then(|list| change(&list, action, &notify)) {
@@ -352,8 +447,10 @@ fn read_entry(
     unsafe { extension.Name(&mut name)? };
     let name = take_pwstr(name);
     unsafe { extension.IsEnabled(&mut enabled)? };
+    let interface = pages.interface(&id);
     Ok(Entry {
-        can_open: pages.url(&id).is_some(),
+        can_open: interface.is_some(),
+        icon: interface.and_then(|interface| interface.icon),
         id,
         name,
         enabled: enabled.as_bool(),

@@ -140,6 +140,10 @@ input,textarea,select{font:inherit;color:inherit}
 .omni .ib.on{color:var(--acc)}
 .omni.find .ds{display:none}
 
+.extension-actions{display:flex;align-items:center;gap:1px;max-width:min(188px,25vw);overflow-x:auto;scrollbar-width:none}
+.extension-actions .extension-action{flex:none}
+.extension-action img{width:18px;height:18px;object-fit:contain;pointer-events:none}
+.extension-action[aria-pressed=true]{background:color-mix(in oklab,var(--acc) 20%,transparent)}
 .acts{display:flex;gap:1px}
 .app.no-ai-btn #aiBtn{display:none}
 [data-layout=side] .acts{justify-content:flex-start;padding:2px 0}

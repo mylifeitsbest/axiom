@@ -25,6 +25,9 @@ use crate::{
     tabs::webview::{self, Look},
 };
 
+/// Сколько после потери фокуса окном расширения щелчок по его же значку значит «закрыть».
+const BLUR_TOGGLE: std::time::Duration = std::time::Duration::from_millis(600);
+
 #[derive(Debug)]
 pub(crate) enum Event {
     Listed(Result<Vec<Entry>>),
@@ -129,12 +132,19 @@ impl super::App {
     }
 
     pub(super) fn open_extension(&mut self, id: String, anchor: Option<crate::ipc::Rect>) {
+        // Щелчок по значку открытого окна: нажатие мыши уводит фокус на панель, окно
+        // закрывается раньше, чем сюда приходит щелчок. Это тоже «закрыть», а не
+        // «открыть заново» (страница окна перезагрузилась бы и потеряла своё состояние).
+        let just_blurred = self
+            .extension_popup_blurred
+            .take()
+            .is_some_and(|(blurred, at)| blurred == id && at.elapsed() < BLUR_TOGGLE);
         let was_open = self
             .extension_popup
             .as_ref()
             .is_some_and(|popup| popup.id == id);
         self.close_extension_popup();
-        if was_open {
+        if was_open || (just_blurred && anchor.is_some()) {
             return;
         }
         let request = anchor.map(|anchor| popup::Request {
@@ -159,6 +169,13 @@ impl super::App {
                 }
             }
             popup::Change::Close(token) if token == self.extension_popup_token => {
+                self.close_extension_popup()
+            }
+            popup::Change::Blur(token) if token == self.extension_popup_token => {
+                self.extension_popup_blurred = self
+                    .extension_popup
+                    .as_ref()
+                    .map(|popup| (popup.id.clone(), std::time::Instant::now()));
                 self.close_extension_popup()
             }
             _ => {}
@@ -205,12 +222,28 @@ impl super::App {
         Ok(())
     }
 
+    /// Интерфейс загрузился (первый раз или заново, когда его процесс упал): окошка с
+    /// вопросом об установке в нём уже нет — установку отменяем, иначе все действия с
+    /// расширениями до перезапуска отвечали бы «Дождитесь завершения…».
+    pub(super) fn extensions_ui_ready(&mut self) {
+        if self.extension_install.take().is_some() {
+            self.extensions_busy = false;
+        }
+        self.run_extensions(Action::List);
+    }
+
     pub(super) fn run_extensions(&mut self, action: Action) {
         if self.extensions_busy {
-            self.send(&ToUi::Extensions {
-                items: &[],
-                error: Some("Дождитесь завершения операции с расширениями"),
-            });
+            const WAIT: &str = "Дождитесь завершения операции с расширениями";
+            // Значок на панели ошибок списка не показывает — щелчок не должен пропадать молча.
+            if matches!(action, Action::Open(..)) {
+                self.send(&ToUi::Toast { text: WAIT });
+            } else {
+                self.send(&ToUi::Extensions {
+                    items: &[],
+                    error: Some(WAIT),
+                });
+            }
             return;
         }
         match self.start_extension_action(action) {
@@ -357,11 +390,20 @@ fn start(
                 .and_then(|()| list.context("Список расширений недоступен"));
             match action {
                 Action::List => {
-                    let pages = pages::Pages::read(profile_path, managed, folders);
-                    notify(Event::Listed(list.and_then(|list| entries(&list, &pages))));
+                    let pages = pages::Pages::read(profile_path, folders);
+                    let listed = list.and_then(|list| entries(&list, &pages));
+                    // Список верный — заодно убрать файлы удалённых и прежних версий.
+                    if let Ok(items) = &listed {
+                        let keep = items
+                            .iter()
+                            .map(|item| (item.id.clone(), pages.folders_of(&item.id)))
+                            .collect();
+                        std::thread::spawn(move || pages::sweep(&managed, &keep));
+                    }
+                    notify(Event::Listed(listed));
                 }
                 Action::Open(id, request) => {
-                    let pages = pages::Pages::read(profile_path, managed, folders);
+                    let pages = pages::Pages::read(profile_path, folders);
                     let opened = list.and_then(|list| {
                         let extension = entries(&list, &pages)?
                             .into_iter()

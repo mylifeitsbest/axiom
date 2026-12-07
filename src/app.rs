@@ -86,6 +86,9 @@ pub struct App {
     extension_folders: std::collections::HashMap<String, std::path::PathBuf>,
     #[cfg(windows)]
     extension_popup: Option<extensions::popup::Popup>,
+    /// Окно расширения закрылось потерей фокуса: чьё и когда (см. `open_extension`).
+    #[cfg(windows)]
+    extension_popup_blurred: Option<(String, std::time::Instant)>,
     #[cfg(windows)]
     extension_popup_token: u64,
     context: WebContext,
@@ -263,6 +266,8 @@ impl App {
             extension_folders: std::collections::HashMap::new(),
             #[cfg(windows)]
             extension_popup: None,
+            #[cfg(windows)]
+            extension_popup_blurred: None,
             #[cfg(windows)]
             extension_popup_token: 0,
             context,
@@ -446,7 +451,7 @@ impl App {
                 self.push_state();
                 self.push_proxy();
                 #[cfg(windows)]
-                self.run_extensions(extensions::Action::List);
+                self.extensions_ui_ready();
                 if std::mem::take(&mut self.settings.moved_ai_proxy) {
                     // Записать без прежнего поля, чтобы перенос не повторялся.
                     self.persist_settings();

@@ -17,24 +17,18 @@ pub(super) struct Interface {
 
 pub(super) struct Pages {
     profile: PathBuf,
-    managed: PathBuf,
     settings: Value,
     folders: HashMap<String, PathBuf>,
 }
 
 impl Pages {
-    pub(super) fn read(
-        profile: PathBuf,
-        managed: PathBuf,
-        folders: HashMap<String, PathBuf>,
-    ) -> Self {
+    pub(super) fn read(profile: PathBuf, folders: HashMap<String, PathBuf>) -> Self {
         let path = profile.join("Secure Preferences");
         let settings = read_json(&path, 32 * 1024 * 1024)
             .and_then(|mut data| data["extensions"].as_object_mut()?.remove("settings"))
             .unwrap_or_default();
         Self {
             profile,
-            managed,
             settings,
             folders,
         }
@@ -49,7 +43,7 @@ impl Pages {
             .get(id)
             .cloned()
             .or_else(|| self.persisted_folder(id))?;
-        let manifest = read_json(&path.join("manifest.json"), 1024 * 1024)?;
+        let manifest = read_manifest(&path.join("manifest.json"))?;
         let popup = manifest["action"]["default_popup"]
             .as_str()
             .filter(|s| !s.is_empty());
@@ -84,6 +78,16 @@ impl Pages {
             icon,
         })
     }
+    /// Папки, откуда WebView2 может грузить расширение: записанная в его профиле и та,
+    /// что мы ему только что передали (профиль он пишет на диск не сразу).
+    pub(super) fn folders_of(&self, id: &str) -> Vec<PathBuf> {
+        let given = self
+            .folders
+            .get(id)
+            .and_then(|path| path.canonicalize().ok());
+        given.into_iter().chain(self.persisted_folder(id)).collect()
+    }
+
     fn persisted_folder(&self, id: &str) -> Option<PathBuf> {
         let modules = self.profile.join("Extensions");
         let path = PathBuf::from(self.settings[id]["path"].as_str()?);
@@ -111,16 +115,43 @@ impl Pages {
         ) {
             return None;
         }
-        let path = path.canonicalize().ok()?;
+        // Абсолютный путь WebView2 записывает для распакованных расширений: и наших из
+        // магазина (`extension-store`), и загруженных из своей папки («Для разработчиков»).
+        // Читаем оттуда только manifest.json и значок PNG.
+        path.canonicalize().ok()
+    }
+}
 
-        let native = modules
-            .canonicalize()
-            .is_ok_and(|base| path.starts_with(base));
-        let managed = self
-            .managed
-            .canonicalize()
-            .is_ok_and(|base| path.starts_with(base));
-        (native || managed).then_some(path)
+/// Убрать из `extension-store/google` то, что WebView2 больше не грузит: расширения,
+/// которые удалили, прежние версии переустановленных и брошенные загрузки (Axiom
+/// закрыли, пока висел вопрос об установке). `keep` — установленные расширения и их
+/// папки; папку, про которую неизвестно, грузит ли её WebView2, не трогаем.
+pub(super) fn sweep(managed: &Path, keep: &HashMap<String, Vec<PathBuf>>) {
+    let Ok(ids) = std::fs::read_dir(managed.join("google")) else {
+        return;
+    };
+    for dir in ids.flatten() {
+        let path = dir.path();
+        if !dir.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let Some(used) = keep.get(&*dir.file_name().to_string_lossy()) else {
+            let _ = std::fs::remove_dir_all(&path);
+            continue;
+        };
+        let Ok(children) = std::fs::read_dir(&path) else {
+            continue;
+        };
+        for child in children.flatten() {
+            let child = child.path();
+            let download = child
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("download-"));
+            let in_use = child.canonicalize().is_ok_and(|real| used.contains(&real));
+            if download || (!used.is_empty() && !in_use) {
+                let _ = std::fs::remove_dir_all(&child);
+            }
+        }
     }
 }
 
@@ -162,6 +193,11 @@ fn read_json(path: &Path, max: u64) -> Option<Value> {
     serde_json::from_slice(&read_bounded(path, max)?).ok()
 }
 
+/// manifest.json — с теми вольностями, что прощает Chrome (BOM, комментарии, запятые).
+fn read_manifest(path: &Path) -> Option<Value> {
+    super::store::parse_manifest(&read_bounded(path, 1024 * 1024)?).ok()
+}
+
 fn read_bounded(path: &Path, max: u64) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
     File::open(path)
@@ -173,4 +209,41 @@ fn read_bounded(path: &Path, max: u64) -> Option<Vec<u8>> {
         return None;
     }
     Some(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{collections::HashMap, fs};
+
+    use super::sweep;
+
+    #[test]
+    fn sweep_keeps_only_folders_in_use() -> std::io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let google = root.path().join("google");
+        let dir = |path: &str| -> std::io::Result<std::path::PathBuf> {
+            let path = google.join(path);
+            fs::create_dir_all(&path)?;
+            fs::write(path.join("manifest.json"), "{}")?;
+            Ok(path)
+        };
+        let current = dir("aaaa/new")?;
+        let old = dir("aaaa/old")?;
+        let download = dir("aaaa/download-1")?;
+        let removed = dir("bbbb/v1")?;
+        let unknown = dir("cccc/v1")?;
+        let unknown_download = dir("cccc/download-2")?;
+        let keep = HashMap::from([
+            ("aaaa".to_string(), vec![current.canonicalize()?]),
+            ("cccc".to_string(), Vec::new()),
+        ]);
+        sweep(root.path(), &keep);
+        assert!(current.exists());
+        assert!(unknown.exists(), "без известной папки ничего не удаляем");
+        for gone in [old, download, unknown_download, removed] {
+            assert!(!gone.exists(), "{}", gone.display());
+        }
+        assert!(!google.join("bbbb").exists());
+        Ok(())
+    }
 }

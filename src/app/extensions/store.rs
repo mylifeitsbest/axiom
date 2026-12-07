@@ -110,7 +110,7 @@ pub(super) fn prepare(root: &Path, id: String, chromium: u64) -> Result<Package>
     unpack(archive, &extracted).context("Не удалось распаковать расширение")?;
 
     let manifest = extracted.join("manifest.json");
-    let mut data: Value = serde_json::from_slice(&read_bounded(&manifest, MAX_MANIFEST)?)
+    let mut data = parse_manifest(&read_bounded(&manifest, MAX_MANIFEST)?)
         .context("Некорректный manifest.json")?;
     ensure!(
         data["manifest_version"].as_u64() == Some(3),
@@ -185,12 +185,70 @@ fn localized_name(root: &Path, manifest: &Value, key: &str) -> Option<String> {
     }
     let path = root.join("_locales").join(locale).join("messages.json");
     let bytes = read_bounded(&path, MAX_MANIFEST).ok()?;
-    let messages: Value = serde_json::from_slice(&bytes).ok()?;
+    let messages = parse_manifest(&bytes).ok()?;
     let (_, value) = messages
         .as_object()?
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case(key))?;
     value["message"].as_str().map(str::to_owned)
+}
+
+/// manifest.json и messages.json так, как их читает Chrome: с BOM в начале,
+/// комментариями `//` и `/* */` и запятой перед `}` или `]`. Строгий JSON отверг бы
+/// такие пакеты из магазина как «некорректные».
+pub(super) fn parse_manifest(bytes: &[u8]) -> serde_json::Result<Value> {
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    match serde_json::from_slice(bytes) {
+        Ok(value) => Ok(value),
+        Err(error) => serde_json::from_slice(&relaxed(bytes)).map_err(|_| error),
+    }
+}
+
+/// Убрать комментарии и висящие запятые вне строк.
+fn relaxed(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => {
+                // Строка целиком, с экранированными кавычками.
+                let start = i;
+                i += 1;
+                while i < bytes.len() && bytes[i] != b'"' {
+                    i += if bytes[i] == b'\\' { 2 } else { 1 };
+                }
+                i = (i + 1).min(bytes.len());
+                out.extend_from_slice(&bytes[start..i]);
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                while i < bytes.len() && !(bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/')) {
+                    i += 1;
+                }
+                i = (i + 2).min(bytes.len());
+                out.push(b' ');
+            }
+            b'}' | b']' => {
+                // Запятая перед закрывающей скобкой (через пробелы) — лишняя.
+                let kept = out.iter().rposition(|c| !c.is_ascii_whitespace());
+                if let Some(at) = kept.filter(|&at| out[at] == b',') {
+                    out[at] = b' ';
+                }
+                out.push(bytes[i]);
+                i += 1;
+            }
+            byte => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    out
 }
 
 fn unpack(bytes: &[u8], target: &Path) -> Result<()> {
@@ -233,7 +291,29 @@ fn unpack(bytes: &[u8], target: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::extension_id;
+    use super::{extension_id, parse_manifest};
+
+    #[test]
+    fn reads_manifests_chrome_accepts() -> serde_json::Result<()> {
+        let raw = concat!(
+            "\u{feff}{\n",
+            "  // комментарий\n",
+            "  \"name\": \"A // not a comment /* nor this */\",\n",
+            "  /* block\n",
+            "  */ \"manifest_version\": 3,\n",
+            "  \"matches\": [\"https://*/*\", ],\n",
+            "  \"quote\": \"\\\"//\",\n",
+            "}\n"
+        )
+        .as_bytes();
+        let value = parse_manifest(raw)?;
+        assert_eq!(value["name"], "A // not a comment /* nor this */");
+        assert_eq!(value["manifest_version"], 3);
+        assert_eq!(value["matches"][0], "https://*/*");
+        assert_eq!(value["quote"], "\"//");
+        assert!(parse_manifest(b"{\"a\": }").is_err());
+        Ok(())
+    }
 
     #[test]
     fn only_accepts_product_urls_on_the_official_https_origin() {

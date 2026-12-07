@@ -11,7 +11,7 @@ use tao::{
     window::Window,
 };
 use url::Url;
-use webview2_com::FocusChangedEventHandler;
+use webview2_com::{FocusChangedEventHandler, WindowCloseRequestedEventHandler};
 use wry::{
     NewWindowResponse, Rect, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows,
     WebViewExtWindows,
@@ -38,6 +38,8 @@ pub(crate) struct Request {
 pub(crate) enum Change {
     Resize(u64, f64, f64),
     Close(u64),
+    /// Окно потеряло фокус — щелчок мимо него, в том числе по его же значку на панели.
+    Blur(u64),
 }
 
 pub(crate) struct Popup {
@@ -159,8 +161,16 @@ impl Popup {
                 .is_some_and(|ready| ready.elapsed() >= Duration::from_millis(200))
             {
                 let _ = focus_events
-                    .send_event(UserEvent::Extensions(Event::Popup(Change::Close(token))));
+                    .send_event(UserEvent::Extensions(Event::Popup(Change::Blur(token))));
             }
+            Ok(())
+        }));
+        // `window.close()` в окне расширения (так закрываются многие окна после действия):
+        // wry уничтожает своё окно-контейнер, а мы забываем окно и отжимаем значок.
+        let close_events = events.clone();
+        let closed = WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
+            let _ =
+                close_events.send_event(UserEvent::Extensions(Event::Popup(Change::Close(token))));
             Ok(())
         }));
         let mut handler_token = 0;
@@ -168,7 +178,10 @@ impl Popup {
         unsafe {
             webview
                 .controller()
-                .add_LostFocus(&lost, &mut handler_token)?
+                .add_LostFocus(&lost, &mut handler_token)?;
+            webview
+                .webview()
+                .add_WindowCloseRequested(&closed, &mut handler_token)?;
         };
         webview.load_url(url)?;
         webview::raise(&webview);

@@ -81,6 +81,9 @@ function createIsland(ax) {
   let testPeeked = false;
   let leaving = null; // с этой вкладки только что ушли — есть ли там видео?
   let shown = false;
+  // Проверка промежутка под чёлку (`fixGap`) раз в полсекунды — только пока чёлка на
+  // экране: скрытая не будит интерфейс дважды в секунду.
+  let gapPoll = 0;
   let opened = false;
   let pinned = false; // раскрыли кликом: держим, пока не кликнут мимо
   let overlay = false;
@@ -585,7 +588,6 @@ function createIsland(ax) {
     if (e.target !== gap) requestAnimationFrame(e.propertyName === 'max-width' && shown ? sync : fixGap);
   });
   $('#tablist').addEventListener('animationend', () => requestAnimationFrame(fixGap));
-  setInterval(fixGap, 500);
 
   // Боковая панель: место под карточку растёт и уменьшается плавно, вкладки едут вниз.
   let slotTimer = 0;
@@ -730,6 +732,7 @@ function createIsland(ax) {
         // Сначала вкладки расступаются, потом выезжает чёлка.
         showTimer = setTimeout(() => el.classList.add('on'), ax.ms(160));
         poll();
+        if (!gapPoll) gapPoll = setInterval(fixGap, 500);
       }
       if (opened) {
         renderOpen(m);
@@ -740,6 +743,8 @@ function createIsland(ax) {
       shown = false;
       clearTimeout(showTimer);
       clearTimeout(pollTimer);
+      clearInterval(gapPoll);
+      gapPoll = 0;
       if (wide) { wide = false; pinned = false; }
       setOpen(false);
       el.classList.remove('on');

@@ -110,8 +110,10 @@ impl Proxy {
     /// `endpoints` — куда вести WARP-имена (обычно `.2:443`, `.2:8443`, …); для
     /// скачивания с GitHub список пуст — WARP-имён там нет.
     pub fn start(endpoints: Vec<SocketAddr>, engine: EngineSlot) -> io::Result<Self> {
+        // Блокирующий accept: поток спит, пока нет соединений. Остановку будит
+        // соединение из `Drop`. Раньше слушатель опрашивался 25 раз в секунду всё
+        // время, пока включён WARP.
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-        listener.set_nonblocking(true)?;
         let addr = listener.local_addr()?;
         let (user, pass) = (token(), token());
         let auth = format!("Basic {}", base64(format!("{user}:{pass}").as_bytes()));
@@ -150,11 +152,16 @@ impl Proxy {
 impl Drop for Proxy {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        // Разбудить неблокирующий accept, если он спит.
-        if let Ok(wake) = TcpStream::connect_timeout(&self.addr, Duration::from_millis(200)) {
-            let _ = wake.shutdown(Shutdown::Both);
-        }
-        if let Some(thread) = self.thread.take() {
+        // Разбудить accept: он увидит флаг и выйдет. Не достучались — не ждём поток:
+        // он спит в accept, и join повесил бы того, кто закрывает прокси.
+        let woke = TcpStream::connect_timeout(&self.addr, Duration::from_millis(200))
+            .map(|wake| {
+                let _ = wake.shutdown(Shutdown::Both);
+            })
+            .is_ok();
+        if let Some(thread) = self.thread.take()
+            && woke
+        {
             let _ = thread.join();
         }
     }
@@ -175,6 +182,10 @@ fn accept_loop(listener: TcpListener, state: Arc<State>) {
     while !state.stop.load(Ordering::Relaxed) {
         match listener.accept() {
             Ok((stream, _)) => {
+                if state.stop.load(Ordering::Relaxed) {
+                    let _ = stream.shutdown(Shutdown::Both);
+                    return;
+                }
                 if state.live.fetch_add(1, Ordering::SeqCst) >= MAX_CONN {
                     state.live.fetch_sub(1, Ordering::SeqCst);
                     let _ = stream.shutdown(Shutdown::Both);
@@ -192,18 +203,16 @@ fn accept_loop(listener: TcpListener, state: Arc<State>) {
                     state.live.fetch_sub(1, Ordering::SeqCst);
                 }
             }
-            Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
-                thread::sleep(Duration::from_millis(40));
-            }
+            // Кончились дескрипторы и т. п.: не крутиться вхолостую.
             Err(_) => thread::sleep(Duration::from_millis(100)),
         }
     }
 }
 
 fn handle(mut client: TcpStream, state: &State) -> io::Result<()> {
-    // Слушатель неблокирующий, и на Windows принятое соединение наследует это
-    // (на Linux — нет): первое же чтение давало WSAEWOULDBLOCK (10035), и релей
-    // бросал каждое соединение. Дальше работаем с блокирующим сокетом.
+    // Когда слушатель был неблокирующим, на Windows принятое соединение наследовало
+    // это (на Linux — нет): первое же чтение давало WSAEWOULDBLOCK (10035), и релей
+    // бросал каждое соединение. Явно оставляем сокет блокирующим.
     client.set_nonblocking(false)?;
     client.set_nodelay(true)?;
     client.set_read_timeout(Some(FIRST_TIMEOUT))?;
@@ -986,6 +995,25 @@ mod tests {
         assert_eq!(request[3], 3, "имя, а не адрес: его разрешит ciadpi");
         assert_eq!(&request[5..5 + 24], b"api.cloudflareclient.com");
         assert_eq!(&request[request.len() - 2..], &443u16.to_be_bytes());
+    }
+
+    // Слушатель спит в блокирующем accept: остановка должна его разбудить, дождаться
+    // потока и закрыть порт, а не повиснуть.
+    #[test]
+    fn drop_wakes_listener_and_closes_port() {
+        let proxy = Proxy::start(vec![], no_engine()).unwrap();
+        let addr = proxy.addr();
+        thread::sleep(Duration::from_millis(300));
+        let started = std::time::Instant::now();
+        drop(proxy);
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "остановка зависла"
+        );
+        assert!(
+            TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_err(),
+            "порт ещё слушают"
+        );
     }
 }
 

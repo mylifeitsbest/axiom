@@ -1099,9 +1099,10 @@ button.trp-row .i{width:15px;height:15px;color:var(--t2)}
 .isl-r{display:flex;align-items:center;gap:1px;height:24px;flex:none;color:#b8b8b8}
 .isl-r>.i{width:15px;height:15px}
 .isl-eq{display:flex;align-items:center;gap:2px;height:14px}
-.isl-eq i{display:block;width:3px;height:40%;border-radius:2px;background:var(--acc);animation:isl-eq calc(900ms*var(--k)) ease-in-out infinite}
+/* Эквалайзер играет, пока звучит вкладка: только transform — его рисует композитор, без раскладки и перерисовки интерфейса в каждом кадре. */
+.isl-eq i{display:block;width:3px;height:100%;border-radius:2px;background:var(--acc);transform:scaleY(.4);animation:isl-eq calc(900ms*var(--k)) ease-in-out infinite}
 .isl-eq i:nth-child(2){animation-delay:calc(250ms*var(--k))}.isl-eq i:nth-child(3){animation-delay:calc(500ms*var(--k))}.isl-eq i:nth-child(4){animation-delay:calc(150ms*var(--k))}
-@keyframes isl-eq{0%,100%{height:30%}50%{height:100%}}
+@keyframes isl-eq{0%,100%{transform:scaleY(.3)}50%{transform:none}}
 .isl-ring{width:18px;height:18px;transform:rotate(-90deg)}
 .isl-ring .rt{fill:none;stroke:#2c2c2c;stroke-width:2.4}
 .isl-ring .rp{fill:none;stroke:#7ee08a;stroke-width:2.4;stroke-linecap:round;stroke-dasharray:100;transition:stroke-dashoffset calc(300ms*var(--k))}

@@ -82,6 +82,7 @@ pub const SCRIPT: &str = r#"(() => {
   };
   // ---------- видео в островке: поверх всего на чёрном, в заданном месте ----------
   const MARK = 'data-axiom-mini';
+  const canPeek = typeof W.HTMLElement.prototype.showPopover === 'function';
   let sheet = null;
   let place = ''; // где видео: правила из последнего mini()
   // Проявление и угасание видео — в такт острову: длительность (мс) и кривая от браузера.
@@ -92,12 +93,14 @@ pub const SCRIPT: &str = r#"(() => {
   const ours = new WeakSet(); // popover поставили мы, а не страница
   const num = (v) => (typeof v === 'number' && isFinite(v) ? Math.round(v) : null);
   function size() {
+    if (!canPeek) return null;
     const v = pick();
     return big(v) ? { w: v.videoWidth, h: v.videoHeight } : null;
   }
   // Прямоугольник — в логических px окна; `s` — масштаб экрана. У страницы ещё свой
   // масштаб (Ctrl+колесо): CSS px = логические / (devicePixelRatio / s).
   function mini(x, y, w, h, s) {
+    if (!canPeek) return false;
     const z = s > 0 ? W.devicePixelRatio / s : 1;
     [x, y, w, h] = [x, y, w, h].map((v) => num(v / (z > 0 ? z : 1)));
     if (x == null || y == null || !(w > 0) || !(h > 0)) return false;
@@ -184,6 +187,7 @@ pub const SCRIPT: &str = r#"(() => {
       next: handlers.has('nexttrack'),
       prev: handlers.has('previoustrack'),
       video: big(el),
+      canPeek,
       muted: el ? !!el.muted : false,
       pip: !!D.pictureInPictureElement,
     };
@@ -226,8 +230,17 @@ pub const SCRIPT: &str = r#"(() => {
       v.setAttribute(MARK, a === 'miniout' ? 'out' : 'in');
       return true;
     }
-    // Видео в верхнем слое уже на экране: через два кадра (или 200 мс, если кадров нет).
-    if (a === 'painted') return new P((ok) => { later(() => ok(false), 200); raf(() => raf(() => ok(true))); });
+    // Проверяем само видео: два кадра страницы ещё не означают, что плеер в верхнем слое.
+    if (a === 'painted') return new P((ok) => {
+      // Первая попытка была в скрытой вкладке. Повторяем, когда WebView уже показан.
+      quiet(relift);
+      later(() => ok(false), 200);
+      raf(() => raf(() => {
+        const v = shownEl ? shownEl.deref() : null;
+        ok(quiet(() => !!v && v.isConnected && v.hasAttribute(MARK)
+          && v.matches(':popover-open') && D.adoptedStyleSheets.includes(sheet)) === true);
+      }));
+    });
     return false;
   }
   Object.defineProperty(W, '__axiomMedia', { value: (a, ...args) => quiet(() => (a ? act(String(a), args) : info())) ?? null });
@@ -298,8 +311,8 @@ pub fn mini_fade(on: bool, ms: f64, curve: Bezier) -> String {
     )
 }
 
-/// Ждать, пока видео в верхнем слое нарисуется: обещание `true` через два кадра (`false`
-/// — кадров нет 200 мс). Для [`crate::tabs::script::ask_after`].
+/// Проверить через два кадра, что видео в верхнем слое. При таймауте — `false`.
+/// Для [`crate::tabs::script::ask_after`].
 pub const MINI_PAINTED: &str =
     "typeof window.__axiomMedia === 'function' ? window.__axiomMedia('painted') : false";
 
@@ -338,8 +351,11 @@ pub struct Info {
     pub toggle: bool,
     pub next: bool,
     pub prev: bool,
-    /// Играет видео, которое можно показать в островке.
+    /// Найдено видео подходящего размера.
     pub video: bool,
+    /// Движок умеет выводить видео в верхний слой страницы.
+    #[serde(rename = "canPeek")]
+    pub can_peek: bool,
     /// У самого видео выключен звук (немой автозапуск, превью) — это не «смотрю видео».
     pub muted: bool,
     /// Видео сейчас в окошке «картинка в картинке».

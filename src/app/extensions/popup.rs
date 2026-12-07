@@ -1,3 +1,9 @@
+use std::{
+    cell::Cell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
 use anyhow::{Context, Result};
 use tao::{
     dpi::{LogicalPosition, LogicalSize},
@@ -38,6 +44,7 @@ pub(crate) struct Popup {
     pub(super) id: String,
     pub(super) request: Request,
     webview: WebView,
+    ready_at: Rc<Cell<Option<Instant>>>,
 }
 
 // Popup documents normally size their body for an extension action, not an entire tab.
@@ -142,10 +149,18 @@ impl Popup {
         local_net::install(&webview);
         popups::install(&webview);
 
+        let ready_at = Rc::new(Cell::new(None::<Instant>));
+        let focus_ready = Rc::clone(&ready_at);
         let focus_events = events.clone();
         let lost = FocusChangedEventHandler::create(Box::new(move |_, _| {
-            let _ =
-                focus_events.send_event(UserEvent::Extensions(Event::Popup(Change::Close(token))));
+            // Moving focus to a newly shown WebView2 can emit LostFocus during startup.
+            if focus_ready
+                .get()
+                .is_some_and(|ready| ready.elapsed() >= Duration::from_millis(200))
+            {
+                let _ = focus_events
+                    .send_event(UserEvent::Extensions(Event::Popup(Change::Close(token))));
+            }
             Ok(())
         }));
         let mut handler_token = 0;
@@ -157,13 +172,11 @@ impl Popup {
         };
         webview.load_url(url)?;
         webview::raise(&webview);
-        if !webview::test_mode() {
-            webview.focus()?;
-        }
         Ok(Self {
             id,
             request,
             webview,
+            ready_at,
         })
     }
 
@@ -173,6 +186,12 @@ impl Popup {
             bounds(window, self.request.anchor, width, height),
         );
         webview::raise(&self.webview);
+        if self.ready_at.get().is_none() {
+            self.ready_at.set(Some(Instant::now()));
+            if !webview::test_mode() {
+                let _ = self.webview.focus();
+            }
+        }
     }
 }
 

@@ -11,7 +11,8 @@
 //!
 //! Видео в островке ([`Action::Peek`], `tabs::mini`): страница выводит своё видео в
 //! верхний слой (`popover`) поверх всего, в заданный прямоугольник ([`mini_script`]), на
-//! чёрном фоне и со скруглёнными углами. На Windows размер вкладки при этом не меняется
+//! чёрном фоне и со скруглёнными углами. Если верхний слой недоступен, кадры видео
+//! рисуются на canvas поверх страницы. На Windows размер вкладки при этом не меняется
 //! (сайт не перестраивает страницу), браузер показывает только вырез под чёлкой; на Linux
 //! вкладка размером с остров. Само видео остаётся на своём месте в документе и играет
 //! дальше; стиль — отдельный лист (`adoptedStyleSheets`), его не блокирует CSP сайта.
@@ -82,9 +83,13 @@ pub const SCRIPT: &str = r#"(() => {
   };
   // ---------- видео в островке: поверх всего на чёрном, в заданном месте ----------
   const MARK = 'data-axiom-mini';
-  const canPeek = typeof W.HTMLElement.prototype.showPopover === 'function';
+  const hasPopover = typeof W.HTMLElement.prototype.showPopover === 'function';
   let sheet = null;
   let place = ''; // где видео: правила из последнего mini()
+  let preview = null;
+  let previewWidth = 0;
+  let previewHeight = 0;
+  let hasFrame = false;
   // Проявление и угасание видео — в такт острову: длительность (мс) и кривая от браузера.
   let fadeIn = 'opacity 0ms,scale 0ms';
   let fadeOut = 'opacity 0ms,scale 0ms';
@@ -93,14 +98,12 @@ pub const SCRIPT: &str = r#"(() => {
   const ours = new WeakSet(); // popover поставили мы, а не страница
   const num = (v) => (typeof v === 'number' && isFinite(v) ? Math.round(v) : null);
   function size() {
-    if (!canPeek) return null;
     const v = pick();
     return big(v) ? { w: v.videoWidth, h: v.videoHeight } : null;
   }
   // Прямоугольник — в логических px окна; `s` — масштаб экрана. У страницы ещё свой
   // масштаб (Ctrl+колесо): CSS px = логические / (devicePixelRatio / s).
   function mini(x, y, w, h, s) {
-    if (!canPeek) return false;
     const z = s > 0 ? W.devicePixelRatio / s : 1;
     [x, y, w, h] = [x, y, w, h].map((v) => num(v / (z > 0 ? z : 1)));
     if (x == null || y == null || !(w > 0) || !(h > 0)) return false;
@@ -108,15 +111,18 @@ pub const SCRIPT: &str = r#"(() => {
     const v = shown && shown.isConnected ? shown : pick();
     // Уже показанное видео стоит размером с остров (и вкладка на Linux тоже) — оно
     // меньше «видео для островка», но переставлять его можно.
-    if (v !== shown && !big(v)) return false;
+    if (!v || (v !== shown && !big(v))) return false;
+    shownEl = new WeakRef(v);
+    previewWidth = w;
+    previewHeight = h;
     place = `left:${x}px!important;top:${y}px!important;width:${w}px!important;height:${h}px!important`;
     restyle();
+    if (preview || !hasPopover) return startPreview();
     // Впервые — видео ещё не видно (на чёрном фоне): проявится, когда остров тронется
     // ('miniin'); дальше только двигаем.
     if (!v.hasAttribute(MARK)) v.setAttribute(MARK, 'pre');
     if (!v.hasAttribute('popover')) { ours.add(v); v.setAttribute('popover', 'manual'); }
     if (!v.matches(':popover-open')) quiet(() => v.showPopover());
-    shownEl = new WeakRef(v);
     // Сайт может переставить плеер в другое место страницы: YouTube так делает, когда
     // окно сужается (на Linux вкладка под чёлкой размером с остров). Убранный из
     // документа popover браузер закрывает молча, видео возвращается на страницу, и в
@@ -127,6 +133,48 @@ pub const SCRIPT: &str = r#"(() => {
       keep.observe(D.documentElement, { childList: true, subtree: true });
     }
     return v.matches(':popover-open');
+  }
+  // Canvas показывает кадры того же плеера, не перемещая его в документе.
+  function startPreview() {
+    if (preview) return true;
+    const canvas = D.createElement('canvas');
+    const ctx = canvas.getContext('2d', { alpha: false });
+    if (!ctx) return false;
+    if (keep) { keep.disconnect(); keep = null; }
+    const original = shownEl?.deref();
+    if (original?.hasAttribute(MARK)) drop(original);
+    canvas.setAttribute(MARK, 'pre');
+    canvas.addEventListener('click', () => act('toggle', []));
+    D.documentElement.appendChild(canvas);
+    preview = canvas;
+    let lastTime = -1;
+    let lastVideo = null;
+    const draw = () => {
+      if (preview !== canvas) return;
+      const current = shownEl?.deref();
+      const video = current?.isConnected ? current : pick();
+      if (video?.tagName === 'VIDEO' && video.isConnected && video.readyState >= 2
+          && video.videoWidth > 0 && video.videoHeight > 0) {
+        const ratio = Math.min(1, previewWidth * W.devicePixelRatio / video.videoWidth,
+          previewHeight * W.devicePixelRatio / video.videoHeight);
+        const width = Math.max(1, Math.round(video.videoWidth * ratio));
+        const height = Math.max(1, Math.round(video.videoHeight * ratio));
+        if (video !== lastVideo || video.currentTime !== lastTime
+            || canvas.width !== width || canvas.height !== height) {
+          if (canvas.width !== width) canvas.width = width;
+          if (canvas.height !== height) canvas.height = height;
+          quiet(() => {
+            ctx.drawImage(video, 0, 0, width, height);
+            hasFrame = true;
+            lastVideo = video;
+            lastTime = video.currentTime;
+          });
+        }
+      }
+      raf(draw);
+    };
+    draw();
+    return true;
   }
   function relift() {
     let v = shownEl ? shownEl.deref() : null;
@@ -155,7 +203,8 @@ pub const SCRIPT: &str = r#"(() => {
   // снова проявляется с той же яркости, без вспышки.
   function restyle() {
     if (!sheet) sheet = new CSSStyleSheet();
-    sheet.replaceSync(`video[${MARK}]{position:fixed!important;${place};right:auto!important;bottom:auto!important;max-width:none!important;max-height:none!important;min-width:0!important;min-height:0!important;margin:0!important;padding:0!important;border:0!important;border-radius:14px!important;object-fit:contain!important;background:#000!important;transform:none!important;transform-origin:50% 0!important;visibility:visible!important;clip-path:none!important;filter:none!important;z-index:2147483647!important;overflow:hidden!important;animation:none!important}video[${MARK}="pre"]{opacity:0!important;scale:.94!important;transition:none!important}video[${MARK}="in"]{opacity:1!important;scale:1!important;transition:${fadeIn}!important}video[${MARK}="out"]{opacity:0!important;scale:.97!important;transition:${fadeOut}!important}video[${MARK}]::backdrop{background:#000!important}`);
+    const target = `:is(video,canvas)[${MARK}`;
+    sheet.replaceSync(`${target}]{position:fixed!important;${place};right:auto!important;bottom:auto!important;max-width:none!important;max-height:none!important;min-width:0!important;min-height:0!important;margin:0!important;padding:0!important;border:0!important;border-radius:14px!important;object-fit:contain!important;background:#000!important;transform:none!important;transform-origin:50% 0!important;visibility:visible!important;clip-path:none!important;filter:none!important;z-index:2147483647!important;overflow:hidden!important;animation:none!important}${target}="pre"]{opacity:0!important;scale:.94!important;transition:none!important}${target}="in"]{opacity:1!important;scale:1!important;transition:${fadeIn}!important}${target}="out"]{opacity:0!important;scale:.97!important;transition:${fadeOut}!important}video[${MARK}]::backdrop{background:#000!important}`);
     quiet(() => { if (!D.adoptedStyleSheets.includes(sheet)) D.adoptedStyleSheets = [...D.adoptedStyleSheets, sheet]; });
   }
   // Переход длиной `ms` по кривой `ease` (только цифры, точки и запятые).
@@ -166,9 +215,11 @@ pub const SCRIPT: &str = r#"(() => {
   };
   function unmini() {
     if (keep) { keep.disconnect(); keep = null; }
+    if (preview) { preview.remove(); preview = null; }
+    hasFrame = false;
     const v = shownEl ? shownEl.deref() : null;
     shownEl = null;
-    if (v) drop(v);
+    if (v?.hasAttribute(MARK)) drop(v);
     quiet(() => { D.adoptedStyleSheets = D.adoptedStyleSheets.filter((s) => s !== sheet); });
     return true;
   }
@@ -187,7 +238,6 @@ pub const SCRIPT: &str = r#"(() => {
       next: handlers.has('nexttrack'),
       prev: handlers.has('previoustrack'),
       video: big(el),
-      canPeek,
       muted: el ? !!el.muted : false,
       pip: !!D.pictureInPictureElement,
     };
@@ -223,7 +273,7 @@ pub const SCRIPT: &str = r#"(() => {
     if (a === 'unmini') return unmini();
     // Остров уезжает — видео гаснет; вернули мышь — снова проявляется.
     if (a === 'miniout' || a === 'miniin') {
-      const v = shownEl ? shownEl.deref() : null;
+      const v = preview || shownEl?.deref();
       if (!v) return false;
       if (a === 'miniin') fadeIn = fade(...args); else fadeOut = fade(...args);
       restyle();
@@ -233,9 +283,17 @@ pub const SCRIPT: &str = r#"(() => {
     // Проверяем само видео: два кадра страницы ещё не означают, что плеер в верхнем слое.
     if (a === 'painted') return new P((ok) => {
       // Первая попытка была в скрытой вкладке. Повторяем, когда WebView уже показан.
-      quiet(relift);
+      if (!preview) {
+        quiet(relift);
+        const v = shownEl?.deref();
+        if (v && quiet(() => v.matches(':popover-open')) !== true) quiet(startPreview);
+      }
       later(() => ok(false), 200);
       raf(() => raf(() => {
+        if (preview) {
+          ok(preview.isConnected && hasFrame && D.adoptedStyleSheets.includes(sheet));
+          return;
+        }
         const v = shownEl ? shownEl.deref() : null;
         ok(quiet(() => !!v && v.isConnected && v.hasAttribute(MARK)
           && v.matches(':popover-open') && D.adoptedStyleSheets.includes(sheet)) === true);
@@ -353,9 +411,6 @@ pub struct Info {
     pub prev: bool,
     /// Найдено видео подходящего размера.
     pub video: bool,
-    /// Движок умеет выводить видео в верхний слой страницы.
-    #[serde(rename = "canPeek")]
-    pub can_peek: bool,
     /// У самого видео выключен звук (немой автозапуск, превью) — это не «смотрю видео».
     pub muted: bool,
     /// Видео сейчас в окошке «картинка в картинке».

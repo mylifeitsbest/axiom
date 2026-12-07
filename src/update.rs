@@ -2,9 +2,8 @@
 //!
 //! Номер последней версии берём из перенаправления `releases/latest` →
 //! `releases/tag/vX.Y.Z`: это обычная страница GitHub, а не API, поэтому лимита
-//! запросов нет, и кроме номера версии ничего не скачивается. Сеть — через
-//! системный `curl` (есть в Windows 10 и 11 и почти в любом Linux): своего
-//! HTTP-клиента в браузере нет, а тащить TLS ради пары запросов тяжело.
+//! запросов нет, и кроме номера версии ничего не скачивается. На Windows
+//! обновления используют WinHTTP, на Linux — системный `curl`.
 //!
 //! Windows: новый exe скачивается рядом с текущим, сверяется с SHA256SUMS.txt
 //! релиза и встаёт на его место. Работающий exe можно переименовать, но нельзя
@@ -40,6 +39,8 @@ use crate::events::UserEvent;
 
 pub mod beta;
 mod notes;
+#[cfg(windows)]
+mod winhttp;
 pub use notes::{Range as NotesRange, Section as NotesSection, Which as NotesWhich};
 
 const REPO: &str = "https://github.com/mylifeitsbest/axiom";
@@ -603,8 +604,6 @@ fn base_url() -> String {
     REPO.to_string()
 }
 
-#[cfg(windows)]
-const NULL_DEVICE: &str = "NUL";
 #[cfg(not(windows))]
 const NULL_DEVICE: &str = "/dev/null";
 
@@ -634,6 +633,7 @@ pub(crate) fn curl() -> Command {
     cmd
 }
 
+#[cfg(not(windows))]
 fn curl_error(out: &std::process::Output) -> anyhow::Error {
     match out.status.code() {
         // Нет DNS, соединения или ответа вовремя.
@@ -696,6 +696,14 @@ fn beta_version(text: &str) -> Option<Version> {
 }
 
 /// Номер последнего релиза из адреса, куда GitHub перенаправляет `releases/latest`.
+#[cfg(windows)]
+fn fetch_stable() -> Result<Version> {
+    let url = format!("{}/releases/latest", base_url());
+    let target = winhttp::Response::get(&url, false, None, 30)?.location()?;
+    version_from_tag_url(&target).ok_or_else(|| anyhow!("GitHub не назвал последнюю версию"))
+}
+
+#[cfg(not(windows))]
 fn fetch_stable() -> Result<Version> {
     let out = curl()
         .args(["--max-time", "30", "--output", NULL_DEVICE])
@@ -741,15 +749,10 @@ fn download(version: Version, events: &EventLoopProxy<UserEvent>) -> Result<Down
             beta::Got::Denied(_) => return Err(denied()),
         },
         None => {
-            let out = curl()
-                .args(["--fail", "--location", "--max-time", "60"])
-                .arg(format!("{base}/{SUMS}"))
-                .output()
-                .context("не удалось запустить curl")?;
-            if !out.status.success() {
-                return Err(curl_error(&out).context("контрольные суммы"));
-            }
-            String::from_utf8_lossy(&out.stdout).into_owned()
+            let response = winhttp::Response::get(&format!("{base}/{SUMS}"), true, None, 60)
+                .context("контрольные суммы")?;
+            response.require_success().context("контрольные суммы")?;
+            String::from_utf8_lossy(&response.body(1024 * 1024)?).into_owned()
         }
     };
     let expected =
@@ -794,33 +797,30 @@ fn download(version: Version, events: &EventLoopProxy<UserEvent>) -> Result<Down
             sha256: expected,
         });
     }
-    let mut child = curl()
-        .args(["--fail", "--location", "--retry", "2", "--max-time", "900"])
-        .arg("--output")
-        .arg(&part)
-        .arg(format!("{base}/{ASSET}"))
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .context("не удалось запустить curl")?;
-    let mut reported = 0;
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
+    let checked = (|| {
+        use std::io::{Read, Write};
+
+        let mut response = winhttp::Response::get(&format!("{base}/{ASSET}"), true, None, 900)?;
+        response.require_success()?;
+        let mut file = fs::File::create(&part)?;
+        let mut buffer = [0; 64 * 1024];
+        let mut received = 0;
+        let mut last_report = Instant::now();
+        loop {
+            let count = response.read(&mut buffer)?;
+            if count == 0 {
+                break;
+            }
+            file.write_all(&buffer[..count])?;
+            received += count as u64;
+            if last_report.elapsed() >= Duration::from_millis(250) {
+                let _ = events.send_event(UserEvent::Update(UpdateEvent::Progress(received)));
+                last_report = Instant::now();
+            }
         }
-        let size = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
-        if size != reported {
-            reported = size;
-            let _ = events.send_event(UserEvent::Update(UpdateEvent::Progress(size)));
-        }
-        thread::sleep(Duration::from_millis(250));
-    };
-    let checked = if status.success() {
+        drop(file);
         verify(&part, &expected)
-    } else {
-        let out = child.wait_with_output()?;
-        Err(curl_error(&out))
-    };
+    })();
     if let Err(err) = checked {
         let _ = fs::remove_file(&part);
         return Err(err);
@@ -1188,6 +1188,7 @@ mod tests {
     /// сломала автозамена, и проверка обновлений на Linux молча падала).
     #[cfg(unix)]
     #[test]
+    #[cfg(not(windows))]
     fn null_device_exists() {
         assert!(Path::new(NULL_DEVICE).exists());
     }

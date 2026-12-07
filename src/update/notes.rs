@@ -10,7 +10,9 @@
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 
-use super::{Version, base_url, curl, curl_error, number};
+use super::{Version, base_url, number};
+#[cfg(not(windows))]
+use super::{curl, curl_error};
 
 /// Файл со списком изменений бета-версии в пре-релизе `beta`.
 const BETA_NOTES: &str = "NOTES.txt";
@@ -91,6 +93,15 @@ pub fn fetch(range: Range) -> Result<Vec<Section>> {
     Ok(select(ok(changelog).as_deref(), ok(beta).as_deref(), range))
 }
 
+#[cfg(windows)]
+fn get(url: &str) -> Result<String> {
+    let response = super::winhttp::Response::get(url, true, None, 30)
+        .context("не удалось загрузить список изменений")?;
+    response.require_success()?;
+    Ok(String::from_utf8_lossy(&response.body(1024 * 1024)?).into_owned())
+}
+
+#[cfg(not(windows))]
 fn get(url: &str) -> Result<String> {
     let out = curl()
         .args([

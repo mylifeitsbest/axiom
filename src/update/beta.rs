@@ -21,7 +21,7 @@
 use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
-    process::{Output, Stdio},
+    process::Stdio,
     sync::Mutex,
     thread,
     time::Duration,
@@ -384,8 +384,29 @@ pub(super) enum Got {
     Denied(Status),
 }
 
+#[cfg(windows)]
+pub(super) fn get(name: &str, token: &str, out: Option<&Path>, max_time: u32) -> Result<Got> {
+    let url = endpoint(&format!("b/{name}")).ok_or_else(|| anyhow!("бета в отладочной сборке"))?;
+    let mut response = super::winhttp::Response::get(&url, false, Some(token), max_time)?;
+    match response.status {
+        200 => match out {
+            Some(path) => {
+                std::io::copy(&mut response, &mut std::fs::File::create(path)?)?;
+                Ok(Got::Ok(Vec::new()))
+            }
+            None => Ok(Got::Ok(response.body(1024 * 1024)?)),
+        },
+        401 | 403 => Ok(Got::Denied(
+            status_of(&response.body(MAX_RESPONSE)?).unwrap_or(Status::None),
+        )),
+        404 => bail!("бета-версия ещё не опубликована"),
+        code => bail!("сервер бета-версий вернул HTTP {code}"),
+    }
+}
+
 /// `GET /b/<имя>` с ключом в заголовке (через stdin curl, а не в командной строке:
 /// её видят другие программы). С `out` — файл пишется туда, а не в память.
+#[cfg(not(windows))]
 pub(super) fn get(name: &str, token: &str, out: Option<&Path>, max_time: u32) -> Result<Got> {
     let url = endpoint(&format!("b/{name}")).ok_or_else(|| anyhow!("бета в отладочной сборке"))?;
     let mut cmd = crate::stats::curl();
@@ -404,7 +425,7 @@ pub(super) fn get(name: &str, token: &str, out: Option<&Path>, max_time: u32) ->
     if let Some(mut stdin) = child.stdin.take() {
         writeln!(stdin, "header = \"Authorization: Bearer {token}\"")?;
     }
-    let output: Output = child.wait_with_output()?;
+    let output = child.wait_with_output()?;
     let (body, code) = split_code(&output.stdout);
     match code {
         200 => Ok(Got::Ok(body.to_vec())),

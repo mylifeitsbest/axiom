@@ -82,6 +82,8 @@ pub struct App {
     extensions_busy: bool,
     #[cfg(windows)]
     extension_install: Option<extensions::store::Package>,
+    #[cfg(windows)]
+    extension_folders: std::collections::HashMap<String, std::path::PathBuf>,
     context: WebContext,
     window: Window,
     events: EventLoopProxy<UserEvent>,
@@ -253,6 +255,8 @@ impl App {
             extensions_busy: false,
             #[cfg(windows)]
             extension_install: None,
+            #[cfg(windows)]
+            extension_folders: std::collections::HashMap::new(),
             context,
             window,
             events,
@@ -433,6 +437,8 @@ impl App {
                 });
                 self.push_state();
                 self.push_proxy();
+                #[cfg(windows)]
+                self.run_extensions(extensions::Action::List);
                 if std::mem::take(&mut self.settings.moved_ai_proxy) {
                     // Записать без прежнего поля, чтобы перенос не повторялся.
                     self.persist_settings();
@@ -515,6 +521,8 @@ impl App {
             UiCmd::OpenSettings => self.open_settings(),
             #[cfg(windows)]
             UiCmd::ExtensionsList => self.run_extensions(extensions::Action::List),
+            #[cfg(windows)]
+            UiCmd::ExtensionOpen { id } => self.run_extensions(extensions::Action::Open(id)),
             #[cfg(windows)]
             UiCmd::ExtensionLoad { folder } => {
                 self.run_extensions(extensions::Action::Load(folder.into(), None))

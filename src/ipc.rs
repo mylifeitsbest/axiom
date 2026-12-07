@@ -251,6 +251,10 @@ pub enum UiCmd {
     #[cfg(windows)]
     ExtensionsList,
     #[cfg(windows)]
+    ExtensionOpen {
+        id: String,
+    },
+    #[cfg(windows)]
     ExtensionLoad {
         folder: String,
     },
@@ -644,6 +648,7 @@ fn validate(cmd: &UiCmd) -> Result<(), IpcError> {
         #[cfg(windows)]
         UiCmd::ExtensionToggle { id, .. }
         | UiCmd::ExtensionRemove { id }
+        | UiCmd::ExtensionOpen { id }
         | UiCmd::ExtensionInstall { id } => short(id, 64, "extension id")?,
         UiCmd::SaveSettings { settings } => {
             let size = serde_json::to_string(&settings.appearance)?.len();

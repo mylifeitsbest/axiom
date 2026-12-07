@@ -1248,6 +1248,7 @@
       default: send({ cmd: 'hotkey', action: a });
     }
   }
+  $('#extensionsBtn').addEventListener('click', () => openSettings('extensions'));
   $('#setBtn').addEventListener('click', () => { dl.close(); upd.close(); openSettings(); });
 
   // ---------- настройки и приветствие (ui/settings.js) ----------
@@ -1308,6 +1309,7 @@
 
   // Кнопка браузера привязана к адресу карточки официального магазина.
   let extensionInstallBusy = false;
+  let knownExtensionIds = null;
   function chromeStoreId(raw) {
     try {
       const url = new URL(raw);
@@ -1319,6 +1321,7 @@
     const button = $('#chromeExtensionInstall');
     button.hidden = SYS.platform !== 'windows' || !chromeStoreId(activeTab()?.url);
     button.disabled = extensionInstallBusy;
+    button.classList.toggle('busy', extensionInstallBusy);
     $('#chromeExtensionLabel').textContent = extensionInstallBusy ? 'Загрузка…' : 'Установить в Axiom';
   }
   $('#chromeExtensionInstall').addEventListener('click', () => {
@@ -1416,7 +1419,18 @@
       sugRemote = { q: m.q, items: m.items || [] };
       if (!sugNav) renderSug();
     },
-    extensions(m) { panels.onExtensions(m); },
+    extensions(m) {
+      panels.onExtensions(m);
+      if (m.error) return;
+      const ids = new Set(m.items.map((item) => item.id));
+      if (knownExtensionIds && m.items.some((item) => !knownExtensionIds.has(item.id))) {
+        const button = $('#extensionsBtn');
+        button.classList.remove('extension-added');
+        void button.offsetWidth;
+        button.classList.add('extension-added');
+      }
+      knownExtensionIds = ids;
+    },
     extension_install_state(m) { extensionInstallBusy = m.busy; renderChromeInstall(); },
     extension_install_prompt(m) { openExtensionPrompt(m.info); },
     proxy(m) { wp.onState(m); panels.onProxy(m); },
@@ -1430,7 +1444,7 @@
       $('[data-win=maximize]').title = S.maximized ? 'Восстановить' : 'Развернуть';
       renderCaps();
     },
-    system(m) { SYS = { ...SYS, ...(m.status || {}) }; panels.onSystem(); newtab.onSystem(); renderChromeInstall(); configureIsland(); },
+    system(m) { SYS = { ...SYS, ...(m.status || {}) }; panels.onSystem(); newtab.onSystem(); renderChromeInstall(); $('#extensionsBtn').hidden = SYS.platform !== 'windows'; configureIsland(); },
     imported(m) { panels.onImported(m); newtab.onImported(m); },
     installed(m) { panels.onInstalled(m); },
     downloads(m) { dl.onList(m); isl.onDownloads(m); },

@@ -79,6 +79,9 @@ pub(crate) struct Popup {
 
 // Popup documents normally size their body for an extension action, not an entire tab.
 // Measure their content in CSS pixels and keep the result within our native bounds.
+// Ширину, как Chrome, задаёт только содержимое в потоке: слои с `position: absolute/fixed`
+// (свечение, снег, всплывающие подсказки) окно не расширяют. Их `scrollWidth` считает и то,
+// что они сами обрезают (`overflow: hidden`), и окно вырастало вдвое шире своего `body`.
 const SIZING: &str = r#"
 addEventListener('keydown', (event) => {
   if (event.key === 'Escape') window.ipc.postMessage('close');
@@ -93,14 +96,22 @@ addEventListener('DOMContentLoaded', () => {
     const box = body.getBoundingClientRect();
     let right = box.right;
     let bottom = 0;
+    let inFlow = false;
     for (const child of body.children) {
       const bounds = child.getBoundingClientRect();
       if (bounds.width && bounds.height) {
-        right = Math.max(right, bounds.right, bounds.left + child.scrollWidth);
         bottom = Math.max(bottom, bounds.bottom);
+        const position = getComputedStyle(child).position;
+        if (position !== 'absolute' && position !== 'fixed') {
+          inFlow = true;
+          right = Math.max(right, bounds.right, bounds.left + child.scrollWidth);
+        }
       }
     }
-    const width = Math.ceil(Math.max(right, body.scrollWidth + box.left) + Math.max(0, box.left));
+    // Текст прямо в body без обёрток мерить больше нечем; в остальных случаях
+    // body.scrollWidth добавил бы те же выступающие слои.
+    if (!inFlow) right = Math.max(right, body.scrollWidth + box.left);
+    const width = Math.ceil(right + Math.max(0, box.left));
     const height = Math.ceil(Math.max(bottom, box.top + body.scrollHeight) + Math.max(0, box.top));
     const message = JSON.stringify([width, height]);
     if (previous !== message) {
@@ -117,7 +128,54 @@ addEventListener('DOMContentLoaded', () => {
 });
 "#;
 
+// В WebView2 каждое окно для API расширений — свой «window», и окно расширения само себе
+// текущее: `chrome.tabs.query({active: true, currentWindow: true})` (так почти все расширения
+// узнают открытую страницу) возвращает адрес самого окна расширения. Как в Chrome, отвечаем
+// вкладкой, над которой окно открыто: ищем её среди того, что API и так отдаёт расширению, по
+// адресу. Адрес расширение видит, только если ему разрешён этот сайт; иначе — прежний ответ.
+const CURRENT_TAB: &str = r#"
+(() => {
+  const page = __AXIOM_PAGE__;
+  const api = globalThis.chrome;
+  const tabs = api && api.tabs;
+  if (!page || !tabs || typeof tabs.query !== 'function') return;
+  const query = tabs.query;
+  const ask = (info) => new Promise((resolve, reject) => {
+    query.call(tabs, info, (list) => {
+      const error = api.runtime && api.runtime.lastError;
+      if (error) reject(error); else resolve(list || []);
+    });
+  });
+  const bare = (url) => String(url).split('#')[0];
+  tabs.query = function (info, callback) {
+    const wanted = info && typeof info === 'object' ? info : {};
+    const current = wanted.currentWindow === true || wanted.lastFocusedWindow === true
+      || wanted.windowId === -2;
+    if (!current || (wanted.active !== true && wanted.highlighted !== true)) {
+      return query.apply(this, arguments);
+    }
+    const rest = Object.assign({}, wanted);
+    delete rest.currentWindow;
+    delete rest.lastFocusedWindow;
+    delete rest.windowId;
+    const found = ask(rest).then((list) => {
+      const tab = list.find((item) => item.url === page)
+        || list.find((item) => item.url && bare(item.url) === bare(page));
+      return tab ? [tab] : ask(wanted);
+    });
+    if (typeof callback !== 'function') return found;
+    found.then(callback, () => query.call(tabs, wanted, callback));
+  };
+})();
+"#;
+
+fn current_tab_script(page: &str) -> String {
+    let page = serde_json::to_string(page).unwrap_or_else(|_| "\"\"".to_owned());
+    CURRENT_TAB.replace("__AXIOM_PAGE__", &page)
+}
+
 impl Popup {
+    /// `page` — адрес вкладки, над которой открывается окно.
     pub(super) fn build(
         window: &Window,
         context: &mut WebContext,
@@ -125,6 +183,7 @@ impl Popup {
         look: Look,
         request: Request,
         url: &str,
+        page: &str,
     ) -> Result<Self> {
         let origin = Url::parse(url)?;
         let id = origin
@@ -144,6 +203,7 @@ impl Popup {
             .with_focused(false)
             .with_hotkeys_zoom(false)
             .with_initialization_script(SIZING)
+            .with_initialization_script(current_tab_script(page))
             .with_navigation_handler(move |url| {
                 if same_extension(&url, &nav_id) {
                     return true;
@@ -282,5 +342,18 @@ fn bounds(window: &Window, anchor: ipc::Rect, width: f64, height: f64) -> Rect {
     Rect {
         position: LogicalPosition::new(left, y).into(),
         size: LogicalSize::new(width, height).into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::current_tab_script;
+
+    #[test]
+    fn current_tab_script_embeds_the_page_as_a_js_string() {
+        let script = current_tab_script("https://a.test/\"';</script>\n");
+        assert!(script.contains(r#"const page = "https://a.test/\"';</script>\n";"#));
+        assert!(!script.contains("__AXIOM_PAGE__"));
+        assert!(current_tab_script("").contains(r#"const page = "";"#));
     }
 }

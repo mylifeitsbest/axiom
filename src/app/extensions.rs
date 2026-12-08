@@ -215,6 +215,11 @@ impl super::App {
             }
             if destination.popup {
                 let look = self.look();
+                let page = self
+                    .tabs
+                    .active_tab()
+                    .map(|tab| tab.url.clone())
+                    .unwrap_or_default();
                 self.extension_popup = Some(
                     popup::Popup::build(
                         &self.window,
@@ -223,6 +228,7 @@ impl super::App {
                         look,
                         request,
                         &destination.url,
+                        &page,
                     )
                     .context("Не удалось открыть окно расширения")?,
                 );

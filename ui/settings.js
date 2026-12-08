@@ -50,6 +50,8 @@ const BUG_ACCEPT = 'image/png,image/jpeg,image/gif,image/webp,image/avif,video/*
 const MAX_SLEEP_SITES = 200;
 // Что браузер отправляет сам и как это выключить (её же показывает приветствие).
 const PRIVACY_URL = 'https://github.com/mylifeitsbest/axiom/blob/main/PRIVACY.md';
+// Страница донатов автора. Обычная ссылка: открывается во вкладке только по нажатию (ей пользуется и update.js).
+const DONATE_URL = 'https://www.donationalerts.com/r/senzorix';
 // Сайт для списка «не усыплять» (как sleep::site в Rust): https://www.YouTube.com/watch → youtube.com.
 // Без схемы — тоже адрес, «*.» в начале — то же, что без него; одно слово (кроме localhost) — не сайт.
 function sleepSite(v) {
@@ -388,7 +390,7 @@ function createPanels(ax) {
           <div class="msgs" id="msgList" hidden></div>
         </div>
         <div class="note">${icon('monitor')}<span id="sysNote"></span></div>
-        <div class="about">${logoSvg(44, 'about')}<span><b>Axiom</b><small id="verNote"></small></span></div>`,
+        <div class="about" data-kw="поддержать автора донат донейшен donationalerts помочь деньги спасибо задонатить"><span class="about-logo">${logoSvg(44, 'about')}</span><span class="about-t"><b>Axiom</b><small id="verNote"></small></span><button class="btn donate" data-act="donate" title="Axiom бесплатный. Нравится — поддержите автора на DonationAlerts">${icon('heart')}Поддержать автора</button></div>`,
       keys: `<div class="card keys">${KEYS.map(([k, v]) => `<div class="krow"><span>${v}</span><span>${kbd(k)}</span></div>`).join('')}</div>`,
     };
 
@@ -428,7 +430,7 @@ function createPanels(ax) {
   // Поиск по настройкам: показываем подходящие строки из всех разделов.
   function filter(q) {
     q = q.trim().toLowerCase();
-    if (!q) { $$('.srow,.card,h4,.lcards,.presets,.pvw,.note,.krow', sheet).forEach((e) => e.classList.remove('miss')); show(section); return; }
+    if (!q) { $$('.srow,.card,h4,.lcards,.presets,.pvw,.note,.krow,.about', sheet).forEach((e) => e.classList.remove('miss')); show(section); return; }
     sheet.classList.add('searching');
     $('#secTitle').textContent = 'Поиск';
     $('#secDesc').textContent = `«${q}»`;
@@ -437,7 +439,7 @@ function createPanels(ax) {
     const text = (r) => `${r.textContent} ${r.dataset.kw || ''}`.toLowerCase();
     $$('.ssec', sheet).forEach((sec) => {
       let hit = false;
-      $$('.srow,.krow', sec).forEach((r) => { const m = text(r).includes(q); r.classList.toggle('miss', !m); hit ||= m && !r.hidden; });
+      $$('.srow,.krow,.about', sec).forEach((r) => { const m = text(r).includes(q); r.classList.toggle('miss', !m); hit ||= m && !r.hidden; });
       $$('.card', sec).forEach((c) => c.classList.toggle('miss', !$$('.srow:not(.miss),.krow:not(.miss)', c).length && !c.textContent.toLowerCase().includes(q)));
       $$('h4,.lcards,.presets,.pvw,.note', sec).forEach((e) => e.classList.add('miss'));
       if (!hit && sec.querySelector('.hero-card')?.textContent.toLowerCase().includes(q)) { hit = true; sec.querySelector('.hero-card').classList.remove('miss'); }
@@ -893,6 +895,7 @@ function createPanels(ax) {
       case 'history': ax.openHistory(); break;
       case 'tasks': ax.openTasks(); break;
       case 'privacy': ax.send({ cmd: 'new_tab', input: PRIVACY_URL }); close(); break;
+      case 'donate': ax.send({ cmd: 'new_tab', input: DONATE_URL }); close(); break;
       case 'beta-open': { const box = $('#betaBox'); box.hidden = !box.hidden; if (!box.hidden) $('#betaContact').focus(); break; }
       case 'beta-cancel': $('#betaBox').hidden = true; break;
       case 'beta-send': {

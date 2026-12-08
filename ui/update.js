@@ -200,7 +200,9 @@ function createUpdate(ax) {
     } else {
       acts = button('done', 'Понятно', true);
     }
-    return `${head}${list}<div class="upp-acts">${github}${acts}</div>`;
+    // После обновления — тихая строчка со ссылкой на донаты (DONATE_URL — в settings.js).
+    const thanks = next ? '' : `<p class="upn-don">Axiom бесплатный. Нравится — <button class="lnk" data-u="donate">${icon('heart')}поддержите автора</button></p>`;
+    return `${head}${list}${thanks}<div class="upp-acts">${github}${acts}</div>`;
   }
 
   // Прогресс приходит несколько раз в секунду: меняем только текст, чтобы полоска не дёргалась.
@@ -285,6 +287,7 @@ function createUpdate(ax) {
       case 'done': close(); break;
       case 'page': ax.send({ cmd: 'new_tab', input: notes.get(notesKey())?.page || U.page }); close(); break;
       case 'manual': ax.send({ cmd: 'new_tab', input: U.page }); close(); break;
+      case 'donate': ax.send({ cmd: 'new_tab', input: DONATE_URL }); close(); break;
       case 'copy': ax.copyText(U.command); ax.toast('Команда скопирована'); break;
       case 'later':
         later = U.latest;

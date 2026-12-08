@@ -235,6 +235,11 @@ impl App {
         let extension_host = extensions::build_host(&window, &mut context, ui_look)?;
         #[cfg(not(windows))]
         let ui = build_ui(&window, &mut context, &events, ui_look)?;
+        #[cfg(target_os = "linux")]
+        if settings.ui_cpu {
+            tab_webview::render_on_cpu(&ui);
+            eprintln!("интерфейс рисует процессор (настройка «Интерфейс без видеокарты»)");
+        }
         // Linux: прокси — на окружение WebKitGTK, общее для интерфейса и вкладок.
         #[cfg(target_os = "linux")]
         crate::net::apply_to(&ui);
@@ -903,6 +908,7 @@ impl App {
             tab.last_active = Instant::now();
             if let Some(webview) = &tab.webview {
                 let _ = webview.set_visible(false);
+                tab_webview::set_background(webview, true);
             }
         }
         self.tabs.active = Some(id);
@@ -922,6 +928,7 @@ impl App {
             tab.keep_alive = false;
             internal = tab.is_internal();
             if let Some(webview) = &tab.webview {
+                tab_webview::set_background(webview, false);
                 if let Some(rect) = self.content {
                     tab_webview::set_bounds(webview, rect);
                 }

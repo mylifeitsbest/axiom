@@ -112,6 +112,10 @@ pub struct Settings {
     /// Linux: обходы WebKitGTK для NVIDIA (мигание, окно закрывается само).
     /// Применяются при запуске, см. `system::gpu`.
     pub gpu: crate::system::gpu::Gpu,
+    /// Linux: интерфейс (панель, вкладки, островок) рисует процессор, а не видеокарта.
+    /// Без своего GL-контекста и буферов композитора процесс интерфейса занимает
+    /// заметно меньше памяти; анимации считает процессор. Применяется при запуске.
+    pub ui_cpu: bool,
     /// Перевод страниц: язык, автоперевод, предлагать ли перевод.
     pub translate: crate::translate::Prefs,
     /// Убирать метки слежки (`utm_*`, `fbclid`, `gclid`…) из открываемых адресов.
@@ -164,6 +168,7 @@ impl Default for Settings {
             check_updates: true,
             beta: None,
             gpu: crate::system::gpu::Gpu::Auto,
+            ui_cpu: false,
             translate: crate::translate::Prefs::default(),
             strip_tracking: true,
             crash_reports: true,
@@ -269,6 +274,9 @@ impl Settings {
         }
         if let Some(gpu) = incoming.gpu {
             self.gpu = gpu;
+        }
+        if let Some(on) = incoming.ui_cpu {
+            self.ui_cpu = on;
         }
         if let Some(agent) = incoming.user_agent {
             self.user_agent = agent;
@@ -452,6 +460,20 @@ mod tests {
             assert_eq!(s.search_engine, Engine::DuckDuckGo, "{bad}");
             assert!(s.search_custom.is_empty());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn applies_ui_cpu() -> serde_json::Result<()> {
+        let mut s = Settings::default();
+        assert!(!s.ui_cpu);
+        let mut on = incoming("duckduckgo", "")?;
+        on.ui_cpu = Some(true);
+        s.apply(on);
+        assert!(s.ui_cpu);
+        // Интерфейс без этого поля его не трогает.
+        s.apply(incoming("duckduckgo", "")?);
+        assert!(s.ui_cpu);
         Ok(())
     }
 

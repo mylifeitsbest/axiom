@@ -353,6 +353,7 @@ impl App {
         };
         self.place_mini();
         if let Some(webview) = self.tabs.get(id).and_then(|t| t.webview.as_ref()) {
+            tab_webview::set_background(webview, false);
             let _ = webview.set_visible(true);
             tab_webview::raise(webview);
         }
@@ -520,6 +521,7 @@ impl App {
             mini::round_bottom(webview, None, 0.0, self.window.scale_factor());
             if !active {
                 let _ = webview.set_visible(false);
+                tab_webview::set_background(webview, true);
             }
             if let Some(rect) = self.content {
                 tab_webview::set_bounds(webview, rect);

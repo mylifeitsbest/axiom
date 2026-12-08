@@ -429,6 +429,7 @@
         // null — бета-версии ещё не включали и не выключали: Rust не трогает поле.
         beta: typeof B.beta === 'boolean' ? B.beta : null,
         gpu: String(B.gpu || 'auto'),
+        ui_cpu: !!B.ui_cpu,
         user_agent: String(B.user_agent || 'default'),
         user_agent_custom: String(B.user_agent_custom || ''),
         referer: String(B.referer || 'default'),

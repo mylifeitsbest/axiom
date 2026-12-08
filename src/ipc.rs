@@ -175,6 +175,9 @@ pub struct SettingsIn {
     /// Отрисовка страниц на Linux. Нет поля — не менять.
     #[serde(default)]
     pub gpu: Option<crate::system::gpu::Gpu>,
+    /// Linux: интерфейс рисует процессор. Нет поля — не менять.
+    #[serde(default)]
+    pub ui_cpu: Option<bool>,
     /// Прокси: через что, адрес своего (проверяет приложение) и IPv6 в WARP.
     /// Нет поля — не менять.
     #[serde(default, deserialize_with = "crate::tabs::identity::lenient")]

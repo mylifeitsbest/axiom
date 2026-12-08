@@ -655,6 +655,35 @@ pub fn set_low_memory(webview: &WebView) {
 #[cfg(not(windows))]
 pub fn set_low_memory(_webview: &WebView) {}
 
+/// Вкладка ушла в фон (`true`) или снова на экране (`false`). Windows: фоновой
+/// WebView2 держит память в экономном режиме — сбрасывает кэши и отдаёт системе что
+/// может, а страница и звук работают дальше. Так советует сама Microsoft для
+/// невидимых webview; на экране — снова обычный режим.
+#[cfg(windows)]
+pub fn set_background(webview: &WebView, background: bool) {
+    use wry::{MemoryUsageLevel, WebViewExtWindows};
+    let level = if background {
+        MemoryUsageLevel::Low
+    } else {
+        MemoryUsageLevel::Normal
+    };
+    let _ = webview.set_memory_usage_level(level);
+}
+
+#[cfg(not(windows))]
+pub fn set_background(_webview: &WebView, _background: bool) {}
+
+/// Linux: этот webview рисует процессор, без ускорения видеокартой. Только для
+/// интерфейса (настройка `ui_cpu`): страницы с видео без ускорения тормозят.
+#[cfg(target_os = "linux")]
+pub fn render_on_cpu(webview: &WebView) {
+    use webkit2gtk::{HardwareAccelerationPolicy, SettingsExt, WebViewExt};
+    use wry::WebViewExtUnix;
+    if let Some(settings) = webview.webview().settings() {
+        settings.set_hardware_acceleration_policy(HardwareAccelerationPolicy::Never);
+    }
+}
+
 /// Вкладку, которая играет звук, не усыпляем (музыка, звонки).
 #[cfg(windows)]
 pub fn is_playing_audio(webview: &WebView) -> bool {

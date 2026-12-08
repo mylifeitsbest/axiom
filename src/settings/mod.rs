@@ -88,6 +88,9 @@ pub struct Settings {
     /// Закрытая панель ИИ при следующем открытии начинает новый разговор,
     /// а не показывает прежний (см. `App::ai_step`).
     pub ai_new_chat: bool,
+    /// Шапка Google в панели ИИ (значки, «Войти», вкладки «Режим ИИ / Все / Картинки…»).
+    /// По умолчанию спрятана: ответу — всё место панели (см. `ai_panel::header`).
+    pub ai_google_header: bool,
     /// Через сколько минут неактивности усыплять вкладку (0 — никогда).
     pub sleep_minutes: u32,
     /// Сколько фоновых вкладок держать загруженными (0 — без ограничения).
@@ -155,6 +158,7 @@ impl Default for Settings {
             ai_proxy: String::new(),
             moved_ai_proxy: false,
             ai_new_chat: true,
+            ai_google_header: false,
             sleep_minutes: 5,
             live_tabs: 3,
             no_sleep_sites: Vec::new(),
@@ -262,6 +266,9 @@ impl Settings {
         }
         if let Some(on) = incoming.ai_new_chat {
             self.ai_new_chat = on;
+        }
+        if let Some(on) = incoming.ai_google_header {
+            self.ai_google_header = on;
         }
         // Переключатель есть не у всех: у кого его нет, приходит null.
         if let Some(on) = incoming.beta {
@@ -582,6 +589,32 @@ mod tests {
         assert!(!s.ai_new_chat);
         s.apply(with(Some(true))?);
         assert!(s.ai_new_chat);
+        Ok(())
+    }
+
+    #[test]
+    fn google_header_hidden_by_default() -> serde_json::Result<()> {
+        assert!(!Settings::default().ai_google_header);
+        // Файл настроек прежних версий: без поля — спрятана.
+        let old = serde_json::from_str::<Settings>(r#"{"ai_new_chat":false}"#)?.sanitized();
+        assert!(!old.ai_google_header);
+        let on = serde_json::from_str::<Settings>(r#"{"ai_google_header":true}"#)?.sanitized();
+        assert!(on.ai_google_header);
+        assert_eq!(serde_json::to_value(&on)?["ai_google_header"], true);
+
+        let with = |on: Option<bool>| -> serde_json::Result<SettingsIn> {
+            let mut v = incoming("duckduckgo", "")?;
+            v.ai_google_header = on;
+            Ok(v)
+        };
+        let mut s = Settings::default();
+        s.apply(with(Some(true))?);
+        assert!(s.ai_google_header);
+        // Интерфейс без переключателя поле не шлёт — не трогаем.
+        s.apply(with(None)?);
+        assert!(s.ai_google_header);
+        s.apply(with(Some(false))?);
+        assert!(!s.ai_google_header);
         Ok(())
     }
 

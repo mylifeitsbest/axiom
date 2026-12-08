@@ -257,7 +257,7 @@ impl App {
                 }
             });
         }
-        let ai = AiPanel::new(paths.ai_webview_data());
+        let ai = AiPanel::new(paths.ai_webview_data(), settings.ai_google_header);
 
         let mut app = Self {
             tabs: TabStore::default(),
@@ -1620,6 +1620,7 @@ impl App {
             self.proxy_choice_changed();
         }
         self.sync_adblock();
+        self.ai.set_google_header(self.settings.ai_google_header);
         if self.settings.no_sleep_sites != old_sites {
             self.sites_changed();
         }

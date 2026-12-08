@@ -15,6 +15,7 @@
 //! запрет на локальную сеть и разрешения сайтов, которые спрашивает Axiom.
 
 pub mod follow;
+pub mod header;
 pub mod pages;
 
 use std::{
@@ -49,6 +50,10 @@ pub struct AiPanel {
     pub mode: follow::Mode,
     /// Запрос, загруженный в панель (`None` — стартовая страница AI Mode).
     query: Option<String>,
+    /// Показывать шапку Google над ответом (настройка `ai_google_header`).
+    google_header: bool,
+    /// Скрипт, который прячет шапку в новых страницах webview панели.
+    header_script: Option<header::Script>,
     /// Linux: папка окружения панели.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     data: PathBuf,
@@ -59,14 +64,17 @@ pub struct AiPanel {
 }
 
 impl AiPanel {
-    /// `data` — папка окружения панели (нужна только на Linux).
-    pub fn new(data: PathBuf) -> Self {
+    /// `data` — папка окружения панели (нужна только на Linux), `google_header` —
+    /// показывать ли шапку Google над ответом.
+    pub fn new(data: PathBuf, google_header: bool) -> Self {
         Self {
             open: false,
             webview: None,
             hidden_since: None,
             mode: follow::Mode::Closed,
             query: None,
+            google_header,
+            header_script: None,
             data,
             #[cfg(target_os = "linux")]
             context: None,
@@ -181,6 +189,8 @@ impl AiPanel {
                 );
                 crate::reports::watch(&webview, crate::reports::Source::Ai);
                 crate::tabs::error_page::install(&webview);
+                // Шапка Google: скрипт — до первого адреса, чтобы она не мелькнула.
+                self.header_script = header::install(&webview, self.google_header);
                 webview.load_url(&start)?;
                 self.webview = Some(webview);
                 self.query = query.map(String::from);
@@ -195,6 +205,19 @@ impl AiPanel {
         self.query = None;
         if let Some(webview) = &self.webview {
             let _ = webview.load_url(omnibox::AI_HOME);
+        }
+    }
+
+    /// Переключили шапку Google в настройках: открытая страница меняется сразу.
+    pub fn set_google_header(&mut self, show: bool) {
+        if self.google_header == show {
+            return;
+        }
+        self.google_header = show;
+        match &self.webview {
+            Some(webview) => header::switch(webview, &mut self.header_script, show),
+            // Новый webview получит скрипт при создании.
+            None => self.header_script = None,
         }
     }
 

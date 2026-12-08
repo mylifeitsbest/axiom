@@ -169,6 +169,9 @@ pub struct SettingsIn {
     /// Новый разговор в панели ИИ при каждом открытии. Нет поля или null — не менять.
     #[serde(default)]
     pub ai_new_chat: Option<bool>,
+    /// Шапка Google в панели ИИ. Нет поля или null — не менять.
+    #[serde(default)]
+    pub ai_google_header: Option<bool>,
     /// Бета-версии. Нет поля или null — не менять.
     #[serde(default)]
     pub beta: Option<bool>,

@@ -8,6 +8,7 @@ mod bookmarks_bar;
 #[cfg(windows)]
 pub(crate) mod extensions;
 mod history_page;
+mod newtab_tiles;
 mod permissions;
 mod tab_actions;
 mod task_manager;
@@ -41,6 +42,7 @@ use crate::{
         bookmarks::Bookmarks,
         history::History,
         import::{self, Browser},
+        pinned::Pinned,
         session::{SavedTab, Session},
     },
     system,
@@ -97,6 +99,8 @@ pub struct App {
     paths: Paths,
     settings: Settings,
     history: History,
+    /// Закреплённые плитки новой вкладки.
+    pinned: Pinned,
     bookmarks: Bookmarks,
     downloads: Downloads,
     /// Область контента и панели ИИ от интерфейса (логические px).
@@ -195,6 +199,7 @@ impl App {
         );
         crate::stats::set_beta(updater.beta());
         let history = History::load(&paths);
+        let pinned = Pinned::load(&paths);
         let bookmarks = Bookmarks::load(&paths);
         let downloads = Downloads::load(&paths);
         let zoom = zoom::State::load(&paths);
@@ -279,6 +284,7 @@ impl App {
             paths,
             settings,
             history,
+            pinned,
             bookmarks,
             downloads,
             content: None,
@@ -596,14 +602,14 @@ impl App {
             UiCmd::BookmarkRemove { url } => self.bookmark_remove(&url),
             UiCmd::ToggleNoSleep { id } => self.toggle_no_sleep(id),
             UiCmd::ToggleSiteNoSleep { id } => self.toggle_site_no_sleep(id),
-            UiCmd::HideSite { url, hidden } => {
-                if self.history.set_hidden(&url, hidden) {
-                    if let Err(err) = self.history.save_hidden(&self.paths) {
-                        eprintln!("плитки не сохранены: {err:#}");
-                    }
-                    self.push_state();
-                }
-            }
+            UiCmd::HideSite { url, hidden } => self.hide_site(&url, hidden),
+            UiCmd::PinSite {
+                url,
+                title,
+                at,
+                replace,
+            } => self.pin_site(&url, &title, at, replace.as_deref()),
+            UiCmd::UnpinSite { url } => self.unpin_site(&url),
             UiCmd::ReloadTab { id } => self.reload_tab(id),
             UiCmd::DuplicateTab { id } => self.duplicate_tab(id),
             UiCmd::ToggleMute { id } => self.toggle_mute(id),
@@ -2396,7 +2402,7 @@ impl App {
             active: self.tabs.active,
             ai_open: self.ai.open,
             can_restore: self.tabs.can_restore(),
-            top_sites: on_newtab.then(|| self.history.top_sites(8)),
+            top_sites: on_newtab.then(|| self.newtab_tiles()),
         });
     }
 

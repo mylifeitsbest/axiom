@@ -231,6 +231,29 @@ input,textarea,select{font:inherit;color:inherit}
 .tile-x .i{width:11px;height:11px;stroke-width:2.2}
 .tile:hover .tile-x,.tile-x:focus-visible{opacity:1;transform:translateY(-3px);pointer-events:auto}
 .tile-x:hover{background:var(--s3);color:var(--t1)}
+/* Закреплённая плитка: гвоздик в углу значка. Открыто меню плитки — она приподнята, как под курсором. */
+.tile-pin{position:absolute;right:-5px;bottom:-5px;display:none;place-items:center;width:18px;height:18px;border-radius:50%;background:var(--s2);color:var(--acc);box-shadow:0 0 0 2px var(--pg)}
+.tile-pin .i{width:11px;height:11px;stroke-width:2.1}
+.tile.pinned .tile-pin{display:grid}
+.tile.ctx .plate{transform:translateY(-3px);box-shadow:var(--nt-lift)}
+.tile.ctx .tl{color:var(--t1)}
+/* Плитка «+»: пунктирная рамка вместо значка сайта. */
+.tile-add .plate{background:transparent;box-shadow:none;outline:1.5px dashed color-mix(in oklab,var(--t3) 60%,transparent);outline-offset:-1.5px;color:var(--t3);transition:transform var(--d2) var(--sp),outline-color var(--d2),color var(--d2),background-color var(--d2)}
+.tile-add .plate .i{width:22px;height:22px}
+.tile-add:hover .plate,.tile-add .tile-go:focus-visible .plate{outline-color:var(--acc);color:var(--acc);background:color-mix(in oklab,var(--acc) 8%,transparent);box-shadow:none}
+.tile-add .tl{color:var(--t3)}
+/* «Добавить сайт» и «Изменить…» у плитки. */
+.dlp.ntp{padding:12px 6px 10px}
+.dlp.ntp.up{transform-origin:bottom center}
+.ntp-f{display:flex;flex-direction:column;gap:5px;margin:10px 8px 0;color:var(--t2);font-size:calc(var(--fs) - 1px)}
+.ntp-f input[type=text]{height:34px;background:var(--bg);color:var(--t1);border:0;border-radius:calc(var(--r)*.75);padding:0 11px;outline:0;box-shadow:inset 0 0 0 1px var(--line);font-size:var(--fs);transition:box-shadow var(--d1);user-select:text;min-width:0}
+.ntp-f input[type=text]:hover{box-shadow:inset 0 0 0 1px var(--s3)}
+.ntp-f input[type=text]:focus{box-shadow:inset 0 0 0 2px var(--acc)}
+.ntp-f input[type=text].bad{box-shadow:inset 0 0 0 2px #e5484d}
+.ntp-err{margin:6px 8px 0;color:#e5484d;font-size:calc(var(--fs) - 1.5px)}
+.ntp .xap-acts{margin-top:14px}
+.ntp.on>*{animation:rise var(--d2) var(--e) both}
+.ntp.on>:nth-child(n+2){animation-delay:calc(30ms*var(--k))}
 .nt-empty{display:flex;flex-direction:column;align-items:center;gap:14px;margin-top:clamp(18px,5cqh,38px);animation:rise var(--d3) var(--e) both}
 .nt-imp{display:inline-flex;align-items:center;gap:9px;height:38px;padding:0 17px 0 14px;border-radius:999px;background:color-mix(in oklab,var(--acc) 14%,transparent);color:var(--acc);font-weight:550;transition:background-color var(--d1),transform var(--d1) var(--e),opacity var(--d1)}
 .nt-imp:hover{background:color-mix(in oklab,var(--acc) 22%,transparent)}

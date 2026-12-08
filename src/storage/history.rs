@@ -380,6 +380,7 @@ impl History {
             .map(|(host, (_, url))| Site {
                 title: host.trim_start_matches("www.").to_string(),
                 url,
+                pinned: false,
             })
             .collect()
     }

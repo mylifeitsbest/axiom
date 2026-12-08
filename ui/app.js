@@ -661,7 +661,7 @@
 
   // ---------- контент и новая вкладка (ui/newtab.js) ----------
   const newtab = createNewtab({
-    esc, send, ms, speed,
+    esc, send, ms, speed, setOverlay,
     colors: FAV_COLORS,
     system: () => SYS,
     // Поверх открыто окно (настройки, загрузки…): ввод с клавиатуры не перехватываем.

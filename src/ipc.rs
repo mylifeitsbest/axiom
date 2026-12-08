@@ -377,6 +377,22 @@ pub enum UiCmd {
         url: String,
         hidden: bool,
     },
+    /// Меню плитки «Закрепить», окошко «Добавить сайт» (плитка «+») и «Изменить…».
+    /// `title` — своё название (пустое — имя сайта), `at` — место среди закреплённых
+    /// («Вернуть» после «Открепить»), `replace` — адрес закреплённой плитки, которую правят.
+    PinSite {
+        url: String,
+        #[serde(default)]
+        title: String,
+        #[serde(default)]
+        at: Option<usize>,
+        #[serde(default)]
+        replace: Option<String>,
+    },
+    /// «Открепить» в меню плитки и крестик на закреплённой плитке.
+    UnpinSite {
+        url: String,
+    },
     /// Меню вкладки и значок динамика: команды получают только номер вкладки.
     ReloadTab {
         id: u64,
@@ -609,7 +625,19 @@ fn validate(cmd: &UiCmd) -> Result<(), IpcError> {
         UiCmd::NewTab { input: Some(input) } => short(input, MAX_INPUT, "input")?,
         UiCmd::Ai { query: Some(q), .. } => short(q, MAX_INPUT, "query")?,
         UiCmd::Suggest { q } | UiCmd::Find { q, .. } => short(q, 2048, "query")?,
-        UiCmd::HideSite { url, .. } => short(url, 2048, "site")?,
+        UiCmd::HideSite { url, .. } | UiCmd::UnpinSite { url } => short(url, 2048, "site")?,
+        UiCmd::PinSite {
+            url,
+            title,
+            replace,
+            ..
+        } => {
+            short(url, 2048, "site")?;
+            short(title, 1024, "site_title")?;
+            if let Some(old) = replace {
+                short(old, 2048, "site")?;
+            }
+        }
         UiCmd::History { q, offset, limit } => {
             short(q, 2048, "query")?;
             if !(1..=MAX_HISTORY_PAGE).contains(limit) || *offset > 1_000_000 {
@@ -807,6 +835,8 @@ pub struct TabView<'a> {
 pub struct Site {
     pub title: String,
     pub url: String,
+    /// Закреплена человеком (см. [`crate::storage::pinned`]), а не из истории.
+    pub pinned: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -1281,6 +1311,33 @@ mod tests {
         let out =
             serde_json::to_string(&ToUi::HistoryCount { since: 5, count: 2 }).unwrap_or_default();
         assert_eq!(out, r#"{"type":"history_count","since":5,"count":2}"#);
+    }
+
+    #[test]
+    fn parses_pin_site() {
+        assert!(matches!(
+            parse(r#"{"cmd":"pin_site","url":"vk.com"}"#),
+            Ok(UiCmd::PinSite { url, title, at: None, replace: None })
+                if url == "vk.com" && title.is_empty()
+        ));
+        assert!(matches!(
+            parse(r#"{"cmd":"pin_site","url":"https://vk.com","title":"ВК","at":2,"replace":"https://vk.ru"}"#),
+            Ok(UiCmd::PinSite { title, at: Some(2), replace: Some(old), .. })
+                if title == "ВК" && old == "https://vk.ru"
+        ));
+        assert!(matches!(
+            parse(r#"{"cmd":"unpin_site","url":"https://vk.com"}"#),
+            Ok(UiCmd::UnpinSite { url }) if url == "https://vk.com"
+        ));
+        assert!(parse(r#"{"cmd":"pin_site"}"#).is_err());
+        assert!(parse(r#"{"cmd":"pin_site","url":"vk.com","at":-1}"#).is_err());
+        let long = format!(
+            r#"{{"cmd":"pin_site","url":"vk.com","title":"{}"}}"#,
+            "a".repeat(2000)
+        );
+        assert!(parse(&long).is_err());
+        let long = format!(r#"{{"cmd":"unpin_site","url":"{}"}}"#, "a".repeat(3000));
+        assert!(parse(&long).is_err());
     }
 
     #[test]

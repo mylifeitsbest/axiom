@@ -58,6 +58,7 @@ pub fn watch(webview: &WebView, source: Source) {
         let context_lost = gpu_context_lost(kind.0, code);
         let killed = killed_from_outside(kind.0, reason.0);
         let hung = page_hung(kind.0);
+        let browser_exited = kind.0 == BROWSER_PROCESS_EXITED;
         let (kind, important) = kind_name(kind.0);
         let reason = reason_name(reason.0);
         let mut what = format!(
@@ -79,6 +80,9 @@ pub fn watch(webview: &WebView, source: Source) {
             && !hung
             && (important || matches!(reason, "вылет" | "нехватка памяти" | "не запустился"));
         super::process_failed(source.name(), &what, report);
+        if browser_exited {
+            super::engine_lost();
+        }
         Ok(())
     }));
     let mut token = 0i64;
@@ -87,6 +91,11 @@ pub fn watch(webview: &WebView, source: Source) {
         eprintln!("сообщения о падении процессов WebView2 недоступны: {err}");
     }
 }
+
+/// `COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED`: умер браузерный процесс,
+/// а с ним все webview этого окружения.
+#[cfg(windows)]
+const BROWSER_PROCESS_EXITED: i32 = 0;
 
 /// Процесс GPU вышел сам с кодом 34 (`RESULT_CODE_GPU_EXIT_ON_CONTEXT_LOST` в
 /// Chromium): видеодрайвер потерял устройство — сон и пробуждение, обновление

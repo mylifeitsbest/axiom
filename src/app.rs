@@ -120,6 +120,8 @@ pub struct App {
     quit: bool,
     /// Окно закрывается, чтобы Axiom запустился заново (поставили WARP).
     restart: bool,
+    /// Когда открылось окно: движок, умерший сразу после запуска, не перезапускаем по кругу.
+    started: Instant,
     /// Цвета темы поменялись, а настройки ещё не записаны.
     settings_dirty: bool,
     /// Что последним сообщили интерфейсу о развёрнутости окна.
@@ -167,6 +169,7 @@ impl App {
         // к первым запросам восстановленных вкладок он уже готов.
         let adblock = crate::adblock::Manager::start(&paths, &settings.adblock(), events.clone());
         crate::reports::answers::listen(&paths.root, events.clone());
+        crate::reports::on_engine_lost(events.clone());
         let mut updater = Updater::new();
         updater.set_updated_from(updated_from);
         // Пакет обновили apt или pacman — Axiom узнаёт об этом по записи в профиле.
@@ -291,6 +294,7 @@ impl App {
             closed: false,
             quit: false,
             restart: false,
+            started: Instant::now(),
             settings_dirty: false,
             maximized: None,
             translate: crate::translate::Translator::default(),
@@ -417,6 +421,7 @@ impl App {
             UserEvent::Reported(outcome) => self.on_reported(outcome),
             UserEvent::Answers => self.push_answers(true),
             UserEvent::Quit => return Ok(Flow::Exit),
+            UserEvent::EngineLost => self.on_engine_lost(),
             UserEvent::TaskProcs {
                 serial,
                 browser,
@@ -1647,6 +1652,30 @@ impl App {
             }
         }
         self.push_proxy();
+    }
+
+    /// Умер браузерный процесс WebView2 (отчёты №148, №195–201, №217, №225): окно и
+    /// вкладки остались мёртвыми, а каждое обращение к ним — `0x8007139F`. Поднять
+    /// движок в том же процессе нельзя (окружение одно на весь запуск), поэтому Axiom
+    /// закрывается как обычно — вкладки сохраняются — и запускается заново. Отчёт о
+    /// падении успевает записаться: выход — после его паузы. Если движок умер в первые
+    /// полминуты, по кругу не перезапускаемся — пусть человек увидит, что случилось.
+    fn on_engine_lost(&mut self) {
+        const TOO_SOON: Duration = Duration::from_secs(30);
+        if self.restart || self.quit {
+            return;
+        }
+        if self.started.elapsed() < TOO_SOON {
+            eprintln!("движок WebView2 умер сразу после запуска — Axiom не перезапускается");
+            return;
+        }
+        eprintln!("движок WebView2 умер — Axiom перезапускается, вкладки сохранены");
+        self.restart = true;
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(crate::reports::CLOSE_GRACE + Duration::from_millis(500));
+            let _ = events.send_event(UserEvent::Quit);
+        });
     }
 
     /// Закрыть окно через полторы секунды и запустить Axiom заново.

@@ -69,7 +69,7 @@ const MAX_RENDERER: u32 = 5;
 /// Одно и то же падение приходит каждому webview процесса: отчёт — раз в минуту.
 const SAME_FAILURE: Duration = Duration::from_secs(60);
 /// Сколько ждать с отчётом о падении процесса: не закрывается ли Axiom (см. [`closing`]).
-const CLOSE_GRACE: Duration = Duration::from_secs(2);
+pub const CLOSE_GRACE: Duration = Duration::from_secs(2);
 /// Первая отправка — не сразу при старте; повтор после неудачи — раз в час.
 const WARMUP: Duration = Duration::from_secs(30);
 const RETRY: Duration = Duration::from_secs(60 * 60);
@@ -273,6 +273,29 @@ pub fn tick() {
 /// как «упал процесс страницы» (отчёт №69).
 pub fn closing() {
     CLOSING.store(true, Ordering::Relaxed);
+}
+
+/// Куда сообщить, что браузерный процесс движка умер (см. [`engine_lost`]).
+static ENGINE_EVENTS: OnceLock<Mutex<EventLoopProxy<UserEvent>>> = OnceLock::new();
+
+/// Главный цикл хочет знать о смерти браузерного процесса WebView2: после неё
+/// окно и вкладки мертвы, и их надо поднимать заново (issue #17).
+pub fn on_engine_lost(events: EventLoopProxy<UserEvent>) {
+    let _ = ENGINE_EVENTS.set(Mutex::new(events));
+}
+
+/// Браузерный процесс WebView2 умер: окружение движка больше не работает, каждый
+/// вызов к нему — `0x8007139F`. Не во время закрытия.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn engine_lost() {
+    if CLOSING.load(Ordering::Relaxed) {
+        return;
+    }
+    if let Some(events) = ENGINE_EVENTS.get()
+        && let Ok(events) = events.lock()
+    {
+        let _ = events.send_event(UserEvent::EngineLost);
+    }
 }
 
 /// Закрыть Axiom попросила система (Linux: SIGTERM, SIGHUP, SIGINT). Закрытие —

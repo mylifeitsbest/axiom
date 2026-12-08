@@ -157,6 +157,10 @@ pub enum UserEvent {
     /// в терминале) — закрыться как по крестику, сохранив вкладки.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Quit,
+    /// Windows: умер браузерный процесс WebView2 — окно и вкладки мертвы,
+    /// Axiom перезапускается и восстанавливает вкладки (issue #17).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    EngineLost,
     Tick,
 }
 

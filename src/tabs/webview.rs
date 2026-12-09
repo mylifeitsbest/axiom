@@ -231,11 +231,12 @@ fn tab_builder<'a>(
         .with_new_window_req_handler(move |url, features| {
             // Вместо всплывающего окна — новая вкладка рядом, если сайт просил по клику.
             if super::popups::allowed(&url) {
-                // Окошко (вход через Google и т.п.) — вкладкой со связью с этой страницей.
+                // Вкладку под окно создаёт WebView2 и сам шлёт исходный запрос:
+                // форма уходит с телом, окошко входа — со связью с этой страницей.
                 #[cfg(windows)]
-                if super::popups::wants_opener(&features)
+                if super::popups::engine_opens(&url, &features)
                     && let Some(webview) =
-                        super::popups::open_linked(&url, id, ai, features.opener, look, &open_tx)
+                        super::popups::open_linked(&url, id, ai, features, look, &open_tx)
                 {
                     return NewWindowResponse::Create { webview };
                 }

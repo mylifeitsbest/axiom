@@ -22,6 +22,12 @@
 //! Репутацию файла никто не проверяет, остаются отметка «из интернета» (MOTW),
 //! антивирус и наши проверки: тип файла по списку и, после загрузки, начало
 //! файла — программа под безобидным именем спрашивается так же, как `.exe`.
+//!
+//! Окно загрузок Edge открывается и без `DownloadStarting`: ссылка `target=_blank`
+//! на файл открывает новое окно, WebView2 закрывает его, когда выясняется, что
+//! это загрузка, и передаёт её открывшей странице вместе со своим окном.
+//! Поэтому, где Edge спрашивать не нужно, его окно закрываем, как только оно
+//! откроется (`hide_edge_dialog`).
 
 use std::{
     cell::{Cell, RefCell},
@@ -33,8 +39,8 @@ use std::{
 use tao::event_loop::EventLoopProxy;
 use webview2_com::{
     BytesReceivedChangedEventHandler, DownloadStartingEventHandler,
-    Microsoft::Web::WebView2::Win32::*, SaveFileSecurityCheckStartingEventHandler,
-    StateChangedEventHandler, take_pwstr,
+    IsDefaultDownloadDialogOpenChangedEventHandler, Microsoft::Web::WebView2::Win32::*,
+    SaveFileSecurityCheckStartingEventHandler, StateChangedEventHandler, take_pwstr,
 };
 use windows_core::{BOOL, HSTRING, Interface, PWSTR};
 use wry::{WebView, WebViewExtWindows};
@@ -148,6 +154,45 @@ pub fn install(webview: &WebView, tab: Option<TabId>, events: EventLoopProxy<Use
     // SAFETY: core принадлежит webview, обработчик живёт, пока жив webview.
     if let Err(err) = unsafe { core.add_DownloadStarting(&handler, &mut token) } {
         eprintln!("загрузки недоступны: {err}");
+    }
+    // Без события проверки Edge сам спрашивает в своём окне про опасные файлы.
+    if can_ask {
+        hide_edge_dialog(&core, webview.controller());
+    }
+}
+
+/// Закрывает окно загрузок Edge у этого webview, как только оно откроется:
+/// у нас своя панель (см. описание модуля). Окно забирало себе клавиатуру —
+/// возвращаем её странице, если она на экране.
+fn hide_edge_dialog(core: &ICoreWebView2_4, controller: ICoreWebView2Controller) {
+    let Ok(core) = core.cast::<ICoreWebView2_9>() else {
+        return;
+    };
+    let handler =
+        IsDefaultDownloadDialogOpenChangedEventHandler::create(Box::new(move |sender, _| {
+            let Some(core) = sender.and_then(|s| s.cast::<ICoreWebView2_9>().ok()) else {
+                return Ok(());
+            };
+            let mut open = BOOL::default();
+            let mut visible = BOOL::default();
+            // SAFETY: живые объекты webview, поток интерфейса, указатели на локальные переменные.
+            unsafe {
+                core.IsDefaultDownloadDialogOpen(&mut open)?;
+                if !open.as_bool() {
+                    return Ok(());
+                }
+                core.CloseDefaultDownloadDialog()?;
+                controller.IsVisible(&mut visible)?;
+                if visible.as_bool() {
+                    controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)?;
+                }
+            }
+            Ok(())
+        }));
+    let mut token = 0i64;
+    // SAFETY: core принадлежит webview, обработчик живёт, пока жив webview.
+    if let Err(err) = unsafe { core.add_IsDefaultDownloadDialogOpenChanged(&handler, &mut token) } {
+        eprintln!("окно загрузок Edge не спрятать: {err}");
     }
 }
 

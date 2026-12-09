@@ -356,11 +356,14 @@ impl App {
                 let url = self.untracked(url);
                 self.open_from_page(url, ai, from);
             }
-            UserEvent::PopupTab { id, url, from, ai } => self.adopt_popup(id, url, from, ai),
-            UserEvent::PopupClosed(id) => {
-                let back = self.tabs.get(id).and_then(|t| t.opener);
-                self.close_tab_then(id, false, back);
-            }
+            UserEvent::PopupTab {
+                id,
+                url,
+                from,
+                ai,
+                background,
+            } => self.adopt_popup(id, url, from, ai, background),
+            UserEvent::PopupClosed(id) => self.popup_closed(id),
             UserEvent::AiLeft(url) => self.ai_left(url),
             UserEvent::PageTab {
                 url,
@@ -837,11 +840,13 @@ impl App {
                 let step = if hotkey == Hotkey::NextTab { 1 } else { -1 };
                 if let Some(next) = active.and_then(|id| self.tabs.neighbor(id, step)) {
                     self.activate(next);
+                    self.focus_switched();
                 }
             }
             Hotkey::SelectTab(n) => {
                 if let Some(id) = self.tabs.nth(n) {
                     self.activate(id);
+                    self.focus_switched();
                 }
             }
             Hotkey::Bookmark => self.toggle_bookmark(),
@@ -1134,6 +1139,8 @@ impl App {
                 .or_else(|| self.tabs.successor_for(index));
             if let Some(next) = next {
                 self.activate(next);
+                // Фокус был у закрытой страницы и пропал вместе с ней.
+                self.focus_switched();
             }
         } else {
             self.push_state();
@@ -1982,6 +1989,19 @@ impl App {
     /// отслеживаем в координатах экрана.
     pub fn on_moved(&mut self) {
         self.redock_mini();
+    }
+
+    /// Активная вкладка закрылась или её сменили с клавиатуры (Ctrl+Tab, Ctrl+1…9):
+    /// клавиатура — новой активной вкладке, как в Chrome. Без этого после Ctrl+W
+    /// фокус пропадал вместе с закрытой страницей, и следующее Ctrl+W никто
+    /// не получал; после Ctrl+Tab клавиши шли спрятанной странице.
+    fn focus_switched(&self) {
+        let page = self.tabs.active_tab().is_some_and(|t| !t.is_internal());
+        if page && !self.covered() {
+            self.focus_active_page();
+        } else {
+            let _ = self.ui.focus();
+        }
     }
 
     /// Клавиатура — странице активной вкладки, если она на экране.

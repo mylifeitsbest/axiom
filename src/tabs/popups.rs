@@ -15,6 +15,14 @@
 //! не имеет, и окно входа висело на «Запрос обрабатывается…». На Windows такое окно
 //! — тоже вкладка, но webview для неё создаём под этот запрос (`open_linked`,
 //! WebView2 `SetNewWindow`): связь остаётся, а `window.close()` закрывает вкладку.
+//!
+//! Так же на Windows открываются и обычные новые вкладки от сайтов (`target=_blank`,
+//! `window.open(url)`): исходный запрос отправляет сам WebView2, как Chrome. Вкладка,
+//! открытая нами по одному адресу, теряла тело формы: `<form target=_blank
+//! method=post>` уходил простым GET, и сайт не знал, что делать (obsproject.com
+//! показывал «Спасибо за загрузку», а файл не качался). Ещё так сохраняются Referer
+//! и `window.opener`. По адресу открываем, только если в нём метки слежки
+//! (`tracking`): запрос из движка ушёл бы с ними.
 
 use wry::WebView;
 
@@ -154,8 +162,16 @@ pub fn install(_webview: &WebView) {}
 
 /// Сайт просит окошко, а не вкладку: с размером или местом на экране.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn wants_opener(features: &wry::NewWindowFeatures) -> bool {
+fn wants_opener(features: &wry::NewWindowFeatures) -> bool {
     features.size.is_some() || features.position.is_some()
+}
+
+/// Окно откроет сам WebView2 (`open_linked`), с исходным запросом. Иначе — мы,
+/// по чистому адресу: в нём метки слежки, а убрать их из запроса движка нельзя.
+/// Окошку входа нужна связь с открывшей страницей, его открывает движок всегда.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn engine_opens(url: &str, features: &wry::NewWindowFeatures) -> bool {
+    wants_opener(features) || !(super::tracking::enabled() && super::tracking::clean(url).is_some())
 }
 
 #[cfg(windows)]
@@ -175,7 +191,7 @@ mod linked {
         Microsoft::Web::WebView2::Win32::ICoreWebView2, WindowCloseRequestedEventHandler,
     };
     use wry::{
-        NewWindowOpener, WebView, WebViewExtWindows,
+        NewWindowFeatures, WebView, WebViewExtWindows,
         raw_window_handle::{
             HandleError, HasWindowHandle, RawWindowHandle, Win32WindowHandle, WindowHandle,
         },
@@ -217,15 +233,19 @@ mod linked {
 
     /// Вкладка под окно сайта: webview для `NewWindowResponse::Create`. Вкладку
     /// приложение заберёт по событию `PopupTab`. `None` — не вышло: тогда окно
-    /// откроется обычной вкладкой, как раньше.
+    /// откроется обычной вкладкой по адресу, как раньше.
     pub fn open_linked(
         url: &str,
         from: TabId,
         ai: bool,
-        opener: NewWindowOpener,
+        features: NewWindowFeatures,
         look: Look,
         events: &EventLoopProxy<UserEvent>,
     ) -> Option<ICoreWebView2> {
+        // Окошко входа — всегда впереди. Обычной вкладке ответит страница:
+        // средний клик и Ctrl+клик открывают её в фоне.
+        let background = super::wants_opener(&features).then_some(false);
+        let opener = features.opener;
         let parent = NonZeroIsize::new(PARENT.with(Cell::get))?;
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let spec = TabSpec {
@@ -258,6 +278,7 @@ mod linked {
             url: url.to_string(),
             from,
             ai,
+            background,
         });
         Some(core)
     }

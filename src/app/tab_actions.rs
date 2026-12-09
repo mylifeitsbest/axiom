@@ -714,15 +714,50 @@ impl App {
         }
     }
 
-    /// Окошко сайта (вход через Google и т.п.) — вкладкой рядом с открывшей его:
-    /// webview уже создан под это окно и сам грузит адрес (`popups::open_linked`).
+    /// Окно сайта — вкладкой рядом с открывшей его: webview уже создан под это
+    /// окно и сам грузит адрес (`popups::open_linked`). `background: None` —
+    /// сначала спросить страницу, как в [`Self::open_from_page`].
     #[cfg_attr(not(windows), allow(unused_variables))]
-    pub(super) fn adopt_popup(&mut self, id: TabId, url: String, from: TabId, ai: bool) {
+    pub(super) fn adopt_popup(
+        &mut self,
+        id: TabId,
+        url: String,
+        from: TabId,
+        ai: bool,
+        background: Option<bool>,
+    ) {
         #[cfg(windows)]
         {
+            let background = match background {
+                Some(background) => background,
+                None => {
+                    let source = self.tabs.get(from).and_then(|t| t.webview.as_ref());
+                    let events = self.events.clone();
+                    let target = url.clone();
+                    let asked = source.is_some_and(|webview| {
+                        script::ask(webview, &links::probe(&url), move |raw| {
+                            let _ = events.send_event(UserEvent::PopupTab {
+                                id,
+                                url: target.clone(),
+                                from,
+                                ai,
+                                background: Some(links::answer(&raw)),
+                            });
+                        })
+                    });
+                    if asked {
+                        return;
+                    }
+                    false
+                }
+            };
             let Some(webview) = crate::tabs::popups::take_linked(id) else {
                 return;
             };
+            let background = background && self.tabs.active.is_some();
+            if background && let Some(rect) = self.content {
+                tab_webview::set_bounds(&webview, rect);
+            }
             let at = self.tabs.child_index(from);
             self.tabs
                 .adopt(id, url.clone(), display_title(&url), ai, at);
@@ -733,8 +768,34 @@ impl App {
             tab.webview = Some(webview);
             tab.loading = true;
             tab.loaded = true;
-            self.activate(id);
+            if background {
+                self.limit_live_tabs();
+                self.session_dirty = true;
+                self.push_state();
+            } else {
+                self.activate(id);
+                // Клавиатура — новой странице, как у вкладки, открытой по адресу.
+                self.focus_active_page();
+            }
+            // Ссылка на файл: загрузка могла начаться, пока страница отвечала
+            // про фон, — пустую вкладку тогда закрываем сейчас.
+            if self.downloads.is_busy(id) {
+                self.close_blank_tab(id);
+            }
         }
+    }
+
+    /// Окно сайта закрылось само (`window.close()`): закрыть его вкладку и
+    /// вернуться на открывшую. Ещё не вкладка (страница не ответила про фон) —
+    /// просто выбросить webview.
+    pub(super) fn popup_closed(&mut self, id: TabId) {
+        if self.tabs.get(id).is_none() {
+            #[cfg(windows)]
+            drop(crate::tabs::popups::take_linked(id));
+            return;
+        }
+        let back = self.tabs.get(id).and_then(|t| t.opener);
+        self.close_tab_then(id, false, back);
     }
 
     /// Новая вкладка со страницы: сразу за вкладкой-источником и её прежними «детьми».

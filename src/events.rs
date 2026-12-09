@@ -40,14 +40,17 @@ pub enum UserEvent {
         /// Вкладка-источник; `None` — панель ИИ.
         from: Option<TabId>,
     },
-    /// Сайт открыл окошко (вход через Google и т.п.), и под него уже создан webview
-    /// со связью с открывшей страницей (`tabs::popups::open_linked`): забрать во вкладку.
+    /// Сайт открыл новое окно, и под него уже создан webview со связью с открывшей
+    /// страницей (`tabs::popups::open_linked`): забрать во вкладку.
     #[cfg_attr(not(windows), allow(dead_code))]
     PopupTab {
         id: TabId,
         url: String,
         from: TabId,
         ai: bool,
+        /// Открыть в фоне. `None` — ещё не знаем: спросить страницу, не средний ли
+        /// это клик или Ctrl+клик (`tabs::links`), и прислать событие снова с ответом.
+        background: Option<bool>,
     },
     /// Окно сайта закрылось само (`window.close()`): закрыть его вкладку.
     #[cfg_attr(not(windows), allow(dead_code))]

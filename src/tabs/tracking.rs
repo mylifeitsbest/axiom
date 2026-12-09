@@ -62,7 +62,7 @@ pub fn set_enabled(on: bool) {
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
-fn enabled() -> bool {
+pub fn enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }
 

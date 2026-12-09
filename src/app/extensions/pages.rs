@@ -34,7 +34,8 @@ impl Pages {
         }
     }
 
-    pub(super) fn interface(&self, id: &str) -> Option<Interface> {
+    /// Папка расширения и его manifest.json.
+    fn manifest(&self, id: &str) -> Option<(PathBuf, Value)> {
         if id.len() != 32 || !id.bytes().all(|c| (b'a'..=b'p').contains(&c)) {
             return None;
         }
@@ -44,6 +45,35 @@ impl Pages {
             .cloned()
             .or_else(|| self.persisted_folder(id))?;
         let manifest = read_manifest(&path.join("manifest.json"))?;
+        Some((path, manifest))
+    }
+
+    /// Страница истории, которой расширение заменяет историю браузера
+    /// (`chrome_url_overrides.history`), и есть ли у него разрешение `history`.
+    pub(super) fn history(&self, id: &str) -> (Option<String>, bool) {
+        let Some((_, manifest)) = self.manifest(id) else {
+            return (None, false);
+        };
+        let page = manifest["chrome_url_overrides"]["history"]
+            .as_str()
+            .and_then(|page| page_url(id, page));
+        let api = manifest["permissions"]
+            .as_array()
+            .is_some_and(|list| list.iter().any(|p| p.as_str() == Some("history")));
+        (page, api)
+    }
+
+    /// Когда расширение установили (микросекунды Chromium); `u64::MAX` — только что:
+    /// профиль WebView2 пишет на диск не сразу.
+    pub(super) fn installed_at(&self, id: &str) -> u64 {
+        self.settings[id]["first_install_time"]
+            .as_str()
+            .and_then(|time| time.parse().ok())
+            .unwrap_or(u64::MAX)
+    }
+
+    pub(super) fn interface(&self, id: &str) -> Option<Interface> {
+        let (path, manifest) = self.manifest(id)?;
         // Кнопка расширения: `action` в Manifest V3, `browser_action` / `page_action` в V2.
         let button = ["action", "browser_action", "page_action"]
             .into_iter()
@@ -68,22 +98,15 @@ impl Pages {
                     .as_str()
                     .filter(|s| !s.is_empty())
             })
-            .or_else(|| manifest["options_page"].as_str().filter(|s| !s.is_empty()))?;
-        let base = Url::parse(&format!("chrome-extension://{id}/")).ok()?;
-        let url = base.join(page).ok()?;
-        if url.scheme() != base.scheme()
-            || url.host_str() != base.host_str()
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.port().is_some()
-        {
-            return None;
-        }
+            .or_else(|| manifest["options_page"].as_str().filter(|s| !s.is_empty()))
+            // Своя страница истории (Better History): других у таких расширений часто нет.
+            .or_else(|| manifest["chrome_url_overrides"]["history"].as_str())?;
+        let url = page_url(id, page)?;
         let icon = icon_path(&button["default_icon"])
             .or_else(|| icon_path(&manifest["icons"]))
             .and_then(|icon| read_icon(&path, icon));
         Some(Interface {
-            page: url.to_string(),
+            page: url,
             popup: popup.is_some(),
             icon,
         })
@@ -170,6 +193,24 @@ fn sweep_store(store: &Path, keep: &HashMap<String, Vec<PathBuf>>) {
             }
         }
     }
+}
+
+/// Адрес страницы `page` из manifest.json — только внутри самого расширения.
+fn page_url(id: &str, page: &str) -> Option<String> {
+    if page.is_empty() {
+        return None;
+    }
+    let base = Url::parse(&format!("chrome-extension://{id}/")).ok()?;
+    let url = base.join(page).ok()?;
+    if url.scheme() != base.scheme()
+        || url.host_str() != base.host_str()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+    {
+        return None;
+    }
+    Some(url.into())
 }
 
 fn icon_path(value: &Value) -> Option<&str> {

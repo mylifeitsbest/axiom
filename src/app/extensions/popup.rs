@@ -26,7 +26,7 @@ use crate::{
     },
 };
 
-use super::Event;
+use super::{Event, history::Target};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Request {
@@ -208,6 +208,8 @@ impl Popup {
             .with_hotkeys_zoom(false)
             .with_initialization_script(SIZING)
             .with_initialization_script(current_tab_script(page))
+            // `chrome.history` — история Axiom (см. `history`).
+            .with_initialization_script_for_main_only(super::history::SHIM, true)
             .with_navigation_handler(move |url| {
                 if same_extension(&url, &nav_id) {
                     return true;
@@ -222,10 +224,15 @@ impl Popup {
                 NewWindowResponse::Deny
             })
             .with_ipc_handler(move |request| {
-                if !same_extension(&request.uri().to_string(), &ipc_id) {
+                let source = request.uri().to_string();
+                if !same_extension(&source, &ipc_id) {
                     return;
                 }
                 let body = request.into_body();
+                if let Some(call) = super::history::parse(&source, &body, Target::Popup(token)) {
+                    let _ = ipc_events.send_event(UserEvent::Extensions(Event::History(call)));
+                    return;
+                }
                 let change = if body == "close" {
                     Change::Close(token)
                 } else if body.len() <= 80
@@ -289,6 +296,10 @@ impl Popup {
             webview,
             ready_at,
         })
+    }
+
+    pub(super) fn webview(&self) -> &WebView {
+        &self.webview
     }
 
     pub(super) fn focus(&self) {

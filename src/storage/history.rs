@@ -229,14 +229,42 @@ impl History {
         self.entries.iter().filter(|e| e.last >= since).count()
     }
 
-    /// «Очистить историю»: убирает адреса, открытые начиная с `since` (0 — всё).
-    /// Время у записи одно — последнее посещение, поэтому адрес, открытый и раньше,
-    /// уходит целиком: после очистки от этого часа не должно остаться следов.
-    pub fn remove_since(&mut self, since: u64) -> usize {
-        let before = self.entries.len();
-        self.entries.retain(|e| e.last < since);
-        let removed = before - self.entries.len();
-        if removed > 0 {
+    /// Запись об адресе.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn get(&self, url: &str) -> Option<&Entry> {
+        self.entries.iter().find(|e| e.url == url)
+    }
+
+    /// Для `chrome.history.search`: адреса, последнее посещение которых в
+    /// `[start, end)` (Unix-секунды) и где есть все слова `query`, свежие сверху;
+    /// `limit = 0` — без ограничения.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn visited(&self, query: &str, start: u64, end: u64, limit: usize) -> Vec<&Entry> {
+        let words = words(query);
+        let mut found: Vec<&Entry> = self
+            .entries
+            .iter()
+            .filter(|e| e.last >= start && e.last < end)
+            .filter(|e| words.is_empty() || matches(e, &words))
+            .collect();
+        found.sort_by(|a, b| b.last.cmp(&a.last).then_with(|| a.url.cmp(&b.url)));
+        if limit > 0 {
+            found.truncate(limit);
+        }
+        found
+    }
+
+    /// «Очистить историю» и `chrome.history.deleteRange`: убирает адреса, открытые
+    /// в `[start, end)` (Unix-секунды), и возвращает их. Время у записи одно —
+    /// последнее посещение, поэтому адрес, открытый и раньше, уходит целиком: после
+    /// очистки от этого часа не должно остаться следов.
+    pub fn remove_between(&mut self, start: u64, end: u64) -> Vec<String> {
+        let (gone, kept): (Vec<Entry>, Vec<Entry>) = std::mem::take(&mut self.entries)
+            .into_iter()
+            .partition(|e| e.last >= start && e.last < end);
+        self.entries = kept;
+        let removed: Vec<String> = gone.into_iter().map(|e| e.url).collect();
+        if !removed.is_empty() {
             self.changed();
         }
         removed
@@ -483,7 +511,7 @@ mod tests {
         assert!(h.searches("", "", 10).is_empty());
 
         // Удалили из истории — пропало и из подсказок.
-        h.remove_since(0);
+        h.remove_between(0, u64::MAX);
         assert!(h.searches("пр", "", 10).is_empty());
 
         // Свой адрес поиска.
@@ -606,14 +634,52 @@ mod tests {
         assert_eq!(h.count_since(0), 3);
         assert_eq!(h.count_since(10_000), 0);
         // Ничего не подошло — история не помечается изменённой.
-        assert_eq!(h.remove_since(10_000), 0);
+        assert!(h.remove_between(10_000, u64::MAX).is_empty());
         assert!(!h.dirty);
-        assert_eq!(h.remove_since(5_000), 2);
+        assert_eq!(
+            h.remove_between(5_000, u64::MAX),
+            ["https://hour.example/", "https://now.example/"]
+        );
         assert_eq!(urls(&h.page("", 0, 10)), ["https://old.example/"]);
         assert!(h.dirty);
-        assert_eq!(h.remove_since(0), 1);
+        assert_eq!(h.remove_between(0, u64::MAX).len(), 1);
         assert_eq!(h.len(), 0);
         assert!(h.top_sites(8).is_empty());
+    }
+
+    #[test]
+    fn range_queries_for_extensions() {
+        let mut h = with(&[
+            ("https://old.example/", "Old", 100),
+            ("https://a.example/wry", "Wry docs", 5_000),
+            ("https://b.example/", "B", 9_000),
+        ]);
+        // Конец не входит, свежие сверху, 0 — без ограничения.
+        let found = |h: &History, q, start, end, limit| -> Vec<String> {
+            h.visited(q, start, end, limit)
+                .iter()
+                .map(|e| e.url.clone())
+                .collect()
+        };
+        assert_eq!(
+            found(&h, "", 0, u64::MAX, 0),
+            [
+                "https://b.example/",
+                "https://a.example/wry",
+                "https://old.example/"
+            ]
+        );
+        assert_eq!(
+            found(&h, "", 100, 9_000, 0),
+            ["https://a.example/wry", "https://old.example/"]
+        );
+        assert_eq!(found(&h, "", 0, u64::MAX, 1), ["https://b.example/"]);
+        assert_eq!(found(&h, "WRY", 0, u64::MAX, 0), ["https://a.example/wry"]);
+        assert_eq!(h.get("https://b.example/").map(|e| e.last), Some(9_000));
+        assert!(h.get("https://c.example/").is_none());
+        // Удаление по промежутку: конец не входит.
+        assert_eq!(h.remove_between(100, 9_000).len(), 2);
+        assert_eq!(found(&h, "", 0, u64::MAX, 0), ["https://b.example/"]);
     }
 
     #[test]

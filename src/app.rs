@@ -94,6 +94,9 @@ pub struct App {
     extension_popup_blurred: Option<(String, std::time::Instant)>,
     #[cfg(windows)]
     extension_popup_token: u64,
+    /// Расширение вместо страницы истории и `chrome.history` для страниц расширений.
+    #[cfg(windows)]
+    extension_history: extensions::history::State,
     context: WebContext,
     window: Window,
     events: EventLoopProxy<UserEvent>,
@@ -281,6 +284,8 @@ impl App {
             extension_popup_blurred: None,
             #[cfg(windows)]
             extension_popup_token: 0,
+            #[cfg(windows)]
+            extension_history: extensions::history::State::default(),
             context,
             window,
             events,
@@ -605,7 +610,7 @@ impl App {
                 text: self.net.warp_log(),
             }),
             UiCmd::SettingsLeft => self.settings_left(),
-            UiCmd::OpenHistory => self.open_history(),
+            UiCmd::OpenHistory { own } => self.open_history(own),
             UiCmd::History { q, offset, limit } => self.send_history(&q, offset, limit),
             UiCmd::HistoryOpen { url, background } => self.history_open(url, background)?,
             UiCmd::HistoryDelete { url } => self.history_delete(&url),
@@ -1044,6 +1049,10 @@ impl App {
     }
 
     fn navigate(&mut self, input: &str) -> Result<()> {
+        if omnibox::is_history_address(input) {
+            self.open_history_typed();
+            return Ok(());
+        }
         if self.open_typed_app(input) {
             return Ok(());
         }
@@ -1108,6 +1117,10 @@ impl App {
     }
 
     fn new_tab(&mut self, input: Option<&str>) {
+        if input.is_some_and(omnibox::is_history_address) {
+            self.open_history(false);
+            return;
+        }
         if input.is_some_and(|i| self.open_typed_app(i)) {
             return;
         }
@@ -1295,6 +1308,11 @@ impl App {
             }
         }
         self.session_dirty = true;
+        // Записанное посещение — и страницам расширений (`chrome.history.onVisited`).
+        #[cfg(windows)]
+        if !started {
+            self.extension_history_visited(id);
+        }
         // Страница другого сайта — со своим масштабом.
         self.sync_page_zoom(id, started);
         if started {

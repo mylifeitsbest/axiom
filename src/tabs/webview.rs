@@ -192,6 +192,13 @@ fn tab_builder<'a>(
     };
     // Linux: Referer меняет расширение веб-процесса — процесс вкладки грузит его сразу.
     let builder = super::identity::with_extension(builder);
+    // Страница расширения: `chrome.history` — история Axiom (см. `extensions::history`).
+    #[cfg(windows)]
+    let builder = match &extension {
+        Some(_) => builder
+            .with_initialization_script_for_main_only(crate::app::extensions::history::SHIM, true),
+        None => builder,
+    };
     let builder = builder
         .with_bounds(spec.bounds)
         .with_visible(spec.visible)
@@ -273,6 +280,8 @@ fn finish_tab(webview: &WebView, events: &EventLoopProxy<UserEvent>, spec: TabSp
     super::zoom::watch(webview, id, events.clone());
     crate::reports::watch(webview, crate::reports::Source::Tab);
     super::error_page::install(webview);
+    #[cfg(windows)]
+    crate::app::extensions::history::listen(webview, id, spec.url, events);
     if spec.muted {
         super::tools::set_muted(webview, true);
     }

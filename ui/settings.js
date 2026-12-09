@@ -393,7 +393,7 @@ function createPanels(ax) {
             <div class="hero-t"><b>Перенести из другого браузера</b><small>Закладки и история последнего профиля. Браузер можно не закрывать.</small></div></div>
           <div id="impList"></div></div>
         <div class="card">
-          ${row('История', 'Все страницы, которые вы открывали, с поиском и удалением. Из неё берутся подсказки адресной строки и плитки новой вкладки', '<button class="btn" data-act="history">Открыть историю</button>', 'data-kw="история посещений журнал удалить очистить ctrl+h"')}
+          ${row('История', 'Все страницы, которые вы открывали, с поиском и удалением. Из неё берутся подсказки адресной строки и плитки новой вкладки<span id="histExt"></span>', '<button class="btn" data-act="history">Открыть историю</button>', 'data-kw="история посещений журнал удалить очистить ctrl+h"')}
           ${row('Загрузки', 'Все скачанные файлы с поиском: открыть, показать в папке, скачать заново, убрать из списка или удалить в корзину', '<button class="btn" data-act="downloads">Открыть загрузки</button>', 'data-kw="загрузки скачанные файлы скачивания download корзина удалить ctrl+j"')}
           ${row('Убирать метки слежки из ссылок', 'utm_*, fbclid, gclid, yclid и другие: сайт не узнает, откуда вы пришли. Формы и кнопку «Назад» это не трогает.', toggle('data-bkey', 'strip_tracking'), 'data-kw="utm приватность трекинг метки слежка"')}
         </div>
@@ -509,6 +509,7 @@ function createPanels(ax) {
       const sys = ax.system();
       const win = sys.platform === 'windows';
       if (section === 'extensions') syncExtensions();
+      syncHistoryNote();
       $('#instRow').hidden = !sys.can_install;
       $('#instNote').textContent = sys.installed ? 'Установлен в профиль пользователя, есть в меню «Пуск»' : 'Сейчас запущена переносная копия. Установка скопирует Axiom в профиль и добавит в «Пуск».';
       $('#instBtn').textContent = sys.installed ? 'Обновить регистрацию' : 'Установить';
@@ -1114,7 +1115,7 @@ function createPanels(ax) {
         if (ax.update()?.latest) ax.openUpdate();
         else ax.send({ cmd: 'update_check' });
         break;
-      case 'history': ax.openHistory(); break;
+      case 'history': ax.openHistory(true); break;
       case 'tasks': ax.openTasks(); break;
       case 'downloads': ax.openDownloads(); break;
       case 'privacy': ax.send({ cmd: 'new_tab', input: PRIVACY_URL }); close(); break;
@@ -1451,7 +1452,12 @@ function createPanels(ax) {
       if (built && extensionRequest?.cmd === 'extension_load') $('#extFolder', sheet).value = '';
     }
     extensionRequest = null;
-    if (built) renderExtensions(message.error);
+    if (built) { renderExtensions(message.error); syncHistoryNote(); }
+  }
+  // Историю заменило расширение: Ctrl+H открывает его страницу, а кнопка здесь — свою.
+  function syncHistoryNote() {
+    const ext = extensions?.find((item) => item.enabled && item.replaces_history);
+    $('#histExt', sheet).textContent = ext ? `. Ctrl+H сейчас открывает вместо неё расширение «${ext.name}»` : '';
   }
   function renderExtensions(error) {
     const status = $('#extStatus', sheet);

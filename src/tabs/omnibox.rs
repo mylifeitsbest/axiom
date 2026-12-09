@@ -298,6 +298,18 @@ fn scheme(url: &str) -> String {
     url.split(':').next().unwrap_or("").to_ascii_lowercase()
 }
 
+/// Набранный адрес страницы истории: `axiom://history`, а по привычке и
+/// `chrome://history`, `edge://history` (с `/…`, `?…` или `#…` после).
+pub fn is_history_address(input: &str) -> bool {
+    let s = input.trim().to_ascii_lowercase();
+    ["axiom://history", "chrome://history", "edge://history"]
+        .iter()
+        .any(|prefix| {
+            s.strip_prefix(prefix)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#']))
+        })
+}
+
 /// Адрес страницы, а не ссылка на приложение: такие схемы браузер открывает сам.
 pub fn is_page(url: &str) -> bool {
     matches!(
@@ -400,6 +412,28 @@ fn looks_like_host(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recognizes_typed_history_addresses() {
+        for input in [
+            "axiom://history",
+            " chrome://history/ ",
+            "CHROME://HISTORY",
+            "edge://history/?q=wry",
+            "chrome://history/#/search?query=wry",
+        ] {
+            assert!(is_history_address(input), "{input}");
+        }
+        for input in [
+            "chrome://historyx",
+            "chrome://settings",
+            "history",
+            "https://history/",
+            "axiom://newtab",
+        ] {
+            assert!(!is_history_address(input), "{input}");
+        }
+    }
 
     fn url(s: &str) -> Option<Target> {
         Some(Target::Url(s.to_string()))

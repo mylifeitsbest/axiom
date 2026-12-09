@@ -302,7 +302,11 @@ pub enum UiCmd {
     /// Лист закрытых настроек плавно ушёл: можно показывать страницу под ним.
     SettingsLeft,
     /// Ctrl+H, ссылка «История»: открыть вкладку истории (или перейти на неё).
-    OpenHistory,
+    /// `own` — историю Axiom, даже если её заменило расширение (кнопка в настройках).
+    OpenHistory {
+        #[serde(default)]
+        own: bool,
+    },
     /// Страница истории: `limit` записей с `offset`, свежие сверху; `q` — поиск по всей истории.
     History {
         #[serde(default)]
@@ -1400,7 +1404,11 @@ mod tests {
     fn parses_history_page_commands() {
         assert!(matches!(
             parse(r#"{"cmd":"open_history"}"#),
-            Ok(UiCmd::OpenHistory)
+            Ok(UiCmd::OpenHistory { own: false })
+        ));
+        assert!(matches!(
+            parse(r#"{"cmd":"open_history","own":true}"#),
+            Ok(UiCmd::OpenHistory { own: true })
         ));
         assert!(matches!(
             parse(r#"{"cmd":"history","q":"wry","offset":200,"limit":200}"#),

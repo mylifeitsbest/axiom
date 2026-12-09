@@ -1363,7 +1363,7 @@
     openUpdate() { dl.close(); upd.open(); },
     openNotes() { dl.close(); upd.openNotes(); },
     closeSettings,
-    openHistory: () => openHistory(),
+    openHistory: (own) => openHistory(null, own),
     openTasks: () => send({ cmd: 'open_tasks' }),
     openDownloads: () => openDownloads(),
     applyAppearance,
@@ -1396,12 +1396,13 @@
 
   // ---------- вкладка истории ----------
   // Ctrl+H, ссылка на новой вкладке, кнопка в настройках и #history[:запрос]: вкладка
-  // истории одна, Rust переходит на неё или открывает рядом с активной.
+  // истории одна, Rust переходит на неё или открывает рядом с активной. Историю может
+  // заменить расширение; `own` (кнопка в настройках) — всё равно своя.
   let wantHistory = null;
-  function openHistory(q) {
+  function openHistory(q, own) {
     if (isHistory(activeTab())) { hist.focus(q); return; }
     wantHistory = q || null;
-    send({ cmd: 'open_history' });
+    send({ cmd: 'open_history', own: !!own });
   }
 
   // ---------- вкладка загрузок ----------

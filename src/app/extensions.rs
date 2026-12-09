@@ -1,5 +1,6 @@
 mod crx;
 mod firefox;
+pub(crate) mod history;
 mod pages;
 pub(crate) mod popup;
 pub(crate) mod store;
@@ -23,7 +24,10 @@ use wry::{WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebView
 use crate::{
     events::UserEvent,
     ipc::ToUi,
-    tabs::webview::{self, Look},
+    tabs::{
+        TabId,
+        webview::{self, Look},
+    },
 };
 
 /// Сколько после потери фокуса окном расширения щелчок по его же значку значит «закрыть».
@@ -43,6 +47,8 @@ pub(crate) enum Event {
         result: Result<(String, PathBuf)>,
         store: bool,
     },
+    /// Вызов `chrome.history` со страницы расширения.
+    History(history::Call),
 }
 
 #[derive(Debug)]
@@ -59,6 +65,17 @@ pub(crate) struct Entry {
     enabled: bool,
     can_open: bool,
     icon: Option<String>,
+    /// Ctrl+H открывает страницу этого расширения вместо истории Axiom.
+    replaces_history: bool,
+    /// Своя страница истории (`chrome_url_overrides.history`).
+    #[serde(skip)]
+    history_page: Option<String>,
+    /// Объявило разрешение `history`.
+    #[serde(skip)]
+    history_api: bool,
+    /// Когда установлено: из нескольких страниц истории, как в Chrome, — последнего.
+    #[serde(skip)]
+    installed: u64,
 }
 
 pub(super) enum Action {
@@ -308,9 +325,32 @@ impl super::App {
             }
             return;
         }
+        // Выключили или удалили расширение: WebView2 гасит его страницы, и вкладки с ними
+        // (например, его страница истории) остались бы пустыми — закрываем их, как Chrome.
+        if let Action::Enable(id, false) | Action::Remove(id) = &action {
+            let id = id.clone();
+            self.close_extension_tabs(&id);
+        }
         match self.start_extension_action(action) {
             Ok(()) => self.extensions_busy = true,
             Err(error) => self.on_extensions(Event::Listed(Err(error))),
+        }
+    }
+
+    fn close_extension_tabs(&mut self, id: &str) {
+        let prefix = format!("chrome-extension://{id}/");
+        let pages: Vec<TabId> = self
+            .tabs
+            .iter()
+            .filter(|tab| tab.url.starts_with(&prefix))
+            .map(|tab| tab.id)
+            .collect();
+        for tab in pages {
+            if self.tabs.len() > 1 {
+                self.close_tab_with(tab, false);
+            } else if let Err(error) = self.load_in_tab(tab, crate::tabs::omnibox::NEWTAB.into()) {
+                eprintln!("не удалось открыть новую вкладку: {error:#}");
+            }
         }
     }
 
@@ -373,6 +413,7 @@ impl super::App {
                 }
             }
             Event::StorePrepared(Err(error)) => self.finish_store_install(Err(error)),
+            Event::History(call) => self.on_history_call(call),
             event => self.on_extension_list_event(event),
         }
     }
@@ -390,15 +431,21 @@ impl super::App {
                 }
             }
             Event::Changed(Ok(())) => self.run_extensions(Action::List),
-            Event::Listed(Ok(items)) => self.send(&ToUi::Extensions {
-                items: &items,
-                error: None,
-            }),
+            Event::Listed(Ok(mut items)) => {
+                self.extension_history.update(&mut items);
+                self.send(&ToUi::Extensions {
+                    items: &items,
+                    error: None,
+                });
+                self.history_calls_ready();
+            }
             Event::Changed(Err(error)) | Event::Listed(Err(error)) => {
                 self.send(&ToUi::Extensions {
                     items: &[],
                     error: Some(&format!("{error:#}")),
-                })
+                });
+                // Список не прочитался: ждущие вызовы `chrome.history` получат отказ.
+                self.history_calls_ready();
             }
             _ => {}
         }
@@ -550,12 +597,17 @@ fn read_entry(
     let name = take_pwstr(name);
     unsafe { extension.IsEnabled(&mut enabled)? };
     let interface = pages.interface(&id);
+    let (history_page, history_api) = pages.history(&id);
     Ok(Entry {
         can_open: interface.is_some(),
         icon: interface.and_then(|interface| interface.icon),
+        installed: pages.installed_at(&id),
         id,
         name,
         enabled: enabled.as_bool(),
+        replaces_history: false,
+        history_page,
+        history_api,
     })
 }
 

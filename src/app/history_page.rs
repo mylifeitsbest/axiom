@@ -13,8 +13,16 @@ use crate::{
 
 impl App {
     /// Ctrl+H и ссылка «История»: вкладка истории одна — есть, так переходим на неё,
-    /// нет — открываем рядом с активной (закроют — вернёмся туда же).
-    pub(super) fn open_history(&mut self) {
+    /// нет — открываем рядом с активной (закроют — вернёмся туда же). Если историю
+    /// заменило расширение (`chrome_url_overrides`, как в Chrome), — его страница;
+    /// `own` — всё равно своя (кнопка в настройках).
+    pub(super) fn open_history(&mut self, own: bool) {
+        #[cfg(windows)]
+        if !own && self.open_extension_history() {
+            return;
+        }
+        #[cfg(not(windows))]
+        let _ = own;
         if let Some(id) = self.tabs.history() {
             self.activate(id);
             return;
@@ -27,6 +35,20 @@ impl App {
             tab.opener = from;
         }
         self.activate(id);
+    }
+
+    /// `axiom://history` (или `chrome://history`) в адресной строке: как Ctrl+H, а пустая
+    /// новая вкладка, в которой его набрали, больше не нужна.
+    pub(super) fn open_history_typed(&mut self) {
+        let blank = self
+            .tabs
+            .active_tab()
+            .filter(|tab| tab.is_newtab())
+            .map(|tab| tab.id);
+        self.open_history(false);
+        if let Some(id) = blank.filter(|&id| self.tabs.active != Some(id)) {
+            self.close_tab_with(id, false);
+        }
     }
 
     /// Активная вкладка — история.
@@ -72,21 +94,35 @@ impl App {
     pub(super) fn history_delete(&mut self, url: &str) {
         if self.history.remove(url) {
             self.save_history();
+            #[cfg(windows)]
+            self.extension_history_removed(false, &[url.to_owned()]);
         }
     }
 
     /// «Очистить историю» за час, за сегодня (`since` — полночь по часам человека,
     /// её считает интерфейс) или за всё время (`since = 0`).
     pub(super) fn history_clear(&mut self, since: u64) {
-        if self.history.remove_since(since) > 0 {
+        let removed = self.history_remove_range(since, None);
+        #[cfg(windows)]
+        self.extension_history_removed(since == 0, &removed);
+        #[cfg(not(windows))]
+        let _ = removed;
+    }
+
+    /// Убирает посещения с `start` до `end` (Unix-секунды; `None` — по сей момент) из
+    /// своей истории и из истории движка. Возвращает удалённые адреса.
+    pub(super) fn history_remove_range(&mut self, start: u64, end: Option<u64>) -> Vec<String> {
+        let removed = self.history.remove_between(start, end.unwrap_or(u64::MAX));
+        if !removed.is_empty() {
             self.save_history();
         }
         // На Windows у интерфейса своё окружение: история вкладок — в профиле вкладок,
         // его держит скрытый webview расширений.
         #[cfg(windows)]
-        clear_engine_history(&self.extension_host, since);
+        clear_engine_history(&self.extension_host, start, end);
         #[cfg(not(windows))]
-        clear_engine_history(&self.ui, since);
+        clear_engine_history(&self.ui, start, end);
+        removed
     }
 
     pub(super) fn history_count(&self, since: u64) {
@@ -103,7 +139,7 @@ impl App {
     }
 }
 
-fn is_web(url: &str) -> bool {
+pub(super) fn is_web(url: &str) -> bool {
     (url.starts_with("https://") || url.starts_with("http://")) && url::Url::parse(url).is_ok()
 }
 
@@ -112,7 +148,7 @@ fn is_web(url: &str) -> bool {
 /// живёт в отдельном окружении (`webview-ui`), его история — не та.
 /// Куки, кэш и пароли не трогаем: очищается только история.
 #[cfg(windows)]
-fn clear_engine_history(webview: &wry::WebView, since: u64) {
+fn clear_engine_history(webview: &wry::WebView, since: u64, until: Option<u64>) {
     use webview2_com::{
         ClearBrowsingDataCompletedHandler,
         Microsoft::Web::WebView2::Win32::{
@@ -139,11 +175,12 @@ fn clear_engine_history(webview: &wry::WebView, since: u64) {
             .and_then(|core| core.Profile())
             .and_then(|profile| profile.cast::<ICoreWebView2Profile2>())
             .and_then(|profile| {
-                if since == 0 {
+                if since == 0 && until.is_none() {
                     profile.ClearBrowsingData(kinds, &handler)
                 } else {
                     // С запасом на часы: запись, сделанная только что, тоже уходит.
-                    let end = crate::storage::now_secs().saturating_add(3600);
+                    let end =
+                        until.unwrap_or_else(|| crate::storage::now_secs().saturating_add(3600));
                     profile.ClearBrowsingDataInTimeRange(kinds, since as f64, end as f64, &handler)
                 }
             })
@@ -155,7 +192,7 @@ fn clear_engine_history(webview: &wry::WebView, since: u64) {
 
 /// WebKitGTK своей истории посещений на диске не ведёт: чистить нечего.
 #[cfg(not(windows))]
-fn clear_engine_history(_webview: &wry::WebView, _since: u64) {}
+fn clear_engine_history(_webview: &wry::WebView, _since: u64, _until: Option<u64>) {}
 
 #[cfg(test)]
 mod tests {

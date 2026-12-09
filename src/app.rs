@@ -1602,6 +1602,7 @@ impl App {
         let (agent, referer) = (incoming.user_agent, incoming.referer);
         let sent_sites = incoming.no_sleep_sites.clone();
         let old_sites = self.settings.no_sleep_sites.clone();
+        let old_frequent = self.settings.newtab_frequent;
         self.settings.apply(incoming);
         crate::reports::set_auto(self.settings.crash_reports);
         crate::stats::set_enabled(self.settings.usage_stats);
@@ -1646,6 +1647,10 @@ impl App {
             });
         }
         self.limit_live_tabs();
+        // Частые сайты включили или выключили — открытая новая вкладка меняет плитки сразу.
+        if self.settings.newtab_frequent != old_frequent {
+            self.push_state();
+        }
         self.persist_settings();
         if let Some(text) = rejected {
             // Интерфейс держит отклонённый адрес у себя и слал бы его с каждым

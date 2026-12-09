@@ -4,9 +4,9 @@
 // Подсказки поиска общие с адресной строкой (app.js): тот же список и те же клавиши.
 //
 // Плитки собирает Rust (storage/pinned.rs): сначала закреплённые, на своих местах,
-// потом самые посещаемые сайты из истории. Пока закреплены не все, последнее место —
-// плитка «+» («Добавить сайт»). Правый щелчок по плитке — её меню: закрепить,
-// открепить, изменить, убрать.
+// потом самые посещаемые сайты из истории, если их не выключили («Настройки → Раскладка»
+// или меню плитки). Пока закреплены не все, последнее место — плитка «+» («Добавить сайт»).
+// Правый щелчок по плитке — её меню: закрепить, открепить, изменить, убрать.
 function createNewtab(ax) {
   const $ = (s) => document.querySelector(s);
   const field = $('#ntSearch');
@@ -198,8 +198,8 @@ function createNewtab(ax) {
 
   // ---------- убрать или открепить плитку и «Вернуть» ----------
   let undoTimer;
-  // Что отправить в Rust по «Вернуть».
-  let undoCmd = null;
+  // Что сделать по «Вернуть».
+  let undoFn = null;
   function removeTile(tile) {
     const url = tile.dataset.url;
     const name = tile.querySelector('.tl').textContent;
@@ -212,10 +212,23 @@ function createNewtab(ax) {
     // Если ответ не пришёл (сайт уже был убран), плитка не должна остаться невидимой.
     setTimeout(() => { if (tile.isConnected) tile.classList.remove('out'); }, ax.ms(180) + 1500);
     // «Вернуть» ставит закреплённый сайт на прежнее место с прежним названием.
-    undoCmd = pinned
+    const undoCmd = pinned
       ? { cmd: 'pin_site', url, title: customTitle(s), at: sites.filter((x) => x.pinned).indexOf(s) }
       : { cmd: 'hide_site', url, hidden: false };
-    undoEl.innerHTML = `<span>${ax.esc(name)} ${pinned ? 'откреплён' : 'убран с новой вкладки'}</span><button data-undo>Вернуть</button>`;
+    showUndo(`${ax.esc(name)} ${pinned ? 'откреплён' : 'убран с новой вкладки'}`, () => ax.send(undoCmd));
+  }
+  // «Не показывать частые сайты»: все плитки из истории тают разом, остаются закреплённые и «+».
+  // Включить их снова — «Вернуть» или «Настройки → Раскладка → Часто посещаемые сайты».
+  function hideFrequent() {
+    const gone = [...tileEls.values()].filter((el) => !siteOf(el)?.pinned);
+    gone.forEach((el) => el.classList.add('out'));
+    setTimeout(() => ax.setFrequent(false), ax.ms(180));
+    setTimeout(() => gone.forEach((el) => { if (el.isConnected) el.classList.remove('out'); }), ax.ms(180) + 1500);
+    showUndo('Частые сайты скрыты', () => ax.setFrequent(true));
+  }
+  function showUndo(html, fn) {
+    undoFn = fn;
+    undoEl.innerHTML = `<span>${html}</span><button data-undo>Вернуть</button>`;
     undoEl.classList.add('on');
     undoLater(9000);
   }
@@ -226,15 +239,16 @@ function createNewtab(ax) {
   function hideUndo() {
     clearTimeout(undoTimer);
     undoEl.classList.remove('on');
-    undoCmd = null;
+    undoFn = null;
   }
   // Пока мышь на плашке, она не исчезает.
   undoEl.addEventListener('mouseenter', () => clearTimeout(undoTimer));
-  undoEl.addEventListener('mouseleave', () => { if (undoCmd) undoLater(3000); });
+  undoEl.addEventListener('mouseleave', () => { if (undoFn) undoLater(3000); });
   undoEl.addEventListener('click', (e) => {
-    if (!e.target.closest('[data-undo]') || !undoCmd) return;
-    ax.send(undoCmd);
+    if (!e.target.closest('[data-undo]') || !undoFn) return;
+    const fn = undoFn;
     hideUndo();
+    fn();
   });
 
   // ---------- меню плитки (правый щелчок) ----------
@@ -263,6 +277,8 @@ function createNewtab(ax) {
       null,
       { a: 'pin', ic: 'tack', t: 'Закрепить', off: pinnedCount() >= MAX_TILES },
       { a: 'hide', ic: 'x', t: 'Убрать с новой вкладки' },
+      null,
+      { a: 'nofreq', ic: 'clock', t: 'Не показывать частые сайты' },
     ];
   }
 
@@ -314,6 +330,7 @@ function createNewtab(ax) {
     else if (a === 'pin') ax.send({ cmd: 'pin_site', url: s.url });
     else if (a === 'edit') openEditor(tile);
     else if (a === 'unpin' || a === 'hide') removeTile(tile);
+    else if (a === 'nofreq') hideFrequent();
   }
 
   const menuButtons = () => Array.from(menu.querySelectorAll('.tm-i:not([disabled])'));
@@ -490,6 +507,9 @@ function createNewtab(ax) {
   $('#newtab').append(histBtn);
 
   // ---------- пустой профиль ----------
+  // Плиток нет, потому что пуста история. Если частые сайты выключили сами, профиль
+  // не новый: перенос закладок и подсказки клавиш не предлагаем.
+  const looksEmpty = () => tileEls.size === 0 && ax.frequent();
   let importing = '';
   let importNote = '';
   let importedOk = false;
@@ -542,7 +562,7 @@ function createNewtab(ax) {
     if (!Array.isArray(list)) return;
     // Только что открытая вкладка проявляется целиком, плитки при этом не двигаются.
     renderTiles(list, was);
-    renderEmpty(tileEls.size === 0);
+    renderEmpty(looksEmpty());
   }
 
   // Перенос мог начаться и здесь, и в настройках. Удачный убирает кнопку,
@@ -559,11 +579,11 @@ function createNewtab(ax) {
       else importNote = m.history ? '' : 'Переносить нечего: в браузере нет закладок и истории';
     }
     emptyKey = '';
-    if (shown) renderEmpty(tileEls.size === 0);
+    if (shown) renderEmpty(looksEmpty());
   }
 
   function onSystem() {
-    if (shown) renderEmpty(tileEls.size === 0);
+    if (shown) renderEmpty(looksEmpty());
   }
 
   return {

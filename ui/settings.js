@@ -266,6 +266,9 @@ function createPanels(ax) {
           ${row('Островок при вкладках сбоку', 'Сверху — над страницей, в панели — над вкладками', '<span class="seg" data-key="islandSide"><button data-v="top">Сверху</button><button data-v="panel">В панели</button></span>', 'data-show="layout=side"')}
           ${row('Полный адрес', 'Иначе — только домен', toggle('data-key', 'fullUrl'))}
         </div>
+        <h4>Новая вкладка</h4><div class="card">
+          ${row('Часто посещаемые сайты', 'Плитки сайтов из истории после закреплённых. Выключите — останутся только сайты, которые вы закрепили или добавили плиткой «+»', toggle('data-bkey', 'newtab_frequent'), 'data-kw="новая вкладка плитки частые посещаемые история закреплённые закрепить свои сайты экспресс-панель ярлыки speed dial"')}
+        </div>
         <h4>Движение</h4><div class="card">
           ${row('Скорость анимаций', '0 — выключены', `${range('min="0" max="2" step="0.25" data-key="speed"')}<output data-out="speed"></output>`)}
         </div>`,

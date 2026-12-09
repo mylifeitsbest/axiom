@@ -88,6 +88,9 @@ pub struct Settings {
     /// Закрытая панель ИИ при следующем открытии начинает новый разговор,
     /// а не показывает прежний (см. `App::ai_step`).
     pub ai_new_chat: bool,
+    /// Самые посещаемые сайты из истории на плитках новой вкладки, после закреплённых.
+    /// Выключены — на новой вкладке только закреплённые сайты и «+» (см. `App::newtab_tiles`).
+    pub newtab_frequent: bool,
     /// Шапка Google в панели ИИ (значки, «Войти», вкладки «Режим ИИ / Все / Картинки…»).
     /// По умолчанию спрятана: ответу — всё место панели (см. `ai_panel::header`).
     pub ai_google_header: bool,
@@ -159,6 +162,7 @@ impl Default for Settings {
             moved_ai_proxy: false,
             ai_new_chat: true,
             ai_google_header: false,
+            newtab_frequent: true,
             sleep_minutes: 5,
             live_tabs: 3,
             no_sleep_sites: Vec::new(),
@@ -269,6 +273,9 @@ impl Settings {
         }
         if let Some(on) = incoming.ai_google_header {
             self.ai_google_header = on;
+        }
+        if let Some(on) = incoming.newtab_frequent {
+            self.newtab_frequent = on;
         }
         // Переключатель есть не у всех: у кого его нет, приходит null.
         if let Some(on) = incoming.beta {
@@ -615,6 +622,32 @@ mod tests {
         assert!(s.ai_google_header);
         s.apply(with(Some(false))?);
         assert!(!s.ai_google_header);
+        Ok(())
+    }
+
+    #[test]
+    fn newtab_frequent_on_by_default() -> serde_json::Result<()> {
+        assert!(Settings::default().newtab_frequent);
+        // Файл настроек прежних версий: без поля — частые сайты на месте.
+        let old = serde_json::from_str::<Settings>(r#"{"ai_new_chat":false}"#)?.sanitized();
+        assert!(old.newtab_frequent);
+        let off = serde_json::from_str::<Settings>(r#"{"newtab_frequent":false}"#)?.sanitized();
+        assert!(!off.newtab_frequent);
+        assert_eq!(serde_json::to_value(&off)?["newtab_frequent"], false);
+
+        let with = |on: Option<bool>| -> serde_json::Result<SettingsIn> {
+            let mut v = incoming("duckduckgo", "")?;
+            v.newtab_frequent = on;
+            Ok(v)
+        };
+        let mut s = Settings::default();
+        s.apply(with(Some(false))?);
+        assert!(!s.newtab_frequent);
+        // Интерфейс без переключателя поле не шлёт — не трогаем.
+        s.apply(with(None)?);
+        assert!(!s.newtab_frequent);
+        s.apply(with(Some(true))?);
+        assert!(s.newtab_frequent);
         Ok(())
     }
 

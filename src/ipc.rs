@@ -172,6 +172,9 @@ pub struct SettingsIn {
     /// Шапка Google в панели ИИ. Нет поля или null — не менять.
     #[serde(default)]
     pub ai_google_header: Option<bool>,
+    /// Частые сайты на новой вкладке. Нет поля или null — не менять.
+    #[serde(default)]
+    pub newtab_frequent: Option<bool>,
     /// Бета-версии. Нет поля или null — не менять.
     #[serde(default)]
     pub beta: Option<bool>,

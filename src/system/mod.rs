@@ -13,6 +13,8 @@ pub mod handoff;
 mod linux;
 pub mod memory;
 #[cfg(windows)]
+pub mod mixer;
+#[cfg(windows)]
 mod refresh;
 #[cfg(windows)]
 pub mod webview2;

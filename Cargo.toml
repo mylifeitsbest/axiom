@@ -56,6 +56,9 @@ windows = { version = "0.62", features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
+    # Подпись звука Axiom в микшере громкости (src/system/mixer.rs).
+    "Win32_Media_Audio",
+    "Win32_System_Variant",
 ] }
 windows-core = "0.62"
 windows-registry = "0.100.0"

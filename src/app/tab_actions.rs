@@ -221,6 +221,11 @@ impl App {
             tab.audible = playing;
             self.push_state();
         }
+        // Звук выводит процесс WebView2: в микшере Windows он должен зваться Axiom.
+        #[cfg(windows)]
+        if playing {
+            crate::system::mixer::label_soon();
+        }
     }
 
     // ---------- островок: что играет и кнопки (tabs::media) ----------

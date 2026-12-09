@@ -619,6 +619,9 @@ impl App {
             UiCmd::ToggleBookmark => self.toggle_bookmark(),
             UiCmd::BookmarkOpen { url, how } => self.bookmark_open(url, how)?,
             UiCmd::BookmarkRemove { url } => self.bookmark_remove(&url),
+            UiCmd::BookmarkMove { what, to, before } => {
+                self.bookmark_move(&what, &to, before.as_ref());
+            }
             UiCmd::ToggleNoSleep { id } => self.toggle_no_sleep(id),
             UiCmd::ToggleSiteNoSleep { id } => self.toggle_site_no_sleep(id),
             UiCmd::HideSite { url, hidden } => self.hide_site(&url, hidden),

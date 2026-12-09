@@ -375,6 +375,14 @@ pub enum UiCmd {
     BookmarkRemove {
         url: String,
     },
+    /// Перетащили закладку или папку на панели закладок: в папку `to` перед `before`
+    /// (нет — в конец папки). Rust переставляет только то, что уже есть в закладках.
+    BookmarkMove {
+        what: crate::storage::bookmarks::ItemRef,
+        to: Vec<String>,
+        #[serde(default)]
+        before: Option<crate::storage::bookmarks::ItemRef>,
+    },
     /// Кнопка «не усыплять» в адресной строке.
     ToggleNoSleep {
         id: u64,
@@ -626,6 +634,14 @@ pub fn parse(raw: &str) -> Result<UiCmd, IpcError> {
     Ok(cmd)
 }
 
+/// Путь папки закладок: части не длиннее имени папки, глубина — с запасом.
+fn bookmark_path(path: &[String]) -> Result<(), IpcError> {
+    if path.len() > 256 || path.iter().any(|p| p.len() > 4096) {
+        return Err(IpcError::Invalid("bookmark_path"));
+    }
+    Ok(())
+}
+
 fn validate(cmd: &UiCmd) -> Result<(), IpcError> {
     let short = |s: &str, max: usize, what: &'static str| {
         if s.len() <= max {
@@ -670,6 +686,16 @@ fn validate(cmd: &UiCmd) -> Result<(), IpcError> {
         }
         UiCmd::BookmarkOpen { url, .. } | UiCmd::BookmarkRemove { url } => {
             short(url, MAX_INPUT, "bookmark")?;
+        }
+        UiCmd::BookmarkMove { what, to, before } => {
+            use crate::storage::bookmarks::ItemRef;
+            bookmark_path(to)?;
+            for r in std::iter::once(what).chain(before) {
+                match r {
+                    ItemRef::Bookmark { url, .. } => short(url, MAX_INPUT, "bookmark")?,
+                    ItemRef::Folder { path } => bookmark_path(path)?,
+                }
+            }
         }
         UiCmd::Hotkey { action } => short(action, 32, "hotkey")?,
         UiCmd::BetaInvite {
@@ -1142,6 +1168,30 @@ mod tests {
             "a".repeat(MAX_INPUT + 1)
         );
         assert!(parse(&long).is_err());
+        use crate::storage::bookmarks::ItemRef;
+        let moved = parse(
+            r#"{"cmd":"bookmark_move","what":{"kind":"bookmark","i":2,"url":"https://a.example/"},"to":["Панель закладок","Rust"],"before":{"kind":"folder","path":["Панель закладок","Rust","Web"]}}"#,
+        );
+        assert!(matches!(
+            moved,
+            Ok(UiCmd::BookmarkMove {
+                what: ItemRef::Bookmark { i: 2, .. },
+                before: Some(ItemRef::Folder { .. }),
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse(
+                r#"{"cmd":"bookmark_move","what":{"kind":"folder","path":["Панель закладок","A"]},"to":[]}"#
+            ),
+            Ok(UiCmd::BookmarkMove { before: None, .. })
+        ));
+        assert!(parse(r#"{"cmd":"bookmark_move","what":{"kind":"tab","id":1},"to":[]}"#).is_err());
+        let deep = format!(
+            r#"{{"cmd":"bookmark_move","what":{{"kind":"folder","path":["A"]}},"to":[{}]}}"#,
+            [r#""a""#; 300].join(",")
+        );
+        assert!(parse(&deep).is_err());
     }
 
     #[test]

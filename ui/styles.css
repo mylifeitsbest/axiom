@@ -1235,6 +1235,12 @@ button.trp-row .i{width:15px;height:15px;color:var(--t2)}
 .bmm .tm-i.dir .tm-k{margin-left:12px}
 .bmm .bm-back{color:var(--t2)}
 .bm-empty{padding:8px 12px;color:var(--t3)}
+/* Перетаскивание: черта — куда встанет, подсветка — в какую папку ляжет, у курсора — что тащат. */
+.bm.drag-src,.bmm .tm-i.drag-src{opacity:.45}
+.bm.bm-into,.bm-more.bm-into,.bmm .tm-i.bm-into{background:color-mix(in oklab,var(--acc) 22%,transparent);color:var(--t1)}
+.bm-drop{position:fixed;z-index:25;display:none;border-radius:1px;background:var(--acc);pointer-events:none}
+.bm-drop.on{display:block}
+.bm.bm-ghost{position:fixed;left:0;top:0;z-index:24;background:var(--s1);color:var(--t1);box-shadow:var(--shadow);opacity:.85;pointer-events:none;transition:none}
 
 /* Панель ИИ уезжает так же, как выезжала (ui/app.js, renderAi); страница расширяется после. */
 .app.ai-closing .ai{display:flex;animation:slideOut var(--d3) var(--e) both;pointer-events:none}

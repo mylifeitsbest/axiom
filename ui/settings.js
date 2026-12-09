@@ -1007,6 +1007,25 @@ function createPanels(ax) {
   // ---------- общие обработчики для листа и приветствия ----------
   const readVal = (el) => (el.type === 'checkbox' ? el.checked : el.type === 'range' ? parseFloat(el.value) : el.value);
 
+  // Палитра цвета и ползунки шлют input на каждое движение мыши, а применить вид — это
+  // стили всего окна, раскладка и сверка всех настроек. Окошко палитры работает в том же
+  // потоке, что и интерфейс: применяй вид на каждое событие — поток не успевает, палитра
+  // получает мышь с опозданием, и точка отстаёт от курсора (#105). Поэтому такие
+  // значения применяются не чаще раза в кадр, последним из пришедших.
+  const live = new Map();
+  let liveQueued = false;
+  function applyLive(el) {
+    live.set(el.dataset.key, el);
+    if (liveQueued) return;
+    liveQueued = true;
+    requestAnimationFrame(() => {
+      liveQueued = false;
+      const els = [...live.values()];
+      live.clear();
+      for (const x of els) ax.setA(x.dataset.key, readVal(x));
+    });
+  }
+
   function onInput(e) {
     const el = e.target;
     if (el.id === 'wpFile') return;
@@ -1020,7 +1039,8 @@ function createPanels(ax) {
     }
     if (el.id === 'setFind') { filter(el.value); return; }
     if (['seCustomIn', 'uaCustomIn', 'refCustomIn', 'nsIn'].includes(el.id)) { el.classList.remove('bad'); return; }
-    if (el.dataset.key) ax.setA(el.dataset.key, readVal(el));
+    if (el.dataset.key && (el.type === 'color' || el.type === 'range')) applyLive(el);
+    else if (el.dataset.key) ax.setA(el.dataset.key, readVal(el));
     else if (el.dataset.bkey) {
       const v = readVal(el);
       ax.B[el.dataset.bkey] = el.dataset.bkey === 'live_tabs' ? rangeToLive(v) : v;

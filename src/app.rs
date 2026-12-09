@@ -5,6 +5,7 @@ mod ai_tabs;
 mod app_links;
 mod beta_access;
 mod bookmarks_bar;
+mod downloads_page;
 #[cfg(windows)]
 pub(crate) mod extensions;
 mod history_page;
@@ -155,6 +156,8 @@ pub struct App {
     net: crate::net::TabProxy,
     /// Диспетчер задач: замеры процессов и вкладки, усыплённые из него.
     tasks: task_manager::State,
+    /// Страница загрузок: повторы загрузок, которые ещё не начались.
+    dl_page: downloads_page::State,
 }
 
 impl App {
@@ -315,6 +318,7 @@ impl App {
             adblock,
             net,
             tasks: task_manager::State::default(),
+            dl_page: downloads_page::State::default(),
         };
         app.sync_tracking();
         app.sync_identity();
@@ -388,6 +392,7 @@ impl App {
             UserEvent::FindResult(found) => self.send(&ToUi::Find { found }),
             UserEvent::Fullscreen { owner, on } => self.on_page_fullscreen(owner, on),
             UserEvent::Download(event) => self.on_download(event),
+            UserEvent::DownloadsTrashed(result) => self.on_downloads_trashed(result),
             UserEvent::Update(event) => return Ok(self.on_update(event)),
             UserEvent::External(urls) => {
                 self.open_external(&urls);
@@ -728,6 +733,12 @@ impl App {
                 self.downloads.clear();
                 self.push_downloads();
             }
+            UiCmd::OpenDownloads => self.open_downloads(),
+            UiCmd::DownloadsList => self.push_downloads(),
+            UiCmd::DownloadsRemove { ids } => self.downloads_remove(&ids),
+            UiCmd::DownloadsPrune { what } => self.downloads_prune(what),
+            UiCmd::DownloadRetry { id } => self.download_retry(id),
+            UiCmd::DownloadsTrash { ids } => self.downloads_trash(&ids),
             UiCmd::DownloadsFolder => match downloads::folder() {
                 Some(dir) => {
                     let _ = std::fs::create_dir_all(&dir);
@@ -1134,11 +1145,12 @@ impl App {
         let was_active = self.tabs.active == Some(id);
         self.permissions_tab_gone(id);
         crate::adblock::forget(id);
-        // Закрытые настройки, история и диспетчер задач возвращают туда, откуда их открыли.
+        // Закрытые настройки, история, диспетчер задач и загрузки возвращают туда,
+        // откуда их открыли.
         let own = self
             .tabs
             .get(id)
-            .filter(|t| t.is_settings() || t.is_history() || t.is_tasks());
+            .filter(|t| t.is_settings() || t.is_history() || t.is_tasks() || t.is_downloads());
         let prefer = prefer.or(own.and_then(|t| t.opener));
         if was_active && own.is_some_and(|t| t.is_settings()) {
             self.leave_settings();
@@ -1364,10 +1376,14 @@ impl App {
             }
             return;
         }
-        let blank_tab = match event {
-            DownloadEvent::Started { tab, .. } => tab,
+        // С какой страницы файл и не повтор ли это со страницы загрузок.
+        let origin = match &event {
+            DownloadEvent::Started { id, url, tab, .. } => {
+                Some(self.download_origin(*id, url, *tab))
+            }
             _ => None,
         };
+        let blank_tab = origin.as_ref().and_then(|o| o.tab);
         let text = self.downloads.apply(event).and_then(|d| match d.status {
             Status::Active if d.ask => Some(format!("Файл может быть опасен: {}", d.name())),
             Status::Active => Some(format!("Скачивается {}", d.name())),
@@ -1378,6 +1394,9 @@ impl App {
         });
         if let Some(text) = text {
             self.send(&ToUi::Toast { text: &text });
+        }
+        if let Some(origin) = origin {
+            self.download_origin_apply(origin);
         }
         if let Some(tab) = blank_tab {
             self.close_blank_tab(tab);
@@ -1459,6 +1478,8 @@ impl App {
                 status: d.status,
                 error: d.error.clone(),
                 at: d.at,
+                ended: d.ended,
+                page: d.page.clone(),
                 exists: d.status != Status::Done || d.path.exists(),
                 ask: d.ask,
                 disguised: d.disguised && d.program,

@@ -394,6 +394,7 @@ function createPanels(ax) {
           <div id="impList"></div></div>
         <div class="card">
           ${row('История', 'Все страницы, которые вы открывали, с поиском и удалением. Из неё берутся подсказки адресной строки и плитки новой вкладки', '<button class="btn" data-act="history">Открыть историю</button>', 'data-kw="история посещений журнал удалить очистить ctrl+h"')}
+          ${row('Загрузки', 'Все скачанные файлы с поиском: открыть, показать в папке, скачать заново, убрать из списка или удалить в корзину', '<button class="btn" data-act="downloads">Открыть загрузки</button>', 'data-kw="загрузки скачанные файлы скачивания download корзина удалить ctrl+j"')}
           ${row('Убирать метки слежки из ссылок', 'utm_*, fbclid, gclid, yclid и другие: сайт не узнает, откуда вы пришли. Формы и кнопку «Назад» это не трогает.', toggle('data-bkey', 'strip_tracking'), 'data-kw="utm приватность трекинг метки слежка"')}
         </div>
         <h4>Подмена для сайтов</h4><div class="card">
@@ -1115,6 +1116,7 @@ function createPanels(ax) {
         break;
       case 'history': ax.openHistory(); break;
       case 'tasks': ax.openTasks(); break;
+      case 'downloads': ax.openDownloads(); break;
       case 'privacy': ax.send({ cmd: 'new_tab', input: PRIVACY_URL }); close(); break;
       case 'donate': ax.send({ cmd: 'new_tab', input: DONATE_URL }); close(); break;
       case 'beta-open': { const box = $('#betaBox'); box.hidden = !box.hidden; if (!box.hidden) $('#betaContact').focus(); break; }

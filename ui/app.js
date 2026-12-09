@@ -16,8 +16,11 @@
   // Диспетчер задач (Shift+Esc): тоже без webview, страницу рисует ui/tasks.js.
   const TASKS = 'axiom://tasks';
   const isTasks = (t) => !!t && t.url === TASKS;
+  // Все загрузки: тоже без webview, страницу рисует ui/dlpage.js.
+  const DOWNLOADS = 'axiom://downloads';
+  const isDownloads = (t) => !!t && t.url === DOWNLOADS;
   // Во вкладке открыта страница сайта, а не служебный экран Axiom.
-  const isPage = (t) => !!t && t.url !== NEWTAB && t.url !== SETTINGS && t.url !== HISTORY && t.url !== TASKS;
+  const isPage = (t) => !!t && t.url !== NEWTAB && t.url !== SETTINGS && t.url !== HISTORY && t.url !== TASKS && t.url !== DOWNLOADS;
   const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
   const darkScheme = matchMedia('(prefers-color-scheme: dark)');
 
@@ -117,7 +120,8 @@
   });
 
   // ---------- загрузки (ui/downloads.js) ----------
-  const dl = createDownloads({ esc, send, ms, speed, setOverlay });
+  // openDownloads объявлена ниже через function: к первому клику она уже есть.
+  const dl = createDownloads({ esc, send, ms, speed, setOverlay, openPage: () => openDownloads() });
 
   // ---------- островок (ui/island.js) ----------
   // favHtml объявлена ниже (function), к первому вызову она уже есть.
@@ -188,6 +192,7 @@
     if (url === SETTINGS) return `<span class="fav set">${icon('sliders')}</span>`;
     if (url === HISTORY) return `<span class="fav set">${icon('clock')}</span>`;
     if (url === TASKS) return `<span class="fav set">${icon('cpu')}</span>`;
+    if (url === DOWNLOADS) return `<span class="fav set">${icon('download')}</span>`;
     if (!u || url === NEWTAB) return `<span class="fav" style="--f:var(--s3)">${icon('spark')}</span>`;
     const host = u.hostname.replace(/^www\./, '');
     let h = 0;
@@ -755,6 +760,8 @@
   // ---------- диспетчер задач (ui/tasks.js) и память вкладки под курсором ----------
   const tk = createTasks({ esc, send, ms, speed, favHtml: (u) => favHtml(u), tabs: () => S.tabs, openSettings: (s) => openSettings(s) });
   const tmem = createTabMem({ send, tabs: () => S.tabs, last: () => tk.last() });
+  // ---------- вкладка загрузок (ui/dlpage.js) ----------
+  const dp = createDlPage({ esc, send, toast: (t) => toast(t), copyText: (t) => copyText(t), dl });
   function renderContent() {
     const t = activeTab();
     const nt = !t || t.url === NEWTAB;
@@ -771,6 +778,9 @@
     const ks = isTasks(t);
     c.classList.toggle('tk', ks);
     tk.render(ks);
+    const ds = isDownloads(t);
+    c.classList.toggle('dp', ds);
+    dp.render(ds, t?.id);
     if (S.active !== prevActive) {
       prevActive = S.active;
       if (nt && mode === 'url' && !overlayReasons.has('onb')) requestAnimationFrame(() => newtab.focus());
@@ -1319,7 +1329,11 @@
       case 'focus_omnibox': if (mode === 'find') exitFind(); inp.focus(); inp.select(); break;
       case 'toggle_ai': toggleAi(); break;
       // На вкладке истории Ctrl+F ищет в самой истории.
-      case 'find': if (isHistory(activeTab())) hist.focus(); else startFind(); break;
+      case 'find':
+        if (isHistory(activeTab())) hist.focus();
+        else if (isDownloads(activeTab())) dp.focus();
+        else startFind();
+        break;
       case 'settings': openSettings(); break;
       case 'history': if (!overlayReasons.has('onb')) openHistory(); break;
       case 'downloads': if (!overlayReasons.has('onb')) dl.toggle(); break;
@@ -1351,6 +1365,7 @@
     closeSettings,
     openHistory: () => openHistory(),
     openTasks: () => send({ cmd: 'open_tasks' }),
+    openDownloads: () => openDownloads(),
     applyAppearance,
     saveSettings,
     refresh() { renderDs(); panels.sync(); },
@@ -1387,6 +1402,15 @@
     if (isHistory(activeTab())) { hist.focus(q); return; }
     wantHistory = q || null;
     send({ cmd: 'open_history' });
+  }
+
+  // ---------- вкладка загрузок ----------
+  // «Все загрузки» в списке у кнопки, кнопка в настройках и #downloads:all: вкладка
+  // загрузок одна, Rust переходит на неё или открывает рядом с активной.
+  function openDownloads() {
+    dl.close();
+    if (isDownloads(activeTab())) { dp.focus(); return; }
+    send({ cmd: 'open_downloads' });
   }
 
   let openExtensionId = null;
@@ -1522,13 +1546,13 @@
       tr.onSettings(s.translate);
       applyAppearance();
       if (firstSettings) {
-        // #settings:раздел, #onb:шаг, #downloads, #update[:install|:notes|:current], #answers, #translate[:menu|:revert], #history[:запрос], #tasks
+        // #settings:раздел, #onb:шаг, #downloads[:all], #update[:install|:notes|:current], #answers, #translate[:menu|:revert], #history[:запрос], #tasks
         // или #import:браузер (сразу начать перенос) — только для разработки (debug-сборка).
         const [screen, arg] = location.hash.slice(1).split(':');
         if (screen === 'settings') openSettings(arg);
         else if (screen === 'onb') panels.openOnboarding(+arg || 0);
         else if (screen === 'import') { openSettings('data'); panels.importSoon(arg); }
-        else if (screen === 'downloads') dl.open();
+        else if (screen === 'downloads') { if (arg === 'all') openDownloads(); else dl.open(); }
         else if (screen === 'update') upd.openSoon(arg);
         else if (screen === 'answers') ans.openSoon();
         else if (screen === 'translate') tr.debug(arg);
@@ -1600,8 +1624,9 @@
     system(m) { SYS = { ...SYS, ...(m.status || {}) }; panels.onSystem(); newtab.onSystem(); renderChromeInstall(); $('#extensionsBtn').hidden = SYS.platform !== 'windows'; configureIsland(); },
     imported(m) { panels.onImported(m); newtab.onImported(m); },
     installed(m) { panels.onInstalled(m); },
-    downloads(m) { dl.onList(m); isl.onDownloads(m); },
-    download_progress(m) { dl.onProgress(m); isl.onProgress(m); },
+    downloads(m) { dl.onList(m); isl.onDownloads(m); dp.onList(m); },
+    download_progress(m) { dl.onProgress(m); isl.onProgress(m); dp.onProgress(m); },
+    downloads_trashed(m) { dp.onTrashed(m); },
     media(m) { isl.onMedia(m); },
     peek(m) { isl.onPeek(m); },
     update(m) { upd.onState(m); biv.onState(m); },

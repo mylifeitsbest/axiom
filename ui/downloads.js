@@ -72,7 +72,8 @@ function createDownloads(ax) {
       }
       case 'done':
         if (!d.exists) return 'Файл удалён или перемещён';
-        return [size(d.total ?? d.received), host(d.url)].filter(Boolean).join(' · ');
+        // Сайт — страница, с которой скачали (её знает Rust), а без неё — адрес файла.
+        return [size(d.total ?? d.received), host(d.page) || host(d.url)].filter(Boolean).join(' · ');
       case 'cancelled': return d.error || 'Отменено';
       default: return d.error || 'Не удалось скачать';
     }
@@ -104,10 +105,15 @@ function createDownloads(ax) {
     </div>`;
   }
 
+  // У кнопки — только последние загрузки (и все идущие): весь список, с поиском
+  // и выбором нескольких, — на странице загрузок (ui/dlpage.js).
+  const SHOWN = 50;
   function renderList() {
     $('#dlClear').hidden = !items.some((d) => d.status !== 'active');
+    const shown = items.filter((d, i) => i < SHOWN || d.status === 'active');
+    const more = items.length - shown.length;
     listEl.innerHTML = items.length
-      ? items.map(rowHtml).join('')
+      ? shown.map(rowHtml).join('') + (more ? `<button class="lnk dlp-more" data-h="page">Ещё ${more} — все загрузки</button>` : '')
       : `<div class="dlp-empty">${icon('download')}<span>Скачанные файлы появятся здесь</span></div>`;
   }
 
@@ -330,6 +336,7 @@ function createDownloads(ax) {
     if (head) {
       if (head.dataset.h === 'folder') { ax.send({ cmd: 'downloads_folder' }); close(); }
       if (head.dataset.h === 'clear') ax.send({ cmd: 'downloads_clear' });
+      if (head.dataset.h === 'page') { close(); ax.openPage(); }
       return;
     }
     const row = e.target.closest('.dli');
@@ -385,5 +392,7 @@ function createDownloads(ax) {
   // Раскладка поменялась (настройки вида) — открытый список едет за кнопкой.
   const reposition = () => { if (isOpen()) requestAnimationFrame(position); };
 
-  return { open, close, toggle, isOpen, reposition, onList, onProgress };
+  // Страница загрузок рисует строки так же: значок с расширением, размеры, скорость.
+  const speedOf = (id) => rates.get(id)?.speed || 0;
+  return { open, close, toggle, isOpen, reposition, onList, onProgress, badge, size, eta, speedOf };
 }

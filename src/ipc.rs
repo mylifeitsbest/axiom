@@ -482,6 +482,27 @@ pub enum UiCmd {
     },
     DownloadsClear,
     DownloadsFolder,
+    /// «Все загрузки»: открыть вкладку загрузок (или перейти на неё).
+    OpenDownloads,
+    /// Страница загрузок на экране: прислать список заново — файлы могли удалить
+    /// или перенести мимо Axiom.
+    DownloadsList,
+    /// Убрать из списка выбранные загрузки (файлы остаются).
+    DownloadsRemove {
+        ids: Vec<u64>,
+    },
+    /// «Очистить список» по условию (файлы остаются).
+    DownloadsPrune {
+        what: crate::downloads::Prune,
+    },
+    /// «Скачать заново»: адрес Rust берёт из своей записи об этой загрузке.
+    DownloadRetry {
+        id: u64,
+    },
+    /// «Удалить файлы»: файлы выбранных загрузок — в корзину, строки — из списка.
+    DownloadsTrash {
+        ids: Vec<u64>,
+    },
     /// «Проверить» в настройках.
     UpdateCheck,
     /// «Обновить»: скачать новую версию и перезапуститься.
@@ -698,6 +719,11 @@ fn validate(cmd: &UiCmd) -> Result<(), IpcError> {
             }
         }
         UiCmd::Hotkey { action } => short(action, 32, "hotkey")?,
+        UiCmd::DownloadsRemove { ids } | UiCmd::DownloadsTrash { ids } => {
+            if ids.is_empty() || ids.len() > crate::downloads::MAX_ITEMS {
+                return Err(IpcError::Invalid("download_ids"));
+            }
+        }
         UiCmd::BetaInvite {
             telegram: Some(nick),
         } => short(nick, 128, "beta")?,
@@ -915,6 +941,10 @@ pub struct DownloadView {
     pub status: crate::downloads::Status,
     pub error: String,
     pub at: u64,
+    /// Когда загрузка закончилась; 0 — ещё идёт или неизвестно.
+    pub ended: u64,
+    /// Страница, с которой скачали файл; пустая — неизвестна.
+    pub page: String,
     /// Файл ещё на месте (его могли удалить или перенести).
     pub exists: bool,
     /// Файл опасного типа ждёт решения: сохранить или удалить.
@@ -992,6 +1022,11 @@ pub enum ToUi<'a> {
         id: u64,
         received: u64,
         total: Option<u64>,
+    },
+    /// Итог «Удалить файлы»: сколько файлов ушло в корзину и сколько осталось на месте.
+    DownloadsTrashed {
+        moved: usize,
+        failed: usize,
     },
     /// Что играет во вкладке (для островка); `None` — страница не ответила.
     Media {
@@ -1306,6 +1341,59 @@ mod tests {
         let json = serde_json::to_string(&ToUi::Tasks(view)).unwrap_or_default();
         assert!(json.starts_with(r#"{"type":"tasks","per_tab":true,"tabs":[{"id":3,"memory":5242880,"cpu":1.5,"procs":2,"shared":false}],"parts":[{"part":"gpu","memory""#), "{json}");
         assert!(json.contains(r#""cpus":8"#));
+    }
+
+    #[test]
+    fn parses_downloads_page_commands() {
+        use crate::downloads::Prune;
+        assert!(matches!(
+            parse(r#"{"cmd":"open_downloads"}"#),
+            Ok(UiCmd::OpenDownloads)
+        ));
+        assert!(matches!(
+            parse(r#"{"cmd":"downloads_list"}"#),
+            Ok(UiCmd::DownloadsList)
+        ));
+        assert!(matches!(
+            parse(r#"{"cmd":"downloads_remove","ids":[3,4]}"#),
+            Ok(UiCmd::DownloadsRemove { ids }) if ids == [3, 4]
+        ));
+        assert!(matches!(
+            parse(r#"{"cmd":"downloads_trash","ids":[7]}"#),
+            Ok(UiCmd::DownloadsTrash { ids }) if ids == [7]
+        ));
+        assert!(matches!(
+            parse(r#"{"cmd":"download_retry","id":9}"#),
+            Ok(UiCmd::DownloadRetry { id: 9 })
+        ));
+        for (what, want) in [
+            ("done", Prune::Done),
+            ("failed", Prune::Failed),
+            ("missing", Prune::Missing),
+            ("all", Prune::All),
+        ] {
+            let raw = format!(r#"{{"cmd":"downloads_prune","what":"{what}"}}"#);
+            assert!(matches!(parse(&raw), Ok(UiCmd::DownloadsPrune { what }) if what == want));
+        }
+        // Пути страница не присылает: только номера, и не пустой и не бесконечный список.
+        assert!(parse(r#"{"cmd":"downloads_trash","path":"C:\\Windows"}"#).is_err());
+        assert!(parse(r#"{"cmd":"downloads_trash","ids":["C:\\Windows"]}"#).is_err());
+        assert!(parse(r#"{"cmd":"downloads_trash","ids":[]}"#).is_err());
+        assert!(parse(r#"{"cmd":"downloads_remove","ids":[]}"#).is_err());
+        let many = format!(
+            r#"{{"cmd":"downloads_remove","ids":[{}]}}"#,
+            vec!["1"; crate::downloads::MAX_ITEMS + 1].join(",")
+        );
+        assert!(parse(&many).is_err());
+        assert!(parse(r#"{"cmd":"download_retry","url":"https://a.example/"}"#).is_err());
+        assert!(parse(r#"{"cmd":"downloads_prune","what":"everything"}"#).is_err());
+        assert!(parse(r#"{"cmd":"downloads_prune"}"#).is_err());
+        let out = serde_json::to_string(&ToUi::DownloadsTrashed {
+            moved: 2,
+            failed: 1,
+        })
+        .unwrap_or_default();
+        assert_eq!(out, r#"{"type":"downloads_trashed","moved":2,"failed":1}"#);
     }
 
     #[test]

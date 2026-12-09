@@ -85,9 +85,9 @@ impl App {
         let Some(tab) = self.tabs.get(id) else {
             return;
         };
-        // Вкладки истории и диспетчера задач всегда одни: «Дублировать» просто
-        // переходит на них.
-        if tab.is_history() || tab.is_tasks() {
+        // Вкладки истории, диспетчера задач и загрузок всегда одни: «Дублировать»
+        // просто переходит на них.
+        if tab.is_history() || tab.is_tasks() || tab.is_downloads() {
             return self.activate(id);
         }
         let (url, title, ai) = (tab.url.clone(), tab.title.clone(), tab.ai);

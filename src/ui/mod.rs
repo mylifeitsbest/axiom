@@ -175,6 +175,16 @@ const ASSETS: &[Asset] = &[
         mime: "text/css; charset=utf-8",
         bytes: include_bytes!("../../ui/tasks.css"),
     },
+    Asset {
+        path: "/dlpage.js",
+        mime: "text/javascript; charset=utf-8",
+        bytes: include_bytes!("../../ui/dlpage.js"),
+    },
+    Asset {
+        path: "/dlpage.css",
+        mime: "text/css; charset=utf-8",
+        bytes: include_bytes!("../../ui/dlpage.css"),
+    },
 ];
 
 pub fn serve(request: &Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {

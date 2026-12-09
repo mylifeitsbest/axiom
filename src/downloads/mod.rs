@@ -8,6 +8,7 @@
 //! а файл опасного типа на Linux до решения человека лежит под временным
 //! именем `….unconfirmed`, которое не запустить двойным щелчком.
 
+pub mod trash;
 #[cfg(target_os = "linux")]
 mod webkit;
 #[cfg(windows)]
@@ -34,8 +35,9 @@ use crate::{
 };
 
 const FILE: &str = "downloads.json";
-/// Сколько последних загрузок помнить.
-const MAX_ITEMS: usize = 100;
+/// Сколько последних загрузок помнить. Список целиком видно на странице загрузок
+/// (`axiom://downloads`), а у кнопки — только последние; ста на странице мало.
+pub const MAX_ITEMS: usize = 1000;
 /// Длинные адреса (особенно `data:`) не храним целиком.
 const MAX_URL: usize = 2048;
 
@@ -126,6 +128,14 @@ pub struct Download {
     /// Когда началась загрузка (секунды Unix).
     #[serde(default)]
     pub at: u64,
+    /// Когда закончилась (скачана, отменена или не удалась); 0 — ещё идёт
+    /// или записана версией, которая этого не помнила.
+    #[serde(default)]
+    pub ended: u64,
+    /// Страница, с которой скачали файл (её сайт показывает страница загрузок);
+    /// пустая — неизвестна (Linux, панель ИИ, адрес набрали сами).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub page: String,
     #[serde(skip)]
     pub tab: Option<TabId>,
     /// Ждёт решения: сохранить файл опасного типа или удалить.
@@ -150,6 +160,20 @@ impl Download {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "файл".into())
     }
+}
+
+/// Что убрать из списка на странице загрузок (см. [`Downloads::prune`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Prune {
+    /// Скачанные — и те, чьих файлов уже нет.
+    Done,
+    /// Отменённые и неудавшиеся.
+    Failed,
+    /// Скачанные, чьи файлы удалили или перенесли.
+    Missing,
+    /// Всё, кроме идущих.
+    All,
 }
 
 /// Список загрузок, новые — первыми.
@@ -229,6 +253,8 @@ impl Downloads {
                         status: Status::Active,
                         error: String::new(),
                         at: now_secs(),
+                        ended: 0,
+                        page: String::new(),
                         tab,
                         ask: false,
                         disguised: false,
@@ -293,6 +319,7 @@ impl Downloads {
                 item.ask = false;
                 item.disguised = false;
                 item.program = false;
+                item.ended = now_secs();
                 match outcome {
                     Outcome::Done => {
                         item.status = Status::Done;
@@ -375,6 +402,32 @@ impl Downloads {
         let before = self.items.len();
         self.items.retain(|d| d.status == Status::Active);
         self.dirty |= self.items.len() != before;
+    }
+
+    /// «Очистить список» на странице загрузок: убирает строки по условию (файлы
+    /// остаются). Идущие загрузки не трогаем. Возвращает, сколько убрано.
+    pub fn prune(&mut self, what: Prune) -> usize {
+        let before = self.items.len();
+        self.items.retain(|d| {
+            d.status == Status::Active
+                || !match what {
+                    Prune::Done => d.status == Status::Done,
+                    Prune::Failed => matches!(d.status, Status::Cancelled | Status::Failed),
+                    Prune::Missing => d.status == Status::Done && !d.path.exists(),
+                    Prune::All => true,
+                }
+        });
+        let removed = before - self.items.len();
+        self.dirty |= removed > 0;
+        removed
+    }
+
+    /// Страница, с которой скачали файл (см. [`Download::page`]).
+    pub fn set_page(&mut self, id: DownloadId, page: &str) {
+        if let Some(item) = self.items.iter_mut().find(|d| d.id == id) {
+            item.page = short_url(page);
+            self.dirty = true;
+        }
     }
 
     /// Вкладка что-то скачивает — её нельзя усыплять: вместе с webview прервётся загрузка.
@@ -815,6 +868,66 @@ mod tests {
         store.clear();
         let left: Vec<_> = store.iter().map(|d| d.id).collect();
         assert_eq!(left, vec![b]);
+    }
+
+    #[test]
+    fn prune_by_condition() {
+        let dir = std::env::temp_dir().join(format!("axiom-dl-prune-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut store = Downloads::default();
+        let finish = |store: &mut Downloads, outcome: Outcome, path: &str| {
+            let id = started(store, None);
+            store.apply(DownloadEvent::Finished {
+                id,
+                outcome,
+                path: Some(dir.join(path)),
+                received: Some(1),
+            });
+            id
+        };
+        let kept = finish(&mut store, Outcome::Done, "kept.bin");
+        let _ = std::fs::write(dir.join("kept.bin"), b"x");
+        finish(&mut store, Outcome::Done, "gone.bin");
+        let failed = finish(&mut store, Outcome::Failed("нет сети".into()), "f.bin");
+        let cancelled = finish(&mut store, Outcome::Cancelled, "c.bin");
+        let active = started(&mut store, None);
+        let ids = |store: &Downloads| store.iter().map(|d| d.id).collect::<Vec<_>>();
+        // Конец загрузки помнится: время есть у всех законченных.
+        assert!(
+            store
+                .iter()
+                .all(|d| (d.status == Status::Active) == (d.ended == 0))
+        );
+
+        assert_eq!(store.prune(Prune::Missing), 1);
+        assert_eq!(ids(&store), vec![active, cancelled, failed, kept]);
+        assert_eq!(store.prune(Prune::Failed), 2);
+        assert_eq!(ids(&store), vec![active, kept]);
+        assert_eq!(store.prune(Prune::Failed), 0);
+        assert_eq!(store.prune(Prune::Done), 1);
+        // Идущую загрузку не убирает ничто.
+        assert_eq!(store.prune(Prune::All), 0);
+        assert_eq!(ids(&store), vec![active]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_list_loads_without_new_fields() {
+        // Запись версии, которая не помнила конец загрузки и страницу.
+        let old = r#"[{"url":"https://e.com/a.zip","path":"a.zip","received":3,"total":3,"status":"done","at":5}]"#;
+        let items: Vec<Download> = serde_json::from_str(old).unwrap_or_default();
+        assert_eq!(items.len(), 1);
+        assert!(items.iter().all(|d| d.ended == 0 && d.page.is_empty()));
+        // Пустая страница в файл не пишется.
+        let json = serde_json::to_string(&items).unwrap_or_default();
+        assert!(!json.contains("page") && json.contains("\"ended\":0"));
+        let mut store = Downloads::default();
+        let id = started(&mut store, Some(1));
+        store.set_page(id, "https://example.com/files");
+        assert_eq!(
+            store.get(id).map(|d| d.page.as_str()),
+            Some("https://example.com/files")
+        );
     }
 
     #[test]

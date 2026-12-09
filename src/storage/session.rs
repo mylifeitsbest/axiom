@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{Paths, read_json, write_json};
-use crate::tabs::{HISTORY, SETTINGS, TASKS};
+use crate::tabs::{DOWNLOADS, HISTORY, SETTINGS, TASKS};
 
 const FILE: &str = "session.json";
 const MAX_TABS: usize = 500;
@@ -40,16 +40,17 @@ impl Session {
     pub fn load(paths: &Paths) -> Option<Self> {
         let mut s: Session = read_json(&paths.root.join(FILE))?;
         s.tabs.truncate(MAX_TABS);
-        // Вкладки настроек, истории и диспетчера задач восстанавливаются ими же,
-        // но только по одной.
-        let (mut settings, mut history, mut tasks) = (false, false, false);
+        // Вкладки настроек, истории, диспетчера задач и загрузок восстанавливаются
+        // ими же, но только по одной.
+        let (mut settings, mut history, mut tasks, mut downloads) = (false, false, false, false);
         let keep: Vec<bool> = s
             .tabs
             .iter()
             .map(|t| {
                 let extra = (t.url == SETTINGS && std::mem::replace(&mut settings, true))
                     || (t.url == HISTORY && std::mem::replace(&mut history, true))
-                    || (t.url == TASKS && std::mem::replace(&mut tasks, true));
+                    || (t.url == TASKS && std::mem::replace(&mut tasks, true))
+                    || (t.url == DOWNLOADS && std::mem::replace(&mut downloads, true));
                 is_restorable(&t.url) && !extra
             })
             .collect();
@@ -78,6 +79,7 @@ fn is_restorable(url: &str) -> bool {
         || url == SETTINGS
         || url == HISTORY
         || url == TASKS
+        || url == DOWNLOADS
         || url.starts_with("https://")
         || url.starts_with("http://")
         || url.starts_with("file://")
@@ -147,6 +149,8 @@ mod tests {
                 tab(HISTORY),
                 tab(TASKS),
                 tab(TASKS),
+                tab(DOWNLOADS),
+                tab(DOWNLOADS),
             ],
             active: 4,
         };
@@ -162,7 +166,8 @@ mod tests {
                 "https://a.example/",
                 HISTORY,
                 "https://b.example/",
-                TASKS
+                TASKS,
+                DOWNLOADS
             ]
         );
         assert_eq!(loaded.active, 3);
@@ -200,6 +205,7 @@ mod tests {
             SETTINGS,
             HISTORY,
             TASKS,
+            DOWNLOADS,
         ] {
             assert!(is_restorable(url), "{url}");
         }

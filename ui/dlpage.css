@@ -1,0 +1,147 @@
+/* Все загрузки (ui/dlpage.js): страница вкладки axiom://downloads в области контента.
+   Тот же язык, что у истории: заголовок, поиск наверху, дни — подписи капсом и карточки
+   на фоне страницы (в тёмной теме чуть светлее его, в светлой — белые с чертой).
+   Строка — как в списке у кнопки загрузок: значок с расширением тех же цветов. */
+
+.dpg{
+  --hc:var(--s1);--hc-sh:none;--dr-hover:var(--s2);--hf:var(--s1);--hf-sh:0 0 0 1px var(--line);
+  --dl-warn:oklch(.8 .14 75);--bad:#e5484d;--sel:color-mix(in oklab,var(--acc) 13%,transparent);
+  position:absolute;inset:0;display:none;overflow:hidden auto;scrollbar-gutter:stable;container:dpg/inline-size}
+[data-mode=light] .dpg{
+  --hc:#fff;--hc-sh:0 0 0 1px var(--line),0 10px 26px -22px rgb(0 0 0/.35);--dr-hover:var(--bg);
+  --hf:#fff;--hf-sh:0 0 0 1px var(--line),0 8px 22px -16px rgb(0 0 0/.22);--dl-warn:oklch(.6 .15 62);--bad:#d13438}
+[data-mode=dark][data-oled=true] .dpg{--hc:var(--s1);--hf:var(--s1)}
+.content.dp .dpg{display:block;animation:fade var(--d3) var(--e) both}
+.dpg::-webkit-scrollbar{width:10px}
+.dpg::-webkit-scrollbar-thumb{background:var(--s3);border-radius:5px;border:3px solid transparent;background-clip:padding-box}
+.dpg-in{max-width:860px;margin:0 auto;padding:24px 32px 40px}
+.dpg :focus-visible:not(.dr){outline:2px solid var(--acc);outline-offset:2px}
+
+/* ---------- заголовок ---------- */
+.dpg-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;animation:rise var(--d3) var(--e) both}
+.dpg-t{min-width:0}
+.dpg-head h2{margin:0;font-size:24px;font-weight:600;letter-spacing:-.01em}
+.dpg-head p{margin:4px 0 0;color:var(--t3);max-width:520px}
+.dpg-hb{display:flex;gap:6px;flex:none;margin-top:2px}
+.dpg-hb .btn{height:34px}
+.dpg-hb .btn[hidden]{display:none}
+.dpg-hb .btn.on{background:color-mix(in oklab,var(--acc) 16%,transparent);color:var(--acc)}
+
+/* ---------- «Очистить список» и «Удалить файлы?» ---------- */
+.dpg-panel{display:flex;flex-direction:column;align-items:flex-start;gap:14px;margin-top:16px;padding:16px 18px;border-radius:calc(var(--r) + 2px);background:var(--hc);box-shadow:var(--hc-sh);animation:rise var(--d2) var(--e) both}
+.dpg-panel[hidden]{display:none}
+.dpg-pt{display:flex;flex-direction:column;gap:3px}
+.dpg-pt b{font-weight:500;font-size:calc(var(--fs) + 1.5px);color:var(--t1)}
+.dpg-pt small{color:var(--t3);font-size:12px;line-height:1.4;max-width:600px}
+.dpg-panel .seg{flex-wrap:wrap}
+.dpg-panel .btns{display:flex;flex-wrap:wrap;gap:8px}
+.dpg-panel .btn{height:34px}
+.dpg-confirm{margin-top:10px;box-shadow:var(--hc-sh),inset 0 0 0 1.5px color-mix(in oklab,var(--bad) 45%,transparent)}
+
+/* ---------- поиск и выбор: остаются наверху при прокрутке ---------- */
+.dpg-bar{position:sticky;top:0;z-index:2;padding:16px 0 4px;background:var(--pg);transition:background-color var(--d3)}
+.dpg-bar[hidden]{display:none}
+.dpg-tools{display:flex;align-items:center;gap:10px}
+.dpg-all{flex:none;display:grid;place-items:center;width:36px;height:42px;border-radius:calc(var(--r) + 4px);cursor:pointer}
+.dpg-all:hover{background:var(--dr-hover)}
+.dpg-find{flex:1;min-width:0;display:flex;align-items:center;gap:10px;height:42px;padding:0 6px 0 14px;border-radius:calc(var(--r) + 4px);background:var(--hf);box-shadow:var(--hf-sh);color:var(--t3);cursor:text;transition:box-shadow var(--d2),background-color var(--d3)}
+.dpg-find:focus-within{box-shadow:0 0 0 1.5px color-mix(in oklab,var(--acc) 75%,transparent),0 12px 30px -20px color-mix(in oklab,var(--acc) 60%,transparent)}
+.dpg-find>.i{transition:color var(--d2)}
+.dpg-find:focus-within>.i{color:var(--acc)}
+#dpgFind{flex:1;min-width:0;height:100%;border:0;outline:0;background:transparent;color:var(--t1);font-size:calc(var(--fs) + 1px);padding:0;user-select:text}
+#dpgFind::placeholder{color:var(--t3)}
+.dpg-find :focus-visible{outline:0}
+.dpg-n{flex:none;color:var(--t3);font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.dpg-n:empty{display:none}
+.dpg-find .ib{color:var(--t3)}
+.dpg-find .ib:hover{background:var(--s2);color:var(--t1)}
+.dpg-find .ib[hidden]{display:none}
+.dpg-sel{display:flex;align-items:center;gap:6px;margin-top:8px;padding:6px 6px 6px 14px;border-radius:calc(var(--r) + 4px);background:var(--sel);animation:rise var(--d2) var(--e) both}
+.dpg-sel[hidden]{display:none}
+.dpg-sel-n{min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--t1);font-weight:500;font-variant-numeric:tabular-nums;white-space:nowrap}
+.dpg-sel .grow{flex:1}
+.dpg-sel .btn{flex:none;height:30px;padding:0 12px;background:var(--hc);box-shadow:var(--hc-sh)}
+.dpg-sel .btn:hover{background:var(--s3)}
+[data-mode=light] .dpg-sel .btn:hover{background:var(--bg)}
+.dpg-sel .btn .i{width:15px;height:15px}
+.dpg-sel .ib{color:var(--t2)}
+.dpg-sel .ib:hover{background:var(--hc);color:var(--t1)}
+
+/* Флажок выбора: свой, в цвет акцента. */
+.dpg-ck{-webkit-appearance:none;appearance:none;flex:none;display:grid;place-items:center;width:17px;height:17px;margin:0;border-radius:5px;background:transparent;box-shadow:inset 0 0 0 1.5px var(--t3);cursor:pointer;transition:background-color var(--d1),box-shadow var(--d1),opacity var(--d1)}
+.dpg-ck:hover{box-shadow:inset 0 0 0 1.5px var(--t1)}
+.dpg-ck:checked,.dpg-ck:indeterminate{background:var(--acc);box-shadow:none}
+.dpg-ck:checked::after{content:'';width:9px;height:5px;margin-top:-2px;border:2px solid var(--acc-fg);border-top:0;border-right:0;transform:rotate(-45deg)}
+.dpg-ck:indeterminate::after{content:'';width:9px;height:2px;border-radius:1px;background:var(--acc-fg)}
+.dpg-ck:disabled{opacity:.4;cursor:default}
+
+/* ---------- дни и загрузки ---------- */
+.dpg-g{margin-top:18px}
+.dpg-gt{margin:0 0 8px 6px;font-size:11.5px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--t3)}
+.dpg-card{display:flex;flex-direction:column;gap:1px;padding:4px;border-radius:calc(var(--r) + 2px);background:var(--hc);box-shadow:var(--hc-sh)}
+.dpg-list>.dpg-g:first-child{animation:rise var(--d3) var(--e) both}
+.dr{display:flex;align-items:center;gap:12px;min-height:56px;padding:7px 6px 7px 12px;border-radius:calc(var(--r)*.75);color:var(--t2);outline:0;flex:none;transition:background-color var(--d1),opacity var(--d2)}
+.dr:hover{background:var(--dr-hover)}
+.dr:focus-visible{background:var(--dr-hover);box-shadow:inset 0 0 0 1.5px var(--acc)}
+.dr.sel,.dr.sel:hover{background:var(--sel)}
+.dr.busy{opacity:.45;pointer-events:none}
+/* Флажок виден у строки под курсором, у выбранной и у всех, пока что-то выбрано. */
+.dr .dpg-ck{opacity:0}
+.dr:hover .dpg-ck,.dr:focus-visible .dpg-ck,.dr.sel .dpg-ck,.dpg.selecting .dr .dpg-ck{opacity:1}
+.dr .dl-ext{width:34px;height:34px}
+.dr-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.dr-top{display:flex;align-items:center;gap:8px;min-width:0}
+.dr-name{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--t1);font-size:calc(var(--fs) + .5px)}
+.dr.open .dr-name{cursor:pointer}
+.dr.open .dr-name:hover{color:var(--acc);text-decoration:underline;text-underline-offset:2px}
+.dr.gone .dr-name,.dr.st-cancelled .dr-name,.dr.st-failed .dr-name{color:var(--t3)}
+.dr.gone .dr-name,.dr.st-cancelled .dr-name{text-decoration:line-through}
+/* Тесно — сначала сжимается метка, а не имя файла. */
+.dr-pill{flex:0 1000 auto;min-width:28px;overflow:hidden;text-overflow:ellipsis;padding:1px 7px;border-radius:999px;background:var(--s2);color:var(--t3);font-size:11px;line-height:16px;white-space:nowrap}
+[data-mode=light] .dr-pill{background:var(--bg)}
+.dr-pill.bad{background:color-mix(in oklab,var(--bad) 15%,transparent);color:var(--bad)}
+.dr-pill.warn{background:color-mix(in oklab,var(--dl-warn) 18%,transparent);color:var(--dl-warn)}
+.dr-sub{color:var(--t3);font-size:calc(var(--fs) - 1px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+.dr.st-failed .dr-sub{color:var(--bad)}
+.dr.ask .dr-sub{color:var(--dl-warn);white-space:normal}
+.dr .dl-bar{margin-top:4px;max-width:420px}
+.dr .dl-ask{margin-top:6px}
+/* Справа — время, а под курсором на его месте кнопки: ширина та же, имя не прыгает. */
+.dr-end{flex:none;display:grid;justify-items:end;align-items:center}
+.dr-time,.dr-acts{grid-area:1/1}
+.dr-time{color:var(--t3);font-size:12px;font-variant-numeric:tabular-nums;padding-right:6px;pointer-events:none;transition:opacity var(--d1)}
+.dr-acts{display:flex;gap:1px;opacity:0;visibility:hidden;transition:opacity var(--d1)}
+.dr-acts:empty{display:none}
+.dr:hover .dr-acts,.dr:focus-within .dr-acts,.dr.st-active .dr-acts{opacity:1;visibility:visible}
+.dr:hover .dr-time,.dr:focus-within .dr-time,.dr.st-active .dr-time{opacity:0}
+/* Кнопок нет (файл ждёт решения — кнопки под именем): время остаётся. */
+.dr .dr-acts:empty+.dr-time{opacity:1}
+.dr-acts .ib{color:var(--t3)}
+.dr-acts .ib:hover{background:var(--s3);color:var(--t1)}
+[data-mode=light] .dr-acts .ib:hover{background:var(--s2)}
+.dpg mark{background:color-mix(in oklab,var(--acc) 28%,transparent);color:inherit;border-radius:3px;padding:0 1px}
+
+/* ---------- пусто ---------- */
+.dpg-empty{display:flex;flex-direction:column;align-items:center;gap:6px;padding:64px 20px 40px;color:var(--t3);text-align:center;animation:rise var(--d3) var(--e) both}
+.dpg-empty[hidden]{display:none}
+.dpg-empty .hero-ic{margin-bottom:8px}
+.dpg-empty b{color:var(--t1);font-size:15px;font-weight:600}
+
+/* ---------- узко (рядом панель ИИ, маленькое окно) ---------- */
+@container dpg (max-width:600px){
+  .dpg-in{padding:18px 14px 32px}
+  .dpg-head{flex-direction:column;gap:10px}
+  .dpg-head p{display:none}
+  .dr{gap:9px;padding-left:8px}
+  .dr-time{display:none}
+}
+@container dpg (max-width:520px){
+  .dpg-hb .btn span,.dpg-sel .btn span{display:none}
+  .dpg-hb .btn,.dpg-sel .btn{padding:0 10px}
+}
+@container dpg (max-width:400px){
+  .dr .dl-ext{display:none}
+}
+
+/* ---------- список у кнопки: ссылка на страницу, когда в нём не всё ---------- */
+.dlp-more{flex:none;justify-content:center;margin:4px auto 2px;color:var(--t3)}

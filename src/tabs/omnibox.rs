@@ -345,6 +345,21 @@ fn is_blank(url: &str) -> bool {
         && matches!(url.as_bytes().get(11), None | Some(b'#' | b'?'))
 }
 
+/// Переход внутри той же страницы — к якорю (`#…`) того же адреса. Движок такую
+/// страницу не грузит заново и о конце загрузки не сообщает: вкладку загружающейся
+/// не считаем, иначе крутилка и полоска загрузки остались бы навсегда.
+pub fn same_document(from: &str, to: &str) -> bool {
+    let (Ok(mut from), Ok(mut to)) = (Url::parse(from), Url::parse(to)) else {
+        return false;
+    };
+    if to.fragment().is_none() || !matches!(to.scheme(), "http" | "https" | "file") {
+        return false;
+    }
+    from.set_fragment(None);
+    to.set_fragment(None);
+    from == to
+}
+
 /// Сколько набранный `data:` ждёт, пока вкладка по нему перейдёт.
 const TYPED_FOR: Duration = Duration::from_secs(10);
 
@@ -433,6 +448,26 @@ mod tests {
         ] {
             assert!(!is_history_address(input), "{input}");
         }
+    }
+
+    #[test]
+    fn anchor_on_same_page_is_not_a_load() {
+        assert!(same_document(
+            "https://a.ru/p?x=1",
+            "https://a.ru/p?x=1#top"
+        ));
+        assert!(same_document("https://a.ru/p#one", "https://a.ru/p#two"));
+        assert!(same_document("https://a.ru/p#one", "https://a.ru/p#one"));
+        // Без якоря — та же страница заново, это загрузка.
+        assert!(!same_document("https://a.ru/p", "https://a.ru/p"));
+        assert!(!same_document("https://a.ru/p#one", "https://a.ru/p"));
+        assert!(!same_document("https://a.ru/p", "https://a.ru/q#top"));
+        assert!(!same_document(
+            "https://a.ru/p?x=1",
+            "https://a.ru/p?x=2#top"
+        ));
+        assert!(!same_document("axiom://newtab", "https://a.ru/#top"));
+        assert!(!same_document("data:text/html,x", "data:text/html,x#y"));
     }
 
     fn url(s: &str) -> Option<Target> {

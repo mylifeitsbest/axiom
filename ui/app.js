@@ -268,6 +268,7 @@
         const b = el.getBoundingClientRect();
         return { x: Math.round(b.left), y: Math.round(b.top), w: Math.round(b.width), h: Math.round(b.height) };
       };
+      if (plTab !== null) placeLoader();
       const msg = { cmd: 'layout', content: rect($('#content')), ai: S.aiOpen && aiReady ? rect($('#aiBody')) : null };
       const key = JSON.stringify(msg);
       if (key !== lastLayout) { lastLayout = key; send(msg); }
@@ -822,6 +823,81 @@
       prevActive = S.active;
       if (nt && mode === 'url' && !overlayReasons.has('onb')) requestAnimationFrame(() => newtab.focus());
     }
+  }
+
+  // ---------- полоска загрузки страницы ----------
+  // Страница — нативный webview поверх #content: всё, что интерфейс рисует на её месте,
+  // она закрывает. Поэтому полоска — в панели у края страницы: над ней, а если панель
+  // внизу окна — под ней. Вкладкам сбоку без промежутка над страницей места там нет —
+  // тогда полоска бежит по низу самой вкладки. Сколько уже загружено, движки не
+  // говорят: полоска быстро берёт разгон и дальше всё медленнее ползёт к 90 %, а когда
+  // страница загрузилась (или загрузку остановили, или ошибка) — добегает и тает.
+  const pl = $('#pgload');
+  const plBar = pl.firstElementChild;
+  const PL_LINE = 2;
+  let plTab = null; // вкладка, чью загрузку сейчас показывает полоска
+  let plTimer = 0;
+  function placeLoader() {
+    const c = $('#content').getBoundingClientRect();
+    const down = barDown();
+    const tabEl = tabEls.get(plTab ?? S.active);
+    if (!down && c.top < PL_LINE && tabEl) {
+      pl.classList.add('tb');
+      pl.classList.remove('dn');
+      pl.style.left = pl.style.top = pl.style.width = '';
+      if (pl.parentNode !== tabEl) tabEl.append(pl);
+      return;
+    }
+    pl.classList.remove('tb');
+    if (pl.parentNode !== app) app.append(pl);
+    // Только по прямому краю страницы: над скруглёнными углами линия висела бы в воздухе.
+    const r = Math.min(parseFloat(getComputedStyle($('#content')).borderTopLeftRadius) || 0, c.width / 4);
+    const h = pl.offsetHeight;
+    pl.classList.toggle('dn', down);
+    pl.style.left = `${Math.round(c.left + r)}px`;
+    pl.style.width = `${Math.max(0, Math.round(c.width - 2 * r))}px`;
+    pl.style.top = `${Math.round(down ? c.bottom : c.top - h)}px`;
+  }
+  function loaderTo(p, dur = 0, ease = 'linear') {
+    plBar.style.transition = dur ? `transform ${dur}ms ${ease}` : 'none';
+    plBar.style.transform = `translateX(${((p - 1) * 100).toFixed(2)}%)`;
+  }
+  function loaderStart() {
+    clearTimeout(plTimer);
+    placeLoader();
+    pl.classList.add('on');
+    // Без анимаций — просто линия во всю ширину, пока страница грузится.
+    pl.classList.toggle('still', !speed());
+    if (!speed()) { loaderTo(1); return; }
+    loaderTo(0);
+    plBar.getBoundingClientRect();
+    loaderTo(0.22, ms(380), 'cubic-bezier(.2,.8,.3,1)');
+    // Дальше — к 90 % за 14 с, всё медленнее: это ожидание сайта, а не анимация,
+    // поэтому от скорости анимаций не зависит.
+    plTimer = setTimeout(() => loaderTo(0.9, 14000, 'cubic-bezier(.08,.6,.25,1)'), ms(380));
+  }
+  function loaderDone() {
+    clearTimeout(plTimer);
+    if (!speed()) { loaderCut(); return; }
+    loaderTo(1, ms(240), 'cubic-bezier(.3,.7,.4,1)');
+    plTimer = setTimeout(() => pl.classList.remove('on'), ms(240) + ms(60));
+  }
+  // Вкладку сменили или закрыли: её загрузку убираем сразу, без «добежала».
+  function loaderCut() {
+    clearTimeout(plTimer);
+    pl.style.transition = 'none';
+    pl.classList.remove('on');
+    pl.getBoundingClientRect();
+    pl.style.transition = '';
+  }
+  function renderLoader() {
+    const t = activeTab();
+    const busy = isPage(t) && !!t.loading && !t.sleeping ? t.id : null;
+    if (busy === plTab) return;
+    const finished = plTab !== null && plTab === S.active;
+    if (busy === null) { plTab = null; if (finished) loaderDone(); else loaderCut(); return; }
+    plTab = busy;
+    loaderStart();
   }
 
   // Заглушка спящей или просыпающейся страницы: иконка и название сайта.
@@ -1563,6 +1639,7 @@
   function render() {
     renderTabs();
     renderContent();
+    renderLoader();
     renderOmni();
     zm.render(activeTab());
     renderChromeInstall();

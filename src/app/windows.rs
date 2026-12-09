@@ -187,6 +187,8 @@ impl App {
                 owner: Owner::Tab(id),
                 ..
             } => Some(*id),
+            #[cfg(windows)]
+            UserEvent::TabNavigating(id) => Some(*id),
             UserEvent::OpenTab { from, .. } | UserEvent::PageTab { from, .. } => *from,
             UserEvent::Permission(request) => Some(request.tab),
             UserEvent::AppLink(Link::Request(request) | Link::Checked { request, .. }) => {

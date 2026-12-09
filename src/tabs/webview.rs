@@ -290,6 +290,8 @@ fn finish_tab(webview: &WebView, events: &EventLoopProxy<UserEvent>, spec: TabSp
     }
     enable_autofill(webview);
     super::identity::install(webview);
+    // Последним: видит, какие переходы отменили обработчики выше.
+    super::tools::watch_navigation(webview, id, events.clone());
 }
 
 /// Сохранение паролей и автозаполнение форм (хранятся зашифрованными в профиле WebView2).

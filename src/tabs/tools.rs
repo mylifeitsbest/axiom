@@ -196,6 +196,42 @@ pub fn watch_audio(webview: &WebView, id: TabId, events: EventLoopProxy<UserEven
 #[cfg(not(any(windows, target_os = "linux")))]
 pub fn watch_audio(_webview: &WebView, _id: TabId, _events: EventLoopProxy<UserEvent>) {}
 
+/// «Страница грузится» — сразу, как начался переход (клик по ссылке, форма, «Назад»).
+/// wry сообщает о начале загрузки только по `ContentLoading`, то есть после первого
+/// ответа сайта: на медленном сайте до этого не видно ничего. Ставить последним:
+/// отменённый другими обработчиками переход (не веб-адрес, чистый адрес) не считаем.
+/// На Linux `load-changed: started` и так приходит в начале перехода.
+#[cfg(windows)]
+pub fn watch_navigation(webview: &WebView, id: TabId, events: EventLoopProxy<UserEvent>) {
+    use webview2_com::NavigationStartingEventHandler;
+    use windows_core::BOOL;
+    use wry::WebViewExtWindows;
+
+    let handler = NavigationStartingEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else { return Ok(()) };
+        let mut cancelled = BOOL::default();
+        // SAFETY: args — живой COM-объект события, указатель на локальную переменную.
+        unsafe { args.Cancel(&mut cancelled)? };
+        if !cancelled.as_bool() {
+            let _ = events.send_event(UserEvent::TabNavigating(id));
+        }
+        Ok(())
+    }));
+    let mut token = 0i64;
+    // SAFETY: ядро webview живёт столько же, сколько сам webview.
+    let result = unsafe {
+        webview
+            .webview()
+            .add_NavigationStarting(&handler, &mut token)
+    };
+    if let Err(err) = result {
+        eprintln!("начало перехода во вкладке не отслеживается: {err}");
+    }
+}
+
+#[cfg(not(windows))]
+pub fn watch_navigation(_webview: &WebView, _id: TabId, _events: EventLoopProxy<UserEvent>) {}
+
 #[cfg(test)]
 mod tests {
     use super::*;

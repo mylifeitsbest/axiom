@@ -410,6 +410,8 @@ impl App {
             UserEvent::Warp(event) => self.on_warp(event),
             UserEvent::TabTitle(id, title) => self.on_title(id, title),
             UserEvent::TabLoad { id, started, url } => self.on_load(id, started, url),
+            #[cfg(windows)]
+            UserEvent::TabNavigating(id) => self.on_navigating(id),
             UserEvent::OpenTab { url, ai, from } => {
                 let url = self.untracked(url);
                 self.open_from_page(url, ai, from);
@@ -1244,6 +1246,17 @@ impl App {
             self.push_state();
             return Ok(());
         }
+        // Якорь на открытой странице: движок только прокрутит её, загрузки не будет.
+        if let Some(webview) = &tab.webview
+            && omnibox::same_document(&tab.url, &url)
+        {
+            tab.url = url.clone();
+            webview.load_url(&url)?;
+            let _ = webview.focus();
+            self.session_dirty = true;
+            self.push_state();
+            return Ok(());
+        }
         tab.title = display_title(&url);
         tab.url = url.clone();
         tab.loading = true;
@@ -1451,6 +1464,20 @@ impl App {
         }
         self.session_dirty = true;
         self.mirror_search(id, &prev);
+        self.push_state();
+    }
+
+    /// Переход во вкладке начался: полоска загрузки и крутилка на вкладке — сразу по
+    /// клику, а не после первого ответа сайта (`on_load` с `started` — это уже он).
+    #[cfg(windows)]
+    fn on_navigating(&mut self, id: TabId) {
+        let Some(tab) = self.tabs.get_mut(id).filter(|t| t.webview.is_some()) else {
+            return;
+        };
+        if tab.loading {
+            return;
+        }
+        tab.loading = true;
         self.push_state();
     }
 

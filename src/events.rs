@@ -33,6 +33,9 @@ pub enum UserEvent {
         started: bool,
         url: String,
     },
+    /// Во вкладке начался переход (Windows: `NavigationStarting`) — раньше, чем `TabLoad`.
+    #[cfg(windows)]
+    TabNavigating(TabId),
     /// Сайт попросил открыть новое окно (`target=_blank`, `window.open`).
     OpenTab {
         url: String,

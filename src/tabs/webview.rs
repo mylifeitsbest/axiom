@@ -199,6 +199,13 @@ fn tab_builder<'a>(
             .with_initialization_script_for_main_only(crate::app::extensions::history::SHIM, true),
         None => builder,
     };
+    // Затемнение сайтов не перекрашивает уже тёмные страницы и видеоплееры (во всех фреймах).
+    #[cfg(windows)]
+    let builder = if spec.look.force_dark {
+        builder.with_initialization_script_for_main_only(super::dark::PAGE_SCRIPT, false)
+    } else {
+        builder
+    };
     let builder = builder
         .with_bounds(spec.bounds)
         .with_visible(spec.visible)

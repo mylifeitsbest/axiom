@@ -82,8 +82,11 @@ pub(crate) struct Win {
     /// Область контента и панели ИИ от интерфейса (логические px).
     content: Option<Rect>,
     ai_rect: Option<Rect>,
-    /// Подсказки, загрузки или приветствие поверх контента: webview временно прячутся.
+    /// Загрузки, приветствие и другие окна поверх контента: webview временно прячутся.
     overlay: bool,
+    /// Подсказки адресной строки и меню поверх контента (логические px и радиус углов):
+    /// webview не прячутся, в них прорезается вырез по окну (см. `sync_holes`).
+    popups: Vec<(crate::tabs::zoom::Area, f64)>,
     /// Снимок страницы на месте спрятанных webview, чтобы под окном не было пустого фона.
     snapshot: Snapshots,
     shown: bool,
@@ -623,7 +626,7 @@ impl App {
                 win.content = Some(to_rect(content));
                 win.ai_rect = ai.map(to_rect);
                 self.apply_layout();
-                self.sync_zoom_hole();
+                self.sync_holes();
             }
             UiCmd::Navigate { input } => self.navigate(&input)?,
             UiCmd::NewTab { input } => self.new_tab(input.as_deref()),
@@ -894,6 +897,7 @@ impl App {
             UiCmd::ForgetAppLink { site, scheme } => self.forget_app_link(&site, &scheme),
             UiCmd::Zoom { step } => self.zoom_from_bubble(step),
             UiCmd::ZoomBubble { rect, radius } => self.set_zoom_bubble(rect, radius),
+            UiCmd::PopupHoles { holes } => self.set_popup_holes(holes),
             UiCmd::ReportInfo => self.send(&ToUi::ReportInfo {
                 log: crate::reports::log_size(),
             }),
@@ -1143,8 +1147,8 @@ impl App {
         self.ai_follow_tab();
         // На вкладке настроек панель ИИ спрятана, при уходе с неё — снова на месте.
         self.apply_layout();
-        // Вырез под окошком масштаба — только у страницы на экране.
-        self.sync_zoom_hole();
+        // Вырезы под окнами интерфейса — только у страницы на экране.
+        self.sync_holes();
         if self.win().fullscreen.is_on() {
             self.sync_fullscreen();
         }
@@ -2202,7 +2206,7 @@ impl App {
                 let _ = webview.focus();
             }
         }
-        self.sync_zoom_hole();
+        self.sync_holes();
     }
 
     // ---------- раскладка и окно ----------

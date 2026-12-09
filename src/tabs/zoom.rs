@@ -317,11 +317,11 @@ pub fn rows(hole: Hole) -> Vec<(i32, i32, i32, i32)> {
     out
 }
 
-/// Прорезает (`Some`) или заделывает (`None`) вырез в webview страницы.
+/// Прорезает вырезы в webview (страницы или панели ИИ); пустой список их заделывает.
 /// Регион — у окна-контейнера wry: Windows обрезает по нему и само содержимое
 /// WebView2, и щелчки — в вырезе они достаются интерфейсу под страницей.
 #[cfg(windows)]
-pub fn set_hole(webview: &WebView, hole: Option<Hole>) {
+pub fn set_holes(webview: &WebView, holes: &[Hole]) {
     use windows::Win32::Foundation::HWND;
     use wry::WebViewExtWindows;
 
@@ -344,11 +344,11 @@ pub fn set_hole(webview: &WebView, hole: Option<Hole>) {
     if unsafe { webview.controller().ParentWindow(&mut hwnd) }.is_err() || hwnd.is_invalid() {
         return;
     }
-    let Some(hole) = hole else {
+    if holes.is_empty() {
         // SAFETY: hwnd — живое окно-контейнер webview; пустой регион снимает обрезку.
         unsafe { SetWindowRgn(hwnd, 0, 1) };
         return;
-    };
+    }
     // SAFETY: регионы создаём и удаляем здесь же; после успешного SetWindowRgn
     // регионом владеет система, и удалять его нельзя.
     unsafe {
@@ -356,7 +356,7 @@ pub fn set_hole(webview: &WebView, hole: Option<Hole>) {
         if region == 0 {
             return;
         }
-        for (x, y, w, h) in rows(hole) {
+        for (x, y, w, h) in holes.iter().flat_map(|&hole| rows(hole)) {
             let row = CreateRectRgn(x, y, x + w, y + h);
             if row != 0 {
                 CombineRgn(region, region, row, RGN_DIFF);
@@ -372,7 +372,7 @@ pub fn set_hole(webview: &WebView, hole: Option<Hole>) {
 /// GTK: форма окна GDK у самого webview. Без выреза в форме и отрисовка
 /// WebKitGTK, и щелчки — в вырезе виден и нажимается интерфейс под страницей.
 #[cfg(target_os = "linux")]
-pub fn set_hole(webview: &WebView, hole: Option<Hole>) {
+pub fn set_holes(webview: &WebView, holes: &[Hole]) {
     use gtk::{
         cairo::{RectangleInt, Region},
         prelude::*,
@@ -381,19 +381,19 @@ pub fn set_hole(webview: &WebView, hole: Option<Hole>) {
 
     const BIG: i32 = 1 << 15;
     let widget = webview.webview().upcast::<gtk::Widget>();
-    let Some(hole) = hole else {
+    if holes.is_empty() {
         widget.shape_combine_region(None);
         return;
-    };
+    }
     let region = Region::create_rectangle(&RectangleInt::new(0, 0, BIG, BIG));
-    for (x, y, w, h) in rows(hole) {
+    for (x, y, w, h) in holes.iter().flat_map(|&hole| rows(hole)) {
         let _ = region.subtract_rectangle(&RectangleInt::new(x, y, w, h));
     }
     widget.shape_combine_region(Some(&region));
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
-pub fn set_hole(_webview: &WebView, _hole: Option<Hole>) {}
+pub fn set_holes(_webview: &WebView, _holes: &[Hole]) {}
 
 #[cfg(test)]
 mod tests {

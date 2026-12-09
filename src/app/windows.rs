@@ -39,6 +39,7 @@ impl Win {
             content: None,
             ai_rect: None,
             overlay: false,
+            popups: Vec::new(),
             snapshot: Snapshots::default(),
             shown: false,
             maximized: None,
@@ -537,7 +538,7 @@ impl App {
             self.leave_fullscreen();
         }
         self.end_waking(id);
-        self.clear_zoom_hole(id);
+        self.clear_holes(id);
         self.hide_permission_ask_of(id);
         self.close_app_link_of(id);
         self.tabs.move_to_window(id, win, at);
@@ -602,7 +603,7 @@ impl App {
         for id in ids.into_iter().rev() {
             self.permissions_tab_gone(id);
             crate::adblock::forget(id);
-            self.clear_zoom_hole(id);
+            self.clear_holes(id);
             self.park_if_busy(id);
             let closed = self.tabs.remove(id, remember);
             self.ai_tab_closed(closed.as_ref().and_then(|t| t.ai_query.as_deref()));

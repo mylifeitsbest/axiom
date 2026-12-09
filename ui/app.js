@@ -96,13 +96,68 @@
       return { page: isPage(t) && !t.sleeping && !t.waking ? t.id : null, ai: S.aiOpen && aiReady && !isSettings(t) };
     },
   });
+  // Подсказки адресной строки и меню вкладок, панели и закладок страницу не прячут:
+  // Rust прорезает в ней вырез ровно по окну (popup_holes), и вокруг она живая —
+  // видео не замирает на снимке. Эти окна сами закрываются, когда фокус уходит
+  // в страницу. Остальные окна закрываются только щелчком по интерфейсу, и под ними
+  // по-прежнему снимок: щелчок по нему и закрывает окно.
+  const LIVE = { sug: '#sug', tabm: '#tabm', bmm: '#bmm' };
+  const holes = (() => {
+    const open = new Set();
+    let last = '';
+    let raf = 0;
+    const watch = () => { if (open.size && !raf) raf = requestAnimationFrame(flush); };
+    // Список подсказок меняет высоту на каждую букву, меню — место и содержимое.
+    const sized = new ResizeObserver(watch);
+    const moved = new MutationObserver(watch);
+    function rect(reason) {
+      const el = $(LIVE[reason]);
+      if (!el?.classList.contains('on')) return null;
+      // offset* — место без transform: окно может ещё доезжать анимацией появления.
+      const radius = parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0;
+      return { x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight, radius: Math.min(64, Math.max(0, radius)) };
+    }
+    function flush() {
+      cancelAnimationFrame(raf);
+      raf = 0;
+      const list = [...open].map(rect).filter((r) => r && r.w > 0 && r.h > 0);
+      const key = JSON.stringify(list);
+      if (key !== last) { last = key; send({ cmd: 'popup_holes', holes: list }); }
+    }
+    function set(reason, on) {
+      const el = $(LIVE[reason]);
+      if (on) {
+        open.add(reason);
+        if (el) { sized.observe(el); moved.observe(el, { attributes: true, attributeFilter: ['style', 'class'] }); }
+        watch();
+        return;
+      }
+      open.delete(reason);
+      if (el) sized.unobserve(el);
+      // MutationObserver не умеет забыть один элемент — наблюдаем заново оставшиеся.
+      moved.disconnect();
+      for (const r of open) { const e = $(LIVE[r]); if (e) moved.observe(e, { attributes: true, attributeFilter: ['style', 'class'] }); }
+      // Закрылось — страница сразу на месте, не ждём кадра.
+      flush();
+    }
+    addEventListener('resize', watch);
+    return { set };
+  })();
+
   const overlayReasons = new Set();
+  // Окна, под которыми страница спрятана (не LIVE).
+  const covering = () => [...overlayReasons].some((r) => !LIVE[r]);
   function setOverlay(reason, on) {
-    // Под другим окном страница спрятана — окошку масштаба там нечего показывать.
+    // Окошко масштаба уступает место любому окну поверх страницы.
     if (on) zm.close();
-    const before = overlayReasons.size > 0;
+    if (LIVE[reason]) {
+      if (on) overlayReasons.add(reason); else overlayReasons.delete(reason);
+      holes.set(reason, on);
+      return;
+    }
+    const before = covering();
     if (on) overlayReasons.add(reason); else overlayReasons.delete(reason);
-    const after = overlayReasons.size > 0;
+    const after = covering();
     if (on) snap.opening(reason, !before);
     if (before !== after) send({ cmd: 'overlay', open: after });
     if (!on) snap.closing(reason, !after);
@@ -1153,7 +1208,7 @@
       if (overlayReasons.has('sug')) setOverlay('sug', false);
     }
     // Запрос подсказок мог уйти, а ответ прийти уже после Enter: он не должен
-    // открыть список снова (под ним спрятана страница).
+    // открыть список снова (под ним вырез в странице).
     clearTimeout(sugTimer);
     sugQ = '';
     sugHist = [];

@@ -67,6 +67,31 @@ impl Rect {
     }
 }
 
+/// Окон поверх страницы одновременно — единицы; больше — не интерфейс.
+const MAX_POPUP_HOLES: usize = 8;
+
+/// Окно интерфейса поверх страницы: место (CSS px) и радиус углов.
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct PopupHole {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    #[serde(default)]
+    pub radius: f64,
+}
+
+impl PopupHole {
+    fn rect(&self) -> Rect {
+        Rect {
+            x: self.x,
+            y: self.y,
+            w: self.w,
+            h: self.h,
+        }
+    }
+}
+
 /// Чёлка островка в окне (логические px): середина, верх острова с видео и его ширина,
 /// верх самой чёлки (у карточки в боковой панели — не край окна), ширина чёлки, пока
 /// видео нет (`from`, 0 — как у острова: из неё остров раздаётся вширь), и скорость
@@ -470,6 +495,11 @@ pub enum UiCmd {
         #[serde(default)]
         radius: f64,
     },
+    /// Подсказки адресной строки и меню поверх страницы: где они (CSS px) и радиус
+    /// углов, пустой список — закрылись. Страница не прячется, под ними — вырезы.
+    PopupHoles {
+        holes: Vec<PopupHole>,
+    },
     CloseOtherTabs {
         id: u64,
     },
@@ -826,6 +856,17 @@ fn validate(cmd: &UiCmd) -> Result<(), IpcError> {
             }
             if !(0.0..=64.0).contains(radius) {
                 return Err(IpcError::Invalid("radius"));
+            }
+        }
+        UiCmd::PopupHoles { holes } => {
+            if holes.len() > MAX_POPUP_HOLES {
+                return Err(IpcError::Invalid("holes"));
+            }
+            for hole in holes {
+                hole.rect().validate()?;
+                if !(0.0..=64.0).contains(&hole.radius) {
+                    return Err(IpcError::Invalid("radius"));
+                }
             }
         }
         UiCmd::SitePermission {
@@ -1837,6 +1878,26 @@ mod tests {
                 .is_err()
         );
         assert!(parse(r#"{"cmd":"zoom_bubble","rect":null,"radius":1000}"#).is_err());
+        let holes = parse(
+            r#"{"cmd":"popup_holes","holes":[{"x":120,"y":40,"w":460,"h":300,"radius":10}]}"#,
+        );
+        assert!(
+            matches!(holes, Ok(UiCmd::PopupHoles { holes }) if holes.len() == 1 && holes[0].w == 460.0)
+        );
+        assert!(matches!(
+            parse(r#"{"cmd":"popup_holes","holes":[]}"#),
+            Ok(UiCmd::PopupHoles { holes }) if holes.is_empty()
+        ));
+        assert!(
+            parse(r#"{"cmd":"popup_holes","holes":[{"x":0,"y":0,"w":-5,"h":4,"radius":0}]}"#)
+                .is_err()
+        );
+        assert!(
+            parse(r#"{"cmd":"popup_holes","holes":[{"x":0,"y":0,"w":5,"h":4,"radius":99}]}"#)
+                .is_err()
+        );
+        let many = [r#"{"x":0,"y":0,"w":1,"h":1}"#; 9].join(",");
+        assert!(parse(&format!(r#"{{"cmd":"popup_holes","holes":[{many}]}}"#)).is_err());
         let out = serde_json::to_string(&ToUi::Zoom { id: 3, zoom: 125 }).unwrap_or_default();
         assert_eq!(out, r#"{"type":"zoom","id":3,"zoom":125}"#);
     }

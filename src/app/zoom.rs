@@ -26,8 +26,10 @@ pub(super) struct State {
     bubble: Option<(Area, f64)>,
     /// Окно, где окошко масштаба.
     bubble_win: WinId,
-    /// Вкладка, в webview которой прорезан вырез под окошко.
-    hole: Option<TabId>,
+    /// Вкладки, в webview которых прорезаны вырезы (см. `App::sync_holes`).
+    holed: Vec<TabId>,
+    /// Вырезы прорезаны и в панели ИИ.
+    ai_holed: bool,
     /// Когда во вкладках началась новая страница (см. [`RESET_WINDOW`]).
     started: Vec<(TabId, Instant)>,
 }
@@ -39,7 +41,8 @@ impl State {
             dirty: false,
             bubble: None,
             bubble_win: 0,
-            hole: None,
+            holed: Vec::new(),
+            ai_holed: false,
             started: Vec::new(),
         }
     }
@@ -196,53 +199,107 @@ impl App {
             (area, radius)
         });
         self.zoom.bubble_win = self.cur;
-        self.sync_zoom_hole();
+        self.sync_holes();
     }
 
-    /// Вырез под окошком масштаба: только в webview активной вкладки окна с окошком и
-    /// только пока окошко на экране. Во весь экран страница закрывает и окошко.
-    pub(super) fn sync_zoom_hole(&mut self) {
-        // Окно с окошком: его активная вкладка, место страницы и масштаб экрана.
-        let win = self.win_by(self.zoom.bubble_win).map(|w| {
-            (
-                w.id,
-                w.fullscreen.is_on(),
+    /// Подсказки адресной строки или меню открылись, сменили место или закрылись
+    /// (пустой список). Страница под ними не прячется — в ней прорезаются вырезы.
+    pub(super) fn set_popup_holes(&mut self, holes: Vec<ipc::PopupHole>) {
+        let popups: Vec<(Area, f64)> = holes
+            .into_iter()
+            .map(|p| {
+                let area = Area {
+                    x: p.x,
+                    y: p.y,
+                    w: p.w,
+                    h: p.h,
+                };
+                (area, p.radius)
+            })
+            .collect();
+        // Окно расширения — отдельное окно поверх всего: под меню ему не место.
+        #[cfg(windows)]
+        if !popups.is_empty() && self.win().popups.is_empty() {
+            self.close_extension_popup();
+        }
+        self.win_mut().popups = popups;
+        self.sync_holes();
+    }
+
+    /// Вырезы в нативных webview под окнами интерфейса: под окошком масштаба (щита,
+    /// WARP) — в окне, где оно открыто, и под подсказками и меню (`Win::popups`) — в
+    /// каждом окне. Режутся страница активной вкладки и панель ИИ, если окно на неё
+    /// заходит. Во весь экран страница закрывает и окна интерфейса — вырезов нет.
+    pub(super) fn sync_holes(&mut self) {
+        let mut pages: Vec<(TabId, Vec<zoom::Hole>)> = Vec::new();
+        let mut ai: Vec<zoom::Hole> = Vec::new();
+        for w in &self.wins {
+            if w.fullscreen.is_on() {
+                continue;
+            }
+            let mut cuts = w.popups.clone();
+            if w.id == self.zoom.bubble_win
+                && let Some(bubble) = self.zoom.bubble
+            {
+                cuts.push(bubble);
+            }
+            if cuts.is_empty() {
+                continue;
+            }
+            // WebView2 режет окно в физических пикселях, GTK — в логических.
+            let scale = if cfg!(windows) {
+                w.window.scale_factor()
+            } else {
+                1.0
+            };
+            let cut = |area: Area| -> Vec<zoom::Hole> {
+                cuts.iter()
+                    .filter_map(|&(rect, radius)| zoom::hole(rect, radius, area, scale))
+                    .collect()
+            };
+            if let (Some(page), Some(tab)) = (
                 content_area(w),
-                w.window.scale_factor(),
-            )
-        });
-        let target = match (self.zoom.bubble, win) {
-            (Some(bubble), Some((win, false, ..))) => self
-                .tabs
-                .active_tab(win)
-                .filter(|t| t.webview.is_some())
-                .map(|t| (t.id, bubble)),
-            _ => None,
-        };
-        if let Some(old) = self.zoom.hole.take()
-            && target.is_none_or(|(id, _)| id != old)
-            && let Some(webview) = self.tabs.get(old).and_then(|t| t.webview.as_ref())
+                self.tabs.active_tab(w.id).filter(|t| t.webview.is_some()),
+            ) {
+                let holes = cut(page);
+                if !holes.is_empty() {
+                    pages.push((tab.id, holes));
+                }
+            }
+            if self.ai_win == w.id
+                && self.ai.open
+                && let Some(area) = w.ai_rect.map(|r| logical_area(r, w))
+            {
+                ai = cut(area);
+            }
+        }
+        for old in std::mem::take(&mut self.zoom.holed) {
+            if !pages.iter().any(|(id, _)| *id == old)
+                && let Some(webview) = self.tabs.get(old).and_then(|t| t.webview.as_ref())
+            {
+                zoom::set_holes(webview, &[]);
+            }
+        }
+        for (id, holes) in pages {
+            if let Some(webview) = self.tabs.get(id).and_then(|t| t.webview.as_ref()) {
+                zoom::set_holes(webview, &holes);
+                self.zoom.holed.push(id);
+            }
+        }
+        if (self.zoom.ai_holed || !ai.is_empty())
+            && let Some(webview) = &self.ai.webview
         {
-            zoom::set_hole(webview, None);
+            zoom::set_holes(webview, &ai);
         }
-        let (Some((id, (bubble, radius))), Some((_, _, Some(page), scale))) = (target, win) else {
-            return;
-        };
-        // WebView2 режет окно в физических пикселях, GTK — в логических.
-        let scale = if cfg!(windows) { scale } else { 1.0 };
-        let hole = zoom::hole(bubble, radius, page, scale);
-        if let Some(webview) = self.tabs.get(id).and_then(|t| t.webview.as_ref()) {
-            zoom::set_hole(webview, hole);
-            self.zoom.hole = hole.map(|_| id);
-        }
+        self.zoom.ai_holed = !ai.is_empty();
     }
 
-    /// Вкладка уходит в другое окно или закрывается: вырез под окошком — прочь.
-    pub(super) fn clear_zoom_hole(&mut self, id: TabId) {
-        if self.zoom.hole == Some(id) {
-            self.zoom.hole = None;
+    /// Вкладка уходит в другое окно или закрывается: вырезы в ней — прочь.
+    pub(super) fn clear_holes(&mut self, id: TabId) {
+        if let Some(at) = self.zoom.holed.iter().position(|&t| t == id) {
+            self.zoom.holed.remove(at);
             if let Some(webview) = self.tabs.get(id).and_then(|t| t.webview.as_ref()) {
-                zoom::set_hole(webview, None);
+                zoom::set_holes(webview, &[]);
             }
         }
     }
@@ -250,14 +307,18 @@ impl App {
 
 /// Место страницы в окне (логические px).
 fn content_area(win: &super::Win) -> Option<Area> {
-    let rect = win.content?;
+    win.content.map(|rect| logical_area(rect, win))
+}
+
+/// Область окна в логических px.
+fn logical_area(rect: wry::Rect, win: &super::Win) -> Area {
     let scale = win.window.scale_factor();
     let at = rect.position.to_logical::<f64>(scale);
     let size = rect.size.to_logical::<f64>(scale);
-    Some(Area {
+    Area {
         x: at.x,
         y: at.y,
         w: size.width,
         h: size.height,
-    })
+    }
 }

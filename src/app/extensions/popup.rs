@@ -132,52 +132,6 @@ addEventListener('DOMContentLoaded', () => {
 });
 "#;
 
-// В WebView2 каждое окно для API расширений — свой «window», и окно расширения само себе
-// текущее: `chrome.tabs.query({active: true, currentWindow: true})` (так почти все расширения
-// узнают открытую страницу) возвращает адрес самого окна расширения. Как в Chrome, отвечаем
-// вкладкой, над которой окно открыто: ищем её среди того, что API и так отдаёт расширению, по
-// адресу. Адрес расширение видит, только если ему разрешён этот сайт; иначе — прежний ответ.
-const CURRENT_TAB: &str = r#"
-(() => {
-  const page = __AXIOM_PAGE__;
-  const api = globalThis.chrome;
-  const tabs = api && api.tabs;
-  if (!page || !tabs || typeof tabs.query !== 'function') return;
-  const query = tabs.query;
-  const ask = (info) => new Promise((resolve, reject) => {
-    query.call(tabs, info, (list) => {
-      const error = api.runtime && api.runtime.lastError;
-      if (error) reject(error); else resolve(list || []);
-    });
-  });
-  const bare = (url) => String(url).split('#')[0];
-  tabs.query = function (info, callback) {
-    const wanted = info && typeof info === 'object' ? info : {};
-    const current = wanted.currentWindow === true || wanted.lastFocusedWindow === true
-      || wanted.windowId === -2;
-    if (!current || (wanted.active !== true && wanted.highlighted !== true)) {
-      return query.apply(this, arguments);
-    }
-    const rest = Object.assign({}, wanted);
-    delete rest.currentWindow;
-    delete rest.lastFocusedWindow;
-    delete rest.windowId;
-    const found = ask(rest).then((list) => {
-      const tab = list.find((item) => item.url === page)
-        || list.find((item) => item.url && bare(item.url) === bare(page));
-      return tab ? [tab] : ask(wanted);
-    });
-    if (typeof callback !== 'function') return found;
-    found.then(callback, () => query.call(tabs, wanted, callback));
-  };
-})();
-"#;
-
-fn current_tab_script(page: &str) -> String {
-    let page = serde_json::to_string(page).unwrap_or_else(|_| "\"\"".to_owned());
-    CURRENT_TAB.replace("__AXIOM_PAGE__", &page)
-}
-
 impl Popup {
     /// `page` — адрес вкладки, над которой открывается окно.
     pub(super) fn build(
@@ -207,7 +161,8 @@ impl Popup {
             .with_focused(false)
             .with_hotkeys_zoom(false)
             .with_initialization_script(SIZING)
-            .with_initialization_script(current_tab_script(page))
+            // Окно видит открытую вкладку, а не само себя, и подсказывает её фону расширения.
+            .with_initialization_script(super::background::current_tab_script(Some(page)))
             // `chrome.history` — история Axiom (см. `history`).
             .with_initialization_script_for_main_only(super::history::SHIM, true)
             .with_navigation_handler(move |url| {
@@ -357,18 +312,5 @@ fn bounds(window: &Window, anchor: ipc::Rect, width: f64, height: f64) -> Rect {
     Rect {
         position: LogicalPosition::new(left, y).into(),
         size: LogicalSize::new(width, height).into(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::current_tab_script;
-
-    #[test]
-    fn current_tab_script_embeds_the_page_as_a_js_string() {
-        let script = current_tab_script("https://a.test/\"';</script>\n");
-        assert!(script.contains(r#"const page = "https://a.test/\"';</script>\n";"#));
-        assert!(!script.contains("__AXIOM_PAGE__"));
-        assert!(current_tab_script("").contains(r#"const page = "";"#));
     }
 }

@@ -148,7 +148,10 @@ pub(super) fn prepare(root: &Path, id: String, chromium: u64) -> Result<Package>
     let info = describe(&extracted, &data, &id);
     // WebView2 loads an unpacked directory. The signed key preserves the official extension ID.
     data["key"] = Value::String(STANDARD.encode(developer));
+    let object = data.as_object_mut().context("Некорректный manifest.json")?;
+    super::background::prepend(object, &extracted, &[&super::background::current_tab()])?;
     fs::write(manifest, serde_json::to_vec(&data)?)?;
+    super::background::write_current_tab(&extracted)?;
     let digest = format!("{:x}", Sha256::digest(archive));
     let folder = parent.join(digest);
     Ok(Package::new(

@@ -131,6 +131,9 @@ pub struct App {
     extension_install: Option<extensions::store::Package>,
     #[cfg(windows)]
     extension_folders: std::collections::HashMap<String, std::path::PathBuf>,
+    /// Расширения, которым при запуске обновили прослойки в service worker: перезапустить.
+    #[cfg(windows)]
+    extension_restart: Vec<String>,
     #[cfg(windows)]
     extension_popup: Option<extensions::popup::Popup>,
     /// Окно, где открыто окошко расширения.
@@ -301,6 +304,10 @@ impl App {
                 false,
             )?
         };
+        // Расширения из магазинов, поставленные прежней версией Axiom, — с нынешними
+        // прослойками: движок прочтёт их фон, когда первый webview вкладок загрузит профиль.
+        #[cfg(windows)]
+        let extension_restart = extensions::refresh_installed(&paths.root);
         #[cfg(windows)]
         let extension_host = extensions::build_host(&window, &mut context, ui_look)?;
         #[cfg(not(windows))]
@@ -339,6 +346,8 @@ impl App {
             extension_install: None,
             #[cfg(windows)]
             extension_folders: std::collections::HashMap::new(),
+            #[cfg(windows)]
+            extension_restart,
             #[cfg(windows)]
             extension_popup: None,
             #[cfg(windows)]

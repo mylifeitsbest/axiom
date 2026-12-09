@@ -1,3 +1,4 @@
+mod background;
 mod crx;
 mod firefox;
 pub(crate) mod history;
@@ -5,7 +6,11 @@ mod pages;
 pub(crate) mod popup;
 pub(crate) mod store;
 
-use std::path::PathBuf;
+use std::{
+    cell::{Cell, RefCell},
+    path::PathBuf,
+    rc::Rc,
+};
 
 use anyhow::{Context, Result, ensure};
 use tao::{event_loop::EventLoopProxy, window::Window};
@@ -86,6 +91,14 @@ pub(super) enum Action {
     Load(PathBuf, Option<String>, &'static str),
     Enable(String, bool),
     Remove(String),
+    /// Выключить и включить снова — так движок заново регистрирует service worker.
+    Restart(Vec<String>),
+}
+
+/// Прослойки Axiom в расширениях из магазинов — нынешние (до запуска движка вкладок).
+/// Возвращает ID расширений, которые после запуска нужно перезапустить (`Action::Restart`).
+pub(super) fn refresh_installed(root: &std::path::Path) -> Vec<String> {
+    background::refresh(&root.join("extension-store"))
 }
 
 pub(super) fn build_host(window: &Window, context: &mut WebContext, look: Look) -> Result<WebView> {
@@ -310,7 +323,13 @@ impl super::App {
         if self.extension_install.take().is_some() {
             self.extensions_busy = false;
         }
-        self.run_extensions(Action::List);
+        // Обновлённые при запуске прослойки — в силу (за ним список, как всегда).
+        let restart = std::mem::take(&mut self.extension_restart);
+        if restart.is_empty() {
+            self.run_extensions(Action::List);
+        } else {
+            self.run_extensions(Action::Restart(restart));
+        }
     }
 
     pub(super) fn run_extensions(&mut self, action: Action) {
@@ -537,6 +556,22 @@ fn start(
                         request,
                     });
                 }
+                Action::Restart(ids) => {
+                    let chosen = list
+                        .and_then(|list| extensions(&list))
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|extension| {
+                            let mut enabled = BOOL::default();
+                            id(extension).is_ok_and(|id| ids.contains(&id))
+                                // SAFETY: the output pointer refers to writable storage.
+                                && unsafe { extension.IsEnabled(&mut enabled) }.is_ok()
+                                && enabled.as_bool()
+                        })
+                        .collect();
+                    // Не вышло — расширение работает, как работало; список — в любом случае.
+                    restart(chosen, move || notify(Event::Changed(Ok(()))));
+                }
                 _ => {
                     if let Err(error) = list.and_then(|list| change(&list, action, &notify)) {
                         notify(Event::Changed(Err(error)));
@@ -548,6 +583,43 @@ fn start(
     // SAFETY: the profile belongs to this UI thread and WebView2 retains the handler.
     unsafe { profile.GetBrowserExtensions(&done)? };
     Ok(())
+}
+
+/// Выключает и снова включает расширения; `done` — когда закончено со всеми.
+fn restart(chosen: Vec<ICoreWebView2BrowserExtension>, done: impl FnOnce() + 'static) {
+    if chosen.is_empty() {
+        done();
+        return;
+    }
+    let left = Rc::new(Cell::new(chosen.len()));
+    let done = RefCell::new(Some(done));
+    let finish: Rc<dyn Fn()> = Rc::new(move || {
+        left.set(left.get() - 1);
+        if left.get() == 0
+            && let Some(done) = done.borrow_mut().take()
+        {
+            done();
+        }
+    });
+    for extension in chosen {
+        let (finished, again) = (Rc::clone(&finish), extension.clone());
+        let off = BrowserExtensionEnableCompletedHandler::create(Box::new(move |_| {
+            let on_finished = Rc::clone(&finished);
+            let on = BrowserExtensionEnableCompletedHandler::create(Box::new(move |_| {
+                on_finished();
+                Ok(())
+            }));
+            // SAFETY: the extension belongs to the current profile on this UI thread.
+            if unsafe { again.Enable(true, &on) }.is_err() {
+                finished();
+            }
+            Ok(())
+        }));
+        // SAFETY: the extension belongs to the current profile on this UI thread.
+        if unsafe { extension.Enable(false, &off) }.is_err() {
+            finish();
+        }
+    }
 }
 
 fn extensions(

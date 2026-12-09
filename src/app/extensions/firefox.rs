@@ -19,10 +19,7 @@
 //! Сеть — только по нажатию «Установить в Axiom»: запрос к API магазина (адрес файла и
 //! его SHA-256) и скачивание файла; скачанный файл сверяется с хешем из ответа API.
 
-use std::{
-    fs,
-    path::{Component, Path, PathBuf},
-};
+use std::{fs, path::Path};
 
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -30,13 +27,16 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use url::Url;
 
-use super::store::{self, MAX_DOWNLOAD, MAX_MANIFEST, Package};
+use super::{
+    background::{self, file_path, url_path, write_new},
+    store::{self, MAX_DOWNLOAD, MAX_MANIFEST, Package},
+};
 
 const HOST: &str = "addons.mozilla.org";
 const MAX_API: u64 = 4 * 1024 * 1024;
 /// Service worker, собранный из фоновых скриптов Firefox.
 const BACKGROUND: &str = "axiom-background.js";
-/// Прослойка `browser.menus` для фоновой части.
+/// Прослойка `browser.menus` и `browser.contentScripts` для фоновой части.
 const SHIM: &str = "axiom-firefox.js";
 const SHIM_CODE: &str = include_str!("firefox_shim.js");
 
@@ -414,12 +414,16 @@ fn convert(manifest: &mut Value, root: &Path, key: String) -> Result<()> {
         }
         modern_background(object, root, menus)?
     } else {
-        legacy_shim(object, root)?
+        // Фон Manifest V2 остаётся страницей, как в Firefox; прослойка (`browser.menus`,
+        // `browser.contentScripts`) нужна ему всегда.
+        let shim = format!("/{SHIM}");
+        background::prepend(object, root, &[&background::current_tab(), &shim])?
     };
     if shim {
-        write_new(root, SHIM, SHIM_CODE)?;
+        write_new(&root.join(SHIM), SHIM_CODE)?;
     }
-    Ok(())
+    // Последним: по этому файлу Axiom узнаёт, что прослойка «текущей вкладки» уже стоит.
+    background::write_current_tab(root)
 }
 
 /// Горячие клавиши: `_execute_sidebar_action` и прочие чужие `_execute_*` WebView2 не
@@ -445,24 +449,27 @@ fn commands(object: &mut Map<String, Value>, modern: bool) {
 }
 
 /// Фон Manifest V3: Firefox запускает скрипты фоновой страницей, Chromium — только
-/// service worker. Собираем его из прослойки и тех же скриптов. `true` — прослойка нужна.
+/// service worker. Собираем его из прослоек и тех же скриптов. `true` — нужна прослойка
+/// `axiom-firefox.js`.
 fn modern_background(object: &mut Map<String, Value>, root: &Path, menus: bool) -> Result<bool> {
     let Some(Value::Object(background)) = object.get_mut("background") else {
         return Ok(false);
     };
     let module = background.get("type").and_then(Value::as_str) == Some("module");
-    let (scripts, module) = if let Some(worker) = background
+    let mut shims = vec![background::current_tab()];
+    if menus {
+        shims.push(format!("/{SHIM}"));
+    }
+    let (scripts, module) = if background
         .get("service_worker")
         .and_then(Value::as_str)
-        .filter(|worker| !worker.is_empty())
+        .is_some_and(|worker| !worker.is_empty())
     {
-        // Свой service worker уже есть — его Chromium и запустит. Трогаем, только
-        // если впереди нужна прослойка `browser.menus`.
-        if !menus {
-            background.retain(|name, _| name == "service_worker" || name == "type");
-            return Ok(false);
-        }
-        (vec![url_path(worker, "")?], module)
+        // Свой service worker уже есть — его Chromium и запустит, после прослоек.
+        background.retain(|name, _| name == "service_worker" || name == "type");
+        let shims: Vec<&str> = shims.iter().map(String::as_str).collect();
+        background::prepend(object, root, &shims)?;
+        return Ok(menus);
     } else if let Some(list) = background.get("scripts").and_then(Value::as_array) {
         let scripts = list
             .iter()
@@ -488,86 +495,21 @@ fn modern_background(object: &mut Map<String, Value>, root: &Path, menus: bool) 
         object.remove("background");
         return Ok(false);
     }
-    let shim = format!("/{SHIM}");
-    let all: Vec<&str> = std::iter::once(shim.as_str())
-        .chain(scripts.iter().map(String::as_str))
+    let all: Vec<&str> = shims
+        .iter()
+        .chain(scripts.iter())
+        .map(String::as_str)
         .collect();
-    write_new(root, BACKGROUND, &worker(&all, module))?;
+    write_new(
+        &root.join(BACKGROUND),
+        &background::worker_code(&all, module),
+    )?;
     let mut background = json!({ "service_worker": BACKGROUND });
     if module {
         background["type"] = json!("module");
     }
     object.insert("background".into(), background);
-    Ok(true)
-}
-
-fn worker(scripts: &[&str], module: bool) -> String {
-    let quoted: Vec<String> = scripts
-        .iter()
-        .map(|script| Value::from(*script).to_string())
-        .collect();
-    let body = if module {
-        quoted
-            .iter()
-            .map(|script| format!("import {script};\n"))
-            .collect()
-    } else {
-        format!("importScripts({});\n", quoted.join(", "))
-    };
-    format!(
-        "// Axiom: фоновая часть расширения для Firefox. Firefox запускает эти скрипты\n\
-         // фоновой страницей, движок Chromium — только service worker.\n{body}"
-    )
-}
-
-/// Фон Manifest V2 остаётся страницей, как в Firefox; прослойка (`browser.menus`,
-/// `browser.contentScripts`) должна выполниться раньше скриптов расширения. `true` — вставлена.
-fn legacy_shim(object: &mut Map<String, Value>, root: &Path) -> Result<bool> {
-    let Some(Value::Object(background)) = object.get_mut("background") else {
-        return Ok(false);
-    };
-    if let Some(Value::Array(scripts)) = background.get_mut("scripts") {
-        scripts.insert(0, Value::String(SHIM.into()));
-        return Ok(true);
-    }
-    if let Some(page) = background.get("page").and_then(Value::as_str) {
-        let path = file_path(root, page)?;
-        let html = String::from_utf8_lossy(&store::read_bounded(&path, MAX_MANIFEST)?).into_owned();
-        let tag = format!("<script src=\"/{SHIM}\"></script>");
-        let lower = html.to_ascii_lowercase();
-        let at = lower
-            .find("<head")
-            .and_then(|head| lower[head..].find('>').map(|end| head + end + 1))
-            .unwrap_or(0);
-        fs::write(path, format!("{}{tag}{}", &html[..at], &html[at..]))?;
-        return Ok(true);
-    }
-    Ok(false)
-}
-
-/// Адрес файла расширения от корня (`/js/bg.js`): `relative` разрешается относительно
-/// страницы `base` (для `background.scripts` — от корня), за пределы расширения не выходит.
-fn url_path(relative: &str, base: &str) -> Result<String> {
-    let root = Url::parse("https://extension.invalid/")?;
-    let url = root
-        .join(base)
-        .and_then(|page| page.join(relative))
-        .ok()
-        .filter(|url| url.origin() == root.origin() && url.query().is_none())
-        .with_context(|| format!("Неверный путь к фоновому скрипту: {relative}"))?;
-    Ok(url.path().to_owned())
-}
-
-/// Файл внутри расширения по пути из manifest.json.
-fn file_path(root: &Path, relative: &str) -> Result<PathBuf> {
-    let relative = Path::new(relative.trim_start_matches('/'));
-    ensure!(
-        relative
-            .components()
-            .all(|part| matches!(part, Component::Normal(_))),
-        "Неверный путь в manifest.json"
-    );
-    Ok(root.join(relative))
+    Ok(menus)
 }
 
 /// `<script src="…">` фоновой страницы (встроенные скрипты в расширениях запрещены).
@@ -662,15 +604,6 @@ fn add(object: &mut Map<String, Value>, list: &str, item: &str) {
             object.insert(list.into(), json!([item]));
         }
     }
-}
-
-fn write_new(root: &Path, name: &str, contents: &str) -> Result<()> {
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(root.join(name))
-        .and_then(|mut file| std::io::Write::write_all(&mut file, contents.as_bytes()))
-        .with_context(|| format!("В расширении уже есть файл {name}"))
 }
 
 #[cfg(test)]
@@ -832,7 +765,9 @@ mod tests {
         );
         let worker = fs::read_to_string(root.path().join(BACKGROUND))?;
         assert!(
-            worker.contains(r#"importScripts("/axiom-firefox.js", "/lib/a.js", "/b.js");"#),
+            worker.contains(
+                r#"importScripts("/axiom-current-tab.js", "/axiom-firefox.js", "/lib/a.js", "/b.js");"#
+            ),
             "{worker}"
         );
         assert!(root.path().join(SHIM).is_file());
@@ -897,7 +832,10 @@ mod tests {
         )?;
         let html = fs::read_to_string(root.path().join("bg.html"))?;
         assert!(
-            html.starts_with("<html><HEAD><script src=\"/axiom-firefox.js\"></script><title>"),
+            html.starts_with(
+                "<html><HEAD><script src=\"/axiom-current-tab.js\"></script>\
+                 <script src=\"/axiom-firefox.js\"></script><title>"
+            ),
             "{html}"
         );
         assert_eq!(manifest["background"], json!({"page": "bg.html"}));
@@ -917,7 +855,10 @@ mod tests {
             json!({"manifest_version": 2, "version": "1", "background": {"scripts": ["a.js"]}}),
             &[],
         )?;
-        assert_eq!(manifest["background"]["scripts"], json!([SHIM, "a.js"]));
+        assert_eq!(
+            manifest["background"]["scripts"],
+            json!(["axiom-current-tab.js", SHIM, "a.js"])
+        );
         assert!(root.path().join(SHIM).is_file());
         assert!(manifest.get("permissions").is_none());
 
@@ -929,19 +870,26 @@ mod tests {
     }
 
     #[test]
-    fn firefox_mv3_own_service_worker_is_left_alone() -> Result<()> {
+    fn firefox_mv3_own_service_worker_runs_after_the_shim() -> Result<()> {
         let (manifest, root) = converted(
             json!({
                 "manifest_version": 3,
                 "version": "1",
                 "background": {"service_worker": "sw.js", "scripts": ["sw.js"], "type": "module"}
             }),
-            &[],
+            &[("sw.js", "export {};")],
         )?;
         assert_eq!(
             manifest["background"],
             json!({"service_worker": "sw.js", "type": "module"})
         );
+        let worker = fs::read_to_string(root.path().join("sw.js"))?;
+        assert!(
+            worker
+                .contains("import \"/axiom-current-tab.js\";\nimport \"/axiom-original-sw.js\";\n"),
+            "{worker}"
+        );
+        assert!(root.path().join("axiom-current-tab.js").is_file());
         assert!(!root.path().join(BACKGROUND).exists());
         assert!(!root.path().join(SHIM).exists());
         Ok(())

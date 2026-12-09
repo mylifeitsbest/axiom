@@ -1,6 +1,8 @@
 'use strict';
 // Прокси одной кнопкой: бесплатный WARP от Cloudflare, который Axiom ставит и держит
-// сам (src/net). Щит на панели: нажал — включил, нажал — выключил. В первый раз —
+// сам (src/net). Щит на панели: нажал — включил, нажал — выключил. Щит выключенного
+// WARP виден, только если WARP выключили им самим (или в его окошке), а не галочкой в
+// «Настройки → WARP и прокси» — тогда им же WARP и включают снова. В первый раз —
 // окошко с условиями Cloudflare и «Включить»: Axiom скачает usque, зарегистрирует
 // WARP и один раз перезапустится. Правый клик — то же окошко: что сейчас с прокси.
 // Состояние приходит из Rust (proxy), обратно — команды proxy и proxy_setup.
@@ -22,7 +24,7 @@ function createWarp(ax) {
   function renderBtn() {
     const s = V.state;
     const on = V.ready && V.on && s !== 'restart';
-    btn.hidden = !custom() && !V.on;
+    btn.hidden = !custom() && !V.on && !ax.btnKept();
     if (btn.hidden && cardOpen()) close();
     btn.classList.toggle('on', on);
     btn.classList.toggle('down', on && s === 'down');
@@ -55,6 +57,8 @@ function createWarp(ax) {
 
   btn.addEventListener('click', () => {
     if (V.ready && V.state !== 'restart') {
+      // Выключают щитом — щит остаётся, чтобы им же включить WARP снова.
+      if (V.on && !custom()) ax.keepBtn(true);
       // Сразу видно нажатие; настоящее состояние Rust пришлёт следом.
       V = { ...V, on: !V.on, state: V.on ? 'off' : 'connecting' };
       renderBtn();
@@ -227,7 +231,7 @@ function createWarp(ax) {
   card.addEventListener('click', (e) => {
     const link = e.target.closest('[data-url]');
     if (link) { close(); ax.send({ cmd: 'new_tab', input: link.dataset.url }); return; }
-    if (e.target.closest('[data-net=settings]')) { close(); ax.openSettings(V.kind === 'warp' ? 'warp' : 'proxy'); return; }
+    if (e.target.closest('[data-net=settings]')) { close(); ax.openSettings('proxy'); return; }
     // Журнал собирает Rust (строки WARP и DPI-релея, без личного) — придёт warp_log.
     if (e.target.closest('[data-net=log]')) { ax.send({ cmd: 'warp_log' }); return; }
     if (e.target.closest('[data-net=report]')) { close(); ax.report(); return; }
@@ -248,6 +252,7 @@ function createWarp(ax) {
   card.addEventListener('change', (e) => {
     if (e.target.dataset.net !== 'toggle') return;
     const on = !!e.target.checked;
+    if (!on && !custom()) ax.keepBtn(true);
     V = { ...V, on, state: on ? 'connecting' : 'off' };
     renderBtn();
     flip();
@@ -284,5 +289,5 @@ function createWarp(ax) {
   }
 
   renderBtn();
-  return { onState, onLog, close, isOpen: cardOpen };
+  return { onState, onLog, close, isOpen: cardOpen, sync: renderBtn };
 }

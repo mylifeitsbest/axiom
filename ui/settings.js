@@ -135,9 +135,8 @@ function createPanels(ax) {
     { id: 'translate', icon: 'translate', title: 'Перевод', desc: 'Страницы на других языках — в пару кликов.' },
     { id: 'memory', icon: 'cpu', title: 'Память', desc: 'Спящие вкладки не занимают ни мегабайта.' },
     { id: 'data', icon: 'database', title: 'Данные', desc: 'Закладки и история из Chrome, Edge, Firefox и других браузеров.' },
-    { id: 'warp', icon: 'net', title: 'WARP', desc: 'Подключение вкладок через Cloudflare WARP.' },
+    { id: 'proxy', icon: 'net', title: 'WARP и прокси', desc: 'Вкладки и панель ИИ — через Cloudflare WARP или свой прокси. Включается здесь или щитом на панели.' },
     { id: 'extensions', icon: 'puzzle', title: 'Расширения', desc: 'Установка и управление расширениями Chrome и Firefox.' },
-    { id: 'proxy', icon: 'net', title: 'Прокси', desc: 'WARP от Cloudflare или свой прокси. Включается щитом на панели.' },
     { id: 'security', icon: 'shield', title: 'Безопасность', desc: 'Блокировка рекламы и что сайтам можно: микрофон, камера, место, уведомления и запуск приложений.' },
     { id: 'system', icon: 'monitor', title: 'Система', desc: 'Установка, обновления и браузер по умолчанию.' },
     { id: 'keys', icon: 'keyboard', title: 'Клавиши', desc: 'Привычные сочетания плюс пара своих.' },
@@ -296,7 +295,7 @@ function createPanels(ax) {
           ${row('Кнопки навигации', 'Назад, вперёд, обновить', toggle('data-key', 'showNav'))}
           ${row('Кнопка ИИ', 'Панель открывается и по Ctrl+K', toggle('data-key', 'showAiBtn'))}
           ${row('Панель закладок', 'Под адресной строкой, видна, когда есть закладки. Ctrl+Shift+B', toggle('data-key', 'bookmarksBar'), 'data-kw="закладки избранное bookmarks панель закладок"')}
-          ${row('Кнопка прокси', 'Щит рядом с кнопкой ИИ появляется при включённом WARP или выбранном своём прокси', toggle('data-key', 'showNetBtn'), 'data-kw="прокси proxy warp vpn впн cloudflare щит обход блокировок"')}
+          ${row('Кнопка прокси', 'Щит рядом с кнопкой ИИ: виден при своём прокси и при включённом WARP. Выключили WARP щитом — щит остаётся', toggle('data-key', 'showNetBtn'), 'data-kw="прокси proxy warp vpn впн cloudflare щит обход блокировок"')}
           ${row('Островок', 'Чёлка сверху: видео на других вкладках и загрузки', toggle('data-key', 'island'), 'id="islRow"')}
           ${row('Видео в островке', 'Навели мышь на чёлку — из неё вылетает видео той вкладки', toggle('data-key', 'islandVideo'), 'id="islVideoRow"')}
           ${row('Кнопка «Видео в окне»', 'В островке: видео в отдельное окошко, его можно таскать и закрыть', toggle('data-key', 'islandPip'), 'id="islPipRow"')}
@@ -329,16 +328,6 @@ function createPanels(ax) {
         <div class="note">${icon('sparkles')}<span>В панели открывается только AI Mode. Ссылки из ответа, обычная выдача Google и другие сайты открываются в новой вкладке.</span></div>`,
       translate: ax.translate.sectionHtml(),
       security: ax.adblock.sectionHtml() + ax.perms.sectionHtml(),
-      warp: `<div class="card">
-        <label class="srow"><span class="sl"><b>Включить WARP</b><small id="warpStatus" role="status"></small></span><input type="checkbox" class="tg" id="warpSwitch"></label>
-        <div class="srow" id="warpSelect" hidden><button class="btn" data-act="warp-select">Выбрать WARP</button></div>
-        <div class="srow col" id="warpInstall" hidden>
-          <span class="sl"><small>Нажимая «Установить и включить», вы принимаете <button class="lnk" data-act="warp-terms">условия Cloudflare</button> и <button class="lnk" data-act="warp-privacy">политику конфиденциальности</button>.</small></span>
-          <button class="btn primary" data-act="warp-install">Установить и включить</button>
-        </div>
-        <div class="srow" id="warpCancel" hidden><button class="btn" data-act="warp-cancel">Отменить установку</button></div>
-        ${row('IPv6 через WARP', 'Включите, если нужен сайт, доступный только по IPv6.', toggle('data-bkey', 'warp_ipv6'))}
-      </div>`,
       extensions: `
         <div class="card" id="extUnavailable" hidden><div class="srow">Магазин расширений доступен в Axiom для Windows.</div></div>
         <div id="extWindows" hidden>
@@ -362,17 +351,25 @@ function createPanels(ax) {
         </div>`,
       proxy: `
         <div class="card">
-          <div class="srow col" data-kw="прокси proxy warp vpn впн socks socks5 usque masque cloudflare обход блокировок свой"><span class="sl"><b>Через что</b><small id="pxNote"></small></span>
+          <div class="srow col" data-kw="прокси proxy warp варп vpn впн socks socks5 usque masque cloudflare обход блокировок свой"><span class="sl"><b>Через что</b><small id="pxNote"></small></span>
             <span class="seg" id="pxSeg"><button data-px="warp">WARP от Cloudflare</button><button data-px="custom">Свой прокси</button></span></div>
+          <label class="srow" data-kw="включить выключить warp варп прокси proxy vpn впн cloudflare щит"><span class="sl"><b id="pxSwitchName">Включить WARP</b><small id="pxStatus" role="status"></small></span><input type="checkbox" class="tg" id="pxSwitch"></label>
+          <div class="srow" id="warpKeepRow" hidden data-kw="щит кнопка прокси warp убрать спрятать панель"><span class="sl"><b>Щит на панели</b><small>WARP выключили щитом, и щит остался, чтобы им же включить WARP снова</small></span><span class="sc"><button class="btn" data-act="warp-unkeep">Убрать щит</button></span></div>
+          <div class="srow col" id="warpInstall" hidden>
+            <span class="sl"><small>Нажимая «Установить и включить», вы принимаете <button class="netc-a" data-act="warp-terms">условия Cloudflare</button> и <button class="netc-a" data-act="warp-privacy">политику конфиденциальности</button>.</small></span>
+            <button class="btn primary" data-act="warp-install">Установить и включить</button>
+          </div>
+          <div class="srow" id="warpCancel" hidden><button class="btn" data-act="warp-cancel">Отменить установку</button></div>
           <div class="srow col" id="pxCustomRow" data-kw="свой прокси адрес socks5 http usque 18080"><span class="sl"><b>Адрес своего прокси</b><small>SOCKS5 или HTTP без логина и пароля. Например, свой usque: <code>usque socks -b 127.0.0.1 -p 18080</code></small></span>
             <span class="inline"><input type="text" id="pxIn" placeholder="socks5://127.0.0.1:18080" spellcheck="false" maxlength="512"><button class="btn primary" data-act="px-apply">Применить</button></span></div>
+          ${row('IPv6 через WARP', 'Включите, если нужен сайт, доступный только по IPv6.', toggle('data-bkey', 'warp_ipv6'), 'id="warpV6Row" data-kw="ipv6 warp варп"')}
         </div>
         <h4>Сайты напрямую</h4><div class="card">
           ${row('Не пускать через прокси', 'Эти сайты и их поддомены пойдут напрямую — полезно для российских сайтов, которые не работают через VPN. Сайт увидит ваш IP, а DNS спросит системный резолвер.', '', 'data-kw="исключения blacklist whitelist напрямую без прокси vpn russian сайты домены"')}
           <div class="srow" data-kw="добавить сайт напрямую домен"><span class="inline"><input type="text" id="pxBypassIn" placeholder="yandex.ru" spellcheck="false" maxlength="2048"><button class="btn primary" data-act="px-bypass-add">Добавить</button></span></div>
           <div class="ns-list" id="pxBypassList"></div>
         </div>
-        <div class="note">${icon('net')}<span>Свой прокси можно переключать щитом на панели. Включить WARP можно в разделе «WARP». Правый клик по щиту показывает состояние подключения. Через прокси идут вкладки и панель ИИ, а остальные программы на компьютере — напрямую, как и локальная сеть (роутер, localhost). Свой прокси в первый раз подключится после перезапуска Axiom — он произойдёт сам.</span></div>`,
+        <div class="note">${icon('net')}<span>Прокси включается и выключается здесь или щитом на панели. Выключили WARP щитом — щит остаётся на месте, выключили здесь — щит прячется. Правый клик по щиту показывает состояние подключения. Через прокси идут вкладки и панель ИИ, а остальные программы на компьютере — напрямую, как и локальная сеть (роутер, localhost). Свой прокси в первый раз подключится после перезапуска Axiom — он произойдёт сам.</span></div>`,
       memory: `
         <div class="card">
           ${row('Диспетчер задач', 'Сколько оперативной памяти и процессора занимает каждая вкладка и сам браузер. Там же — усыпить тяжёлую вкладку. Сколько занимает вкладка, видно и при наведении на неё', '<button class="btn" data-act="tasks">Открыть · Shift+Esc</button>', 'data-kw="диспетчер задач память оперативка процессор нагрузка мегабайты тормозит жрёт shift esc"')}
@@ -462,6 +459,8 @@ function createPanels(ax) {
   }
 
   function show(id) {
+    // Прежний раздел «WARP» теперь часть «WARP и прокси»: старые ссылки ведут туда.
+    if (id === 'warp') id = 'proxy';
     section = id;
     const s = SECTIONS.find((x) => x.id === id) || SECTIONS[0];
     $$('.snav-b', sheet).forEach((b) => b.classList.toggle('on', b.dataset.sec === s.id));
@@ -472,7 +471,7 @@ function createPanels(ax) {
     $('#nothing').hidden = true;
     $('#sscroll').scrollTop = 0;
     if (s.id === 'extensions') syncExtensions(true);
-    if (s.id === 'warp') syncWarp(sheet);
+    if (s.id === 'proxy') syncProxy(sheet);
   }
 
   // Поиск по настройкам: показываем подходящие строки из всех разделов.
@@ -1029,8 +1028,11 @@ function createPanels(ax) {
   function onInput(e) {
     const el = e.target;
     if (el.id === 'wpFile') return;
-    if (el.id === 'warpSwitch') {
-      if (PX.ready && PX.kind === 'warp') ax.send({ cmd: 'proxy', on: el.checked });
+    if (el.id === 'pxSwitch') {
+      if (!PX.ready || PX.kind !== proxyMode()) { syncProxy(sheet); return; }
+      // Выключили WARP здесь — значит, совсем: щит, оставленный щитом же, прячется.
+      if (!el.checked && PX.kind === 'warp') ax.keepNetBtn(false);
+      ax.send({ cmd: 'proxy', on: el.checked });
       return;
     }
     if (el.dataset.extensionToggle) {
@@ -1087,7 +1089,7 @@ function createPanels(ax) {
       case 'px-bypass-add': addBypassSite(); break;
       case 'warp-install': ax.send({ cmd: 'proxy_setup' }); break;
       case 'warp-cancel': ax.send({ cmd: 'proxy_setup_cancel' }); break;
-      case 'warp-select': pickProxy('warp'); break;
+      case 'warp-unkeep': ax.keepNetBtn(false); syncProxy(sheet); break;
       case 'warp-terms': ax.send({ cmd: 'new_tab', input: 'https://www.cloudflare.com/application/terms/' }); break;
       case 'warp-privacy': ax.send({ cmd: 'new_tab', input: 'https://www.cloudflare.com/application/privacypolicy/' }); break;
       case 'extension-store':
@@ -1109,8 +1111,8 @@ function createPanels(ax) {
         requestExtensions({ cmd: 'extension_remove', id: b.dataset.extensionId });
         break;
       case 'px-apply': applyProxy(); break;
-      // Своя картинка фона остаётся у владельца: в тексте темы её нет.
-      case 'copy': ax.copyText(JSON.stringify({ ...ax.A, bgImage: undefined }, null, 2)); ax.toast('Тема скопирована'); break;
+      // Своя картинка фона остаётся у владельца: в тексте темы её нет. Как и щит WARP.
+      case 'copy': ax.copyText(JSON.stringify({ ...ax.A, bgImage: undefined, netBtnKept: undefined }, null, 2)); ax.toast('Тема скопирована'); break;
       case 'import-toggle': { const box = $('.import-box', sheet); box.hidden = !box.hidden; break; }
       case 'import-apply': importTheme(); break;
       case 'reset':
@@ -1394,9 +1396,12 @@ function createPanels(ax) {
     toggleBug(false);
   }
 
-  // ---------- прокси ----------
-  // Состояние щита (net::View) — для подписи «Через что».
+  // ---------- WARP и прокси ----------
+  // Состояние щита (net::View): галочка включает и выключает сам прокси, как и щит.
   let PX = { ready: false, on: false, state: 'absent', kind: 'warp', addr: '', env: false };
+  // Чем сейчас должны идти вкладки: AXIOM_PROXY важнее настроек.
+  const pickedMode = () => (ax.B.proxy_mode === 'custom' ? 'custom' : 'warp');
+  const proxyMode = () => (PX.env ? 'custom' : pickedMode());
   function onProxy(m) {
     PX = { ...PX, ...m };
     syncProxy(sheet);
@@ -1404,48 +1409,40 @@ function createPanels(ax) {
   function syncProxy(box) {
     const seg = $('#pxSeg', box);
     if (!seg) return;
-    const mode = ax.B.proxy_mode === 'custom' ? 'custom' : 'warp';
-    $$('[data-px]', seg).forEach((b) => b.classList.toggle('on', b.dataset.px === mode));
-    const custom = $('#pxCustomRow', box);
-    if (custom) custom.hidden = mode !== 'custom';
-    syncWarp(box);
-    const input = $('#pxIn', box);
-    if (input && document.activeElement !== input) input.value = ax.B.proxy_custom || '';
-    syncBypass(box);
-    const note = $('#pxNote', box);
-    if (!note) return;
-    const s = PX.state;
-    note.textContent = PX.env ? `Сейчас действует AXIOM_PROXY: ${PX.addr} — настройки применятся без неё`
-      : s === 'restarting' ? 'Axiom перезапускается, чтобы подключить прокси'
-      : s === 'installing' ? 'WARP ставится…'
+    const picked = pickedMode();
+    const mode = proxyMode();
+    const warp = mode === 'warp';
+    $$('[data-px]', seg).forEach((b) => b.classList.toggle('on', b.dataset.px === picked));
+    // Источник только что сменили, а Rust ещё не ответил: состояние пока прежнего.
+    const fresh = PX.kind === mode;
+    const s = fresh ? PX.state : '';
+    $('#pxCustomRow', box).hidden = picked !== 'custom';
+    $('#warpV6Row', box).hidden = picked !== 'warp';
+    $('#warpInstall', box).hidden = !warp || !['absent', 'failed'].includes(s);
+    $('#warpCancel', box).hidden = !warp || s !== 'installing';
+    $('#warpKeepRow', box).hidden = !warp || !PX.ready || PX.on || ax.A.netBtnKept !== true;
+    $('#pxSwitchName', box).textContent = warp ? 'Включить WARP' : 'Включить прокси';
+    const control = $('#pxSwitch', box);
+    control.checked = fresh && PX.on;
+    control.disabled = !fresh || !PX.ready || s === 'restart' || s === 'restarting';
+    const via = warp ? 'Cloudflare' : PX.addr.replace(/^[a-z0-9]+:[/][/]/i, '');
+    $('#pxStatus', box).textContent = !fresh ? ''
+      : s === 'failed' ? (PX.error || 'Установка WARP не удалась')
+      : s === 'absent' ? 'Выключен. Для первого подключения установите WARP'
+      : s === 'installing' ? 'Установка WARP…'
       : s === 'unset' ? 'Впишите адрес своего прокси ниже'
-      : s === 'absent' ? 'WARP можно установить в разделе «WARP»'
-      : s === 'failed' ? 'Установка WARP не удалась. Повторите её в разделе «WARP».'
-      : !PX.on ? 'Выключен: вкладки идут напрямую. Включается щитом на панели'
-      : s === 'down' ? 'Включён, но не подключается — страницы не открываются'
-      : s === 'up' ? 'Включён и работает'
+      : s === 'restarting' ? 'Axiom перезапускается, чтобы подключить прокси'
+      : s === 'restart' ? 'Перезапустите Axiom, чтобы подключить прокси'
+      : !PX.on ? 'Выключен: вкладки идут напрямую'
+      : s === 'up' ? `Включён: вкладки и панель ИИ идут через ${via}`
+      : s === 'down' ? (warp ? 'Включён, но не подключается — страницы не открываются' : 'Включён, но прокси не отвечает — страницы не открываются')
       : 'Включён, подключается…';
-  }
-  function syncWarp(box) {
-    const control = $('#warpSwitch', box);
-    if (!control) return;
-    const warp = PX.kind === 'warp';
-    const install = warp && ['absent', 'failed'].includes(PX.state);
-    $('#warpInstall', box).hidden = !install;
-    $('#warpCancel', box).hidden = !warp || PX.state !== 'installing';
-    $('#warpSelect', box).hidden = warp || PX.env;
-    control.checked = warp && PX.on;
-    control.disabled = !warp || !PX.ready || PX.state === 'restart';
-    $('#warpStatus', box).textContent = !warp ? (PX.env ? 'Действует прокси из AXIOM_PROXY.' : 'Выбран свой прокси.')
-      : PX.state === 'failed' ? (PX.error || 'Установка WARP не удалась')
-      : PX.state === 'absent' ? 'Выключен. Для первого подключения установите WARP.'
-      : PX.state === 'installing' ? 'Установка WARP…'
-      : PX.state === 'restarting' ? 'Axiom перезапускается…'
-      : PX.state === 'restart' ? 'Перезапустите Axiom, чтобы подключить WARP.'
-      : !PX.on ? 'Выключен'
-      : PX.state === 'up' ? 'Подключён'
-      : PX.state === 'down' ? 'Соединение прервано'
-      : 'Подключение…';
+    const input = $('#pxIn', box);
+    if (document.activeElement !== input) input.value = ax.B.proxy_custom || '';
+    syncBypass(box);
+    $('#pxNote', box).textContent = PX.env ? `Сейчас действует AXIOM_PROXY: ${PX.addr} — настройки применятся без неё`
+      : picked === 'warp' ? 'Бесплатно и вписывать ничего не нужно: сайты видят адрес Cloudflare, а не ваш'
+      : 'Свой SOCKS5- или HTTP-прокси: впишите его адрес ниже';
   }
 
   let extensions = null;

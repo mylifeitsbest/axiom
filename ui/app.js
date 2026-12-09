@@ -182,7 +182,17 @@
     esc, send, closeOthers: () => { zm.close(); ab.close(); }, openSettings: (s) => openSettings(s),
     copyText: (t) => copyText(t), toast: (t) => toast(t),
     report: () => { panels.bugSoon(); openSettings('system'); },
+    btnKept: () => A.netBtnKept === true, keepBtn: (on) => keepNetBtn(on),
   });
+  // Выключили WARP щитом — щит остаётся на панели, чтобы им же включить WARP снова;
+  // выключили в «Настройки → WARP и прокси» — прячется (#42, #104). Сохраняем сразу:
+  // другие окна узнают об этом раньше, чем о выключенном WARP, и их щит не мигнёт.
+  function keepNetBtn(on) {
+    if ((A.netBtnKept === true) === on) return;
+    A.netBtnKept = on;
+    saveSettings(true);
+    wp.sync();
+  }
 
   // ---------- иконки и фавиконки ----------
   const fillIcons = (scope = document) => $$('[data-i]', scope).forEach((el) => { el.innerHTML = icon(el.dataset.i); });
@@ -1379,7 +1389,7 @@
     PRESETS, ACCENTS, DEFAULTS, orderOf,
     // Цвет из CSS (переменная темы) — в #rrggbb для палитры.
     cssHex(css) { probe.style.color = css; return toHex(getComputedStyle(probe).color); },
-    esc, send, toast, swap, ms, speed, setOverlay, copyText, setA, mergeAppearance,
+    esc, send, toast, swap, ms, speed, setOverlay, copyText, setA, mergeAppearance, keepNetBtn,
     openExtension: (id) => openExtensionFrom(id, $('#extensionsBtn')),
     cssLoads, cssCut: () => cssCut,
     system: () => SYS,
@@ -1397,7 +1407,7 @@
     applyAppearance,
     saveSettings,
     refresh() { renderDs(); panels.sync(); },
-    resetAppearance() { A = { ...DEFAULTS, aiWidth: A.aiWidth }; applyAppearance(); },
+    resetAppearance() { A = { ...DEFAULTS, aiWidth: A.aiWidth, netBtnKept: A.netBtnKept }; applyAppearance(); },
   });
 
   // ---------- вкладка настроек ----------
@@ -1574,6 +1584,7 @@
       B = { double_search: s.double_search !== false, proxy_mode: s.proxy_mode === 'custom' ? 'custom' : 'warp', proxy_custom: s.proxy_custom || '', proxy_bypass: sitesIn(s.proxy_bypass), warp_ipv6: !!s.warp_ipv6, ai_new_chat: s.ai_new_chat !== false, ai_google_header: !!s.ai_google_header, newtab_frequent: s.newtab_frequent !== false, sleep_minutes: s.sleep_minutes ?? 5, live_tabs: s.live_tabs ?? 3, no_sleep_sites: sitesIn(s.no_sleep_sites), onboarded: !!s.onboarded, force_dark: !!s.force_dark, check_updates: s.check_updates !== false, strip_tracking: s.strip_tracking !== false, crash_reports: s.crash_reports !== false, usage_stats: s.usage_stats !== false, adblock: s.adblock !== false, adblock_updates: s.adblock_updates !== false, search_suggest: s.search_suggest !== false, beta: typeof s.beta === 'boolean' ? s.beta : null, gpu: s.gpu || 'auto', search_engine: s.search_engine || 'duckduckgo', search_custom: s.search_custom || '', user_agent: s.user_agent || 'default', user_agent_custom: s.user_agent_custom || '', referer: s.referer || 'default', referer_custom: s.referer_custom || '' };
       tr.onSettings(s.translate);
       applyAppearance();
+      wp.sync();
       if (firstSettings) {
         // #settings:раздел, #onb:шаг, #downloads[:all], #update[:install|:notes|:current], #answers, #translate[:menu|:revert], #history[:запрос], #tasks
         // или #import:браузер (сразу начать перенос) — только для разработки (debug-сборка).

@@ -63,6 +63,17 @@ const FIRST_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(6);
 /// Размер буфера перекачки.
 const PUMP_BUF: usize = 32 * 1024;
+/// Сколько ждать первого ответа endpoint WARP после ClientHello. Cloudflare отвечает
+/// за доли секунды; если ClientHello проглотили по дороге, провайдер рвёт соединение
+/// сам лишь через ~20 с (журналы 09.12.2026) — столько ждать незачем.
+const SILENCE: Duration = if cfg!(test) {
+    Duration::from_millis(700)
+} else {
+    Duration::from_secs(8)
+};
+/// Размер записи с ClientHello у usque 4.2.1 (Go, ключ X25519MLKEM768): 1546 Б, два
+/// TCP-сегмента. Проверочный ClientHello добиваем до того же размера.
+pub(super) const USQUE_HELLO: usize = 1546;
 
 /// Что сделать с первым ClientHello.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -231,8 +242,8 @@ fn handle(mut client: TcpStream, state: &State) -> io::Result<()> {
     // Движок берём один раз на соединение: если ciadpi сменится посреди, это
     // соединение доживёт со старым, следующее пойдёт через новый.
     let engine = engine_now(&state.engine);
-    let mut upstream = match connect_target(&host, port, state, engine) {
-        Ok(stream) => stream,
+    let (mut upstream, target) = match connect_target(&host, port, state, engine) {
+        Ok(pair) => pair,
         Err(err) => {
             eprintln!(
                 "dpi: {host}:{port}: не соединился{} за {} мс: {err}",
@@ -265,16 +276,18 @@ fn handle(mut client: TcpStream, state: &State) -> io::Result<()> {
         eprintln!("dpi: {host}: ClientHello не ушёл: {err}");
         return Ok(());
     }
-    let peer = upstream
-        .peer_addr()
-        .map_or_else(|_| "?".into(), |a| a.to_string());
     let how = if engine.is_some() {
         "ciadpi"
     } else {
         strategy.name()
     };
+    // Имя в ClientHello — главное для разбора: провайдеры глушат endpoint WARP
+    // по имени `consumer-masque.cloudflareclient.com`.
+    let sni = sni_of(&record)
+        .map(|name| format!("SNI {name}, "))
+        .unwrap_or_default();
     eprintln!(
-        "dpi: {host} → {peer} ({how}, ClientHello {} Б)",
+        "dpi: {host} → {target} ({how}, {sni}ClientHello {} Б)",
         record.len()
     );
 
@@ -283,11 +296,42 @@ fn handle(mut client: TcpStream, state: &State) -> io::Result<()> {
     let a = thread::Builder::new()
         .name("axiom-dpi-up".into())
         .spawn(move || pump(client_read, up_write, extra))?;
-    let b = thread::Builder::new()
-        .name("axiom-dpi-down".into())
-        .spawn(move || pump(up_read, client_write, Vec::new()))?;
+    // Первого ответа endpoint WARP ждём не дольше SILENCE: молчит — рвём сами, и usque
+    // сразу пробует другой путь, а не ждёт обрыва от провайдера.
+    let first = if is_warp_host(&host) {
+        first_answer(&up_read)
+    } else {
+        Answer::Data(Vec::new())
+    };
+    let down = match first {
+        Answer::Data(first) => {
+            if first.first() == Some(&0x15) {
+                eprintln!("dpi: {host}: сервер ответил TLS-alert — ClientHello дошёл испорченным");
+            }
+            let b = thread::Builder::new()
+                .name("axiom-dpi-down".into())
+                .spawn(move || pump(up_read, client_write, first))?;
+            b.join().unwrap_or_default()
+        }
+        Answer::Silent => {
+            eprintln!(
+                "dpi: {host}: сервер молчит {:.0} с после ClientHello — его глушат по дороге, рву соединение",
+                SILENCE.as_secs_f32()
+            );
+            let _ = up_read.shutdown(Shutdown::Both);
+            let _ = client_write.shutdown(Shutdown::Both);
+            Pumped::default()
+        }
+        Answer::Closed(error) => {
+            let _ = up_read.shutdown(Shutdown::Both);
+            let _ = client_write.shutdown(Shutdown::Both);
+            Pumped {
+                bytes: 0,
+                error: Some(error.unwrap_or_else(|| "сервер закрыл соединение, не ответив".into())),
+            }
+        }
+    };
     let up = a.join().unwrap_or_default();
-    let down = b.join().unwrap_or_default();
     // Итог соединения — главное для разбора: «↓ около 16 КБ и обрыв» значит,
     // что DPI пропустил рукопожатие, но режет поток (нужна другая стратегия).
     eprintln!(
@@ -334,25 +378,28 @@ fn is_warp_host(host: &str) -> bool {
 
 /// WARP-имена ведём на endpoint из пула (сохраняя SNI), остальные — как обычно.
 /// Есть ciadpi — всё идёт через него: и WARP, и регистрация, и скачивание.
+/// Вместе с соединением — куда оно на самом деле ведёт (для журнала).
 fn connect_target(
     host: &str,
     port: u16,
     state: &State,
     engine: Option<SocketAddr>,
-) -> io::Result<TcpStream> {
+) -> io::Result<(TcpStream, String)> {
     if is_warp_host(host) {
-        return match engine {
-            Some(engine) => connect_via_engine(engine, &state.endpoints),
-            None => connect_any(&state.endpoints),
+        let (stream, addr) = match engine {
+            Some(engine) => connect_via_engine(engine, &state.endpoints)?,
+            None => connect_any(&state.endpoints)?,
         };
+        return Ok((stream, addr.to_string()));
     }
     if let Some(engine) = engine {
-        return socks_connect(engine, &Target::Name(host, port));
+        return socks_connect(engine, &Target::Name(host, port))
+            .map(|stream| (stream, format!("{host}:{port}")));
     }
     let mut last = None;
     for addr in (host, port).to_socket_addrs()? {
         match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
-            Ok(stream) => return Ok(stream),
+            Ok(stream) => return Ok((stream, addr.to_string())),
             Err(err) => last = Some(err),
         }
     }
@@ -361,11 +408,14 @@ fn connect_target(
 
 /// Через локальный ByeDPI/ciadpi: он сам делает fake/split, нам остаётся
 /// попросить его открыть TCP к endpoint. Mapping authority → endpoint уже сделан.
-fn connect_via_engine(engine: SocketAddr, endpoints: &[SocketAddr]) -> io::Result<TcpStream> {
+fn connect_via_engine(
+    engine: SocketAddr,
+    endpoints: &[SocketAddr],
+) -> io::Result<(TcpStream, SocketAddr)> {
     let mut last = None;
     for addr in shuffled(endpoints) {
         match socks_connect(engine, &Target::Addr(addr)) {
-            Ok(stream) => return Ok(stream),
+            Ok(stream) => return Ok((stream, addr)),
             Err(err) => {
                 eprintln!("dpi: ciadpi → {addr}: {err}");
                 last = Some(err);
@@ -466,11 +516,11 @@ fn shuffled(endpoints: &[SocketAddr]) -> Vec<SocketAddr> {
 }
 
 /// Пробует endpoint в случайном порядке: и адрес, и порт меняются от попытки.
-fn connect_any(endpoints: &[SocketAddr]) -> io::Result<TcpStream> {
+fn connect_any(endpoints: &[SocketAddr]) -> io::Result<(TcpStream, SocketAddr)> {
     let mut last = None;
     for addr in shuffled(endpoints) {
         match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
-            Ok(stream) => return Ok(stream),
+            Ok(stream) => return Ok((stream, addr)),
             Err(err) => last = Some(err),
         }
     }
@@ -677,6 +727,14 @@ fn record(payload: &[u8], version: [u8; 2]) -> Vec<u8> {
     out
 }
 
+/// Имя (SNI) из записи с ClientHello целиком, с заголовком записи.
+pub(super) fn sni_of(record: &[u8]) -> Option<String> {
+    let payload = record.get(5..)?;
+    let (at, len) = find_sni(payload)?;
+    let name = payload.get(at..at.checked_add(len)?)?;
+    Some(String::from_utf8_lossy(name).into_owned())
+}
+
 /// SNI в ClientHello: `(начало имени, длина)` относительно payload записи.
 fn find_sni(payload: &[u8]) -> Option<(usize, usize)> {
     if payload.len() < 4 || payload[0] != 1 {
@@ -746,6 +804,158 @@ fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 /// Итог одного направления: сколько байт прошло и чем кончилось.
+/// Первый ответ сервера после ClientHello.
+enum Answer {
+    Data(Vec<u8>),
+    /// Ни байта за [`SILENCE`].
+    Silent,
+    /// Закрыли или оборвали, не ответив.
+    Closed(Option<String>),
+}
+
+fn first_answer(up: &TcpStream) -> Answer {
+    if up.set_read_timeout(Some(SILENCE)).is_err() {
+        return Answer::Data(Vec::new());
+    }
+    let mut buf = vec![0u8; PUMP_BUF];
+    let mut reader = up;
+    match reader.read(&mut buf) {
+        Ok(0) => Answer::Closed(None),
+        Ok(n) => {
+            let _ = up.set_read_timeout(None);
+            buf.truncate(n);
+            Answer::Data(buf)
+        }
+        Err(err) if is_timeout(&err) => Answer::Silent,
+        Err(err) => Answer::Closed(Some(err.to_string())),
+    }
+}
+
+fn is_timeout(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+    )
+}
+
+/// ClientHello, похожий на тот, что шлёт usque (Go): TLS 1.3 и 1.2, те же шифры,
+/// ALPN `h2`. Ключ — x25519 из случайных байт: дальше ответа сервера проверка не
+/// идёт. Добит расширением padding до `size` байт записи, чтобы DPI видел ту же
+/// картину, что и с usque (два TCP-сегмента).
+pub(super) fn client_hello(sni: &str, size: usize) -> Vec<u8> {
+    fn ext(out: &mut Vec<u8>, typ: u16, data: &[u8]) {
+        out.extend_from_slice(&typ.to_be_bytes());
+        out.extend_from_slice(&u16::try_from(data.len()).unwrap_or(0).to_be_bytes());
+        out.extend_from_slice(data);
+    }
+    let random = |n: usize| -> Vec<u8> {
+        (0..n.div_ceil(8))
+            .flat_map(|_| random_u64().to_le_bytes())
+            .take(n)
+            .collect()
+    };
+    let name = sni.as_bytes();
+    let name_len = u16::try_from(name.len()).unwrap_or(0);
+    let mut server_name = Vec::new();
+    server_name.extend_from_slice(&(name_len.saturating_add(3)).to_be_bytes());
+    server_name.push(0);
+    server_name.extend_from_slice(&name_len.to_be_bytes());
+    server_name.extend_from_slice(name);
+    let mut key_share = vec![0, 36, 0x00, 0x1d, 0, 32];
+    key_share.extend_from_slice(&random(32));
+
+    let mut exts = Vec::new();
+    ext(&mut exts, 0, &server_name);
+    ext(&mut exts, 11, &[1, 0]); // ec_point_formats
+    ext(&mut exts, 0xff01, &[0]); // renegotiation_info
+    ext(&mut exts, 23, &[]); // extended_master_secret
+    ext(&mut exts, 18, &[]); // signed_certificate_timestamp
+    ext(&mut exts, 5, &[1, 0, 0, 0, 0]); // status_request
+    ext(&mut exts, 10, &[0, 6, 0x00, 0x1d, 0x00, 0x17, 0x00, 0x18]); // x25519, P-256, P-384
+    ext(
+        &mut exts,
+        13,
+        &[
+            0, 20, 8, 4, 4, 3, 8, 7, 8, 5, 8, 6, 4, 1, 5, 1, 6, 1, 5, 3, 6, 3,
+        ],
+    );
+    ext(&mut exts, 16, b"\x00\x0c\x02h2\x08http/1.1"); // ALPN
+    ext(&mut exts, 43, &[4, 3, 4, 3, 3]); // TLS 1.3, 1.2
+    ext(&mut exts, 51, &key_share);
+
+    let ciphers: [u16; 13] = [
+        0xc02b, 0xc02f, 0xc02c, 0xc030, 0xcca9, 0xcca8, 0xc009, 0xc013, 0xc00a, 0xc014, 0x1301,
+        0x1302, 0x1303,
+    ];
+    let mut body = vec![3, 3];
+    body.extend_from_slice(&random(32));
+    body.push(32);
+    body.extend_from_slice(&random(32));
+    body.extend_from_slice(&26u16.to_be_bytes());
+    for c in ciphers {
+        body.extend_from_slice(&c.to_be_bytes());
+    }
+    body.extend_from_slice(&[1, 0]);
+    // Запись = 5 + заголовок handshake 4 + body + длина расширений 2 + расширения.
+    let bare = 5 + 4 + body.len() + 2 + exts.len();
+    if size >= bare + 4 {
+        ext(&mut exts, 21, &vec![0; size - bare - 4]);
+    }
+    body.extend_from_slice(&u16::try_from(exts.len()).unwrap_or(0).to_be_bytes());
+    body.extend_from_slice(&exts);
+
+    let body_len = u32::try_from(body.len()).unwrap_or(0).to_be_bytes();
+    let mut out = vec![0x16, 3, 1];
+    out.extend_from_slice(&u16::try_from(body.len() + 4).unwrap_or(0).to_be_bytes());
+    out.push(1);
+    out.extend_from_slice(&body_len[1..]);
+    out.extend_from_slice(&body);
+    out
+}
+
+/// Чем кончилось «постучаться» к endpoint WARP с одним SNI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Knock {
+    /// Сервер ответил: рукопожатие TLS или TLS-alert. Имя по дороге не глушат.
+    Answer { alert: bool, after: Duration },
+    /// ClientHello ушёл, а ответа нет: так провайдеры глушат по имени.
+    Silent,
+    /// Соединение оборвали или закрыли, не ответив.
+    Closed(String),
+    /// TCP не открылся.
+    NoConnect(String),
+}
+
+/// Открывает TCP к `addr`, шлёт [`client_hello`] с `sni` и ждёт первый байт ответа.
+pub(super) fn knock(addr: SocketAddr, sni: &str, timeout: Duration) -> Knock {
+    let started = Instant::now();
+    let mut stream = match TcpStream::connect_timeout(&addr, timeout) {
+        Ok(stream) => stream,
+        Err(err) => return Knock::NoConnect(err.to_string()),
+    };
+    let _ = stream.set_nodelay(true);
+    if let Err(err) = stream.write_all(&client_hello(sni, USQUE_HELLO)) {
+        return Knock::Closed(err.to_string());
+    }
+    let left = timeout
+        .saturating_sub(started.elapsed())
+        .max(Duration::from_millis(300));
+    if let Err(err) = stream.set_read_timeout(Some(left)) {
+        return Knock::Closed(err.to_string());
+    }
+    let mut first = [0u8; 1];
+    match stream.read(&mut first) {
+        Ok(0) => Knock::Closed("сервер закрыл соединение, не ответив".into()),
+        Ok(_) if matches!(first[0], 0x15 | 0x16) => Knock::Answer {
+            alert: first[0] == 0x15,
+            after: started.elapsed(),
+        },
+        Ok(_) => Knock::Closed(format!("ответ не TLS (байт {:#04x})", first[0])),
+        Err(err) if is_timeout(&err) => Knock::Silent,
+        Err(err) => Knock::Closed(err.to_string()),
+    }
+}
+
 #[derive(Default)]
 struct Pumped {
     bytes: u64,
@@ -995,6 +1205,132 @@ mod tests {
         assert_eq!(request[3], 3, "имя, а не адрес: его разрешит ciadpi");
         assert_eq!(&request[5..5 + 24], b"api.cloudflareclient.com");
         assert_eq!(&request[request.len() - 2..], &443u16.to_be_bytes());
+    }
+
+    #[test]
+    fn client_hello_looks_like_usque() {
+        let rec = client_hello("www.google.com", USQUE_HELLO);
+        assert_eq!(rec.len(), USQUE_HELLO, "размер как у usque");
+        assert_eq!(rec[0], 0x16);
+        assert_eq!(usize::from(be16(&rec[3..5]).unwrap()), rec.len() - 5);
+        assert_eq!(rec[5], 1, "ClientHello");
+        assert_eq!(be24(&rec[6..9]).unwrap(), rec.len() - 9);
+        assert_eq!(sni_of(&rec).as_deref(), Some("www.google.com"));
+        // Каждый раз свои случайные байты.
+        assert_ne!(rec, client_hello("www.google.com", USQUE_HELLO));
+        // Меньше «голого» размера не добиваем.
+        let bare = client_hello("vk.com", 0);
+        assert!(bare.len() < USQUE_HELLO);
+        assert_eq!(sni_of(&bare).as_deref(), Some("vk.com"));
+    }
+
+    /// Поддельный endpoint: читает ClientHello и делает `then` с соединением.
+    fn endpoint(then: fn(&mut TcpStream)) -> SocketAddr {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                thread::spawn(move || {
+                    let mut buf = [0u8; 4096];
+                    let _ = s.read(&mut buf);
+                    then(&mut s);
+                });
+            }
+        });
+        addr
+    }
+
+    fn answer(s: &mut TcpStream) {
+        let _ = s.write_all(&[0x16, 3, 3, 0, 2, 2, 0]);
+        thread::sleep(Duration::from_secs(3));
+    }
+
+    fn silence(_: &mut TcpStream) {
+        thread::sleep(Duration::from_secs(5));
+    }
+
+    fn hang_up(s: &mut TcpStream) {
+        let _ = s.shutdown(Shutdown::Both);
+    }
+
+    #[test]
+    fn knock_tells_answer_from_silence() {
+        let wait = Duration::from_millis(800);
+        let started = Instant::now();
+        assert!(matches!(
+            knock(endpoint(answer), "www.google.com", wait),
+            Knock::Answer { alert: false, .. }
+        ));
+        assert!(started.elapsed() < wait, "ответ ждали до таймаута");
+        let started = Instant::now();
+        assert_eq!(knock(endpoint(silence), "x.example", wait), Knock::Silent);
+        assert!(started.elapsed() < wait * 2, "тишину ждали дольше таймаута");
+        assert!(matches!(
+            knock(endpoint(hang_up), "x.example", wait),
+            Knock::Closed(_)
+        ));
+        let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        assert!(matches!(
+            knock(free, "x.example", wait),
+            Knock::NoConnect(_)
+        ));
+    }
+
+    /// Клиент релея: CONNECT к WARP-имени, ответ 200, ClientHello.
+    fn warp_client(proxy: &Proxy) -> TcpStream {
+        let creds = proxy
+            .url()
+            .strip_prefix("http://")
+            .and_then(|u| u.split_once('@'))
+            .map(|(c, _)| c.to_owned())
+            .unwrap();
+        let mut c = TcpStream::connect(proxy.addr()).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        write!(
+            c,
+            "CONNECT cloudflareaccess.com:443 HTTP/1.1\r\nProxy-Authorization: Basic {}\r\n\r\n",
+            base64(creds.as_bytes())
+        )
+        .unwrap();
+        let mut reply = [0u8; 39];
+        c.read_exact(&mut reply).unwrap();
+        assert!(reply.starts_with(b"HTTP/1.1 200"));
+        c.write_all(&client_hello("www.google.com", USQUE_HELLO))
+            .unwrap();
+        c
+    }
+
+    /// Endpoint молчит после ClientHello — релей рвёт соединение сам через SILENCE,
+    /// а не держит его, пока не оборвёт провайдер.
+    #[test]
+    fn relay_cuts_silent_warp_endpoint() {
+        let proxy = Proxy::start(vec![endpoint(silence)], no_engine()).unwrap();
+        let mut c = warp_client(&proxy);
+        let started = Instant::now();
+        let mut buf = [0u8; 64];
+        let got = c.read(&mut buf);
+        assert!(
+            matches!(got, Ok(0)) || got.as_ref().is_err_and(|e| !is_timeout(e)),
+            "ждали обрыва, а получили {got:?}"
+        );
+        assert!(
+            started.elapsed() < SILENCE + Duration::from_secs(2),
+            "обрыв только через {:?}",
+            started.elapsed()
+        );
+    }
+
+    /// Endpoint отвечает — ответ доходит до клиента целиком, как раньше.
+    #[test]
+    fn relay_passes_warp_answer() {
+        let proxy = Proxy::start(vec![endpoint(answer)], no_engine()).unwrap();
+        let mut c = warp_client(&proxy);
+        let mut got = [0u8; 7];
+        c.read_exact(&mut got).unwrap();
+        assert_eq!(got, [0x16, 3, 3, 0, 2, 2, 0]);
     }
 
     // Слушатель спит в блокирующем accept: остановка должна его разбудить, дождаться

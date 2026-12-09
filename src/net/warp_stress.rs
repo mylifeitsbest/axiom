@@ -450,3 +450,17 @@ fn install_cancels_quickly() {
     assert!(!config(&root).exists());
     let _ = fs::remove_dir_all(&root);
 }
+
+/// Настоящий endpoint WARP отвечает на проверочный ClientHello хотя бы с одним из
+/// имён (`AXIOM_TEST_NET=1`). Строки «имя …: …» в выводе — что глушит эта сеть.
+#[test]
+fn real_endpoint_answers_name_check() {
+    if !net() {
+        return;
+    }
+    let endpoint = SocketAddr::from((Ipv4Addr::new(162, 159, 198, 2), 443));
+    let names: Vec<String> = NAMES.iter().map(|n| (*n).to_string()).collect();
+    let found = check_names(endpoint, &names);
+    eprintln!("ответили: {found:?}");
+    assert!(!found.is_empty(), "endpoint не ответил ни на одно имя");
+}

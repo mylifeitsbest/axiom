@@ -10,6 +10,14 @@
 //!   процесс остановлен: фоном в Cloudflare ничего не уходит.
 //! - Процесс умирает вместе с Axiom, даже после вылета: на Windows его держит
 //!   объект задания (Job) с «убить при закрытии», на Linux — `PR_SET_PDEATHSIG`.
+//! - Имя (SNI) `consumer-masque.cloudflareclient.com`, с которым usque ходит к endpoint
+//!   по умолчанию, провайдеры в РФ глушат: ClientHello уходит, в ответ ни байта. Endpoint
+//!   отвечает тем же сертификатом на любое имя, а usque сверяет ключ, а не имя, поэтому
+//!   Axiom запускает его с другим (`-s`). Перед запуском все имена из [`NAMES`] разом
+//!   проверяются рукопожатием (доли секунды); туннель — HTTP/2 напрямую с первым
+//!   ответившим. Поток режут и с ним — следующее имя; не вышло ни с одним — обход DPI
+//!   через ciadpi, потом QUIC (ему годится только родное имя: на чужое QUIC-сервер
+//!   отдаёт другой сертификат). Путь, которым прошли данные, — в `warp/tunnel`.
 //! - Не подключается по QUIC (UDP 443 закрыт) — пробуем HTTP/2 (TCP 443) и обратно.
 //! - HTTP/2 может идти через локальный DPI-релей (`src/net/dpi.rs`): он подменяет
 //!   `cloudflareaccess.com` на endpoint WARP и режет ClientHello, чтобы обойти DPI
@@ -128,6 +136,43 @@ const MAX_ZIP: usize = 32 << 20;
 const MAX_EXE: usize = 96 << 20;
 /// Подряд неудачных подключений, после которых пробуем другой транспорт.
 const SWITCH_AFTER: u32 = 2;
+/// Имя (SNI), с которым usque ходит к endpoint по умолчанию. Провайдеры в РФ его
+/// глушат: после ClientHello ни байта в ответ, через ~20 с обрыв (журнал тестера и
+/// наша сеть, 09.12.2026).
+const MASQUE_SNI: &str = "consumer-masque.cloudflareclient.com";
+/// Имена для endpoint WARP по порядку. Проверка 09.12.2026, провайдер в РФ: с этими
+/// туннель поднимается и 1 МБ через него скачивается за 1–2 с; с `example.com`,
+/// `yandex.ru` и `cloudflareaccess.com` рукопожатие проходит, а поток после него
+/// режут. Родное имя — последним: вдруг где-то пропускают только его.
+const NAMES: &[&str] = &[
+    "www.google.com",
+    "www.microsoft.com",
+    "github.com",
+    "vk.com",
+    "mail.ru",
+    MASQUE_SNI,
+];
+/// Сколько ждать ответа endpoint, пока проверяем имена: обычно он отвечает за 0,1–0,3 с.
+const KNOCK_TIME: Duration = if cfg!(test) {
+    Duration::from_secs(1)
+} else {
+    Duration::from_secs(5)
+};
+/// Кто-то из имён ответил — остальных ждём ещё столько, а не весь [`KNOCK_TIME`].
+const KNOCK_GRACE: Duration = if cfg!(test) {
+    Duration::from_millis(300)
+} else {
+    Duration::from_secs(1)
+};
+/// Переменные окружения с прокси: путь «напрямую» их не подхватывает.
+const PROXY_VARS: &[&str] = &[
+    "HTTPS_PROXY",
+    "HTTP_PROXY",
+    "https_proxy",
+    "http_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+];
 /// Сколько ждать ответа `api.cloudflareclient.com`, пока ищем путь к нему.
 const SEARCH_TIME: Duration = Duration::from_secs(8);
 /// Что запрашиваем, пока ищем путь: корень API отвечает 404 — значит, путь есть.
@@ -365,6 +410,137 @@ fn remember_strategy(root: &Path, name: &str) {
         let _ = fs::write(&path, name);
         eprintln!("warp: стратегия {name} запомнена");
     }
+}
+
+/// Каким путём usque идёт к endpoint WARP.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Way {
+    /// HTTP/2 (TCP 443) сам, без релея: от DPI спасает только имя.
+    Direct,
+    /// HTTP/2 через DPI-релей: ciadpi или TLS-split.
+    Relay,
+    /// HTTP/3 (QUIC, UDP 443).
+    Quic,
+}
+
+impl Way {
+    /// Слово в `warp/tunnel`.
+    fn key(self) -> &'static str {
+        match self {
+            Self::Direct => "direct",
+            Self::Relay => "relay",
+            Self::Quic => "quic",
+        }
+    }
+
+    fn from_key(key: &str) -> Option<Self> {
+        [Self::Direct, Self::Relay, Self::Quic]
+            .into_iter()
+            .find(|w| w.key() == key)
+    }
+}
+
+/// Где помним путь, которым туннель прошёл проверку: `direct www.google.com`.
+fn saved_path(root: &Path) -> PathBuf {
+    dir(root).join("tunnel")
+}
+
+fn read_path(root: &Path) -> Option<(Way, String)> {
+    let text = fs::read_to_string(saved_path(root)).ok()?;
+    let (way, name) = text.trim().split_once(' ')?;
+    let name = name.trim();
+    let way = Way::from_key(way)?;
+    valid_name(name).then(|| (way, name.to_string()))
+}
+
+fn remember_path(root: &Path, way: Way, name: &str) {
+    let line = format!("{} {name}", way.key());
+    let path = saved_path(root);
+    if fs::read_to_string(&path).unwrap_or_default().trim() != line {
+        let _ = fs::write(&path, &line);
+        eprintln!("warp: путь запомнен: {line}");
+    }
+}
+
+/// Имя хоста для `-s`: из файла профиля или переменной окружения, поэтому строго.
+fn valid_name(name: &str) -> bool {
+    (1..=253).contains(&name.len())
+        && !name.starts_with(['-', '.'])
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+}
+
+/// Разом стучимся к endpoint с каждым именем ClientHello, как у usque. Ответившие —
+/// по порядку `names`: их и пробуем напрямую. Имя глушат — ответа нет вовсе, и ждать
+/// по 20 с на каждом, как usque, незачем. Кто-то ответил — остальных ждём ещё
+/// [`KNOCK_GRACE`], а не до конца: заглушённое имя молчит все [`KNOCK_TIME`].
+fn check_names(endpoint: SocketAddr, names: &[String]) -> Vec<String> {
+    eprintln!(
+        "warp: проверяю имена для endpoint {endpoint} — {} разом",
+        names.len()
+    );
+    let started = Instant::now();
+    let (tx, rx) = std::sync::mpsc::channel();
+    for (i, name) in names.iter().enumerate() {
+        let (tx, name) = (tx.clone(), name.clone());
+        let failed = tx.clone();
+        if let Err(err) = thread::Builder::new()
+            .name("axiom-warp-knock".into())
+            .spawn(move || {
+                let _ = tx.send((i, dpi::knock(endpoint, &name, KNOCK_TIME)));
+            })
+        {
+            let _ = failed.send((i, dpi::Knock::Closed(err.to_string())));
+        }
+    }
+    drop(tx);
+    let mut knocks: Vec<Option<dpi::Knock>> = names.iter().map(|_| None).collect();
+    let mut answered: Option<Instant> = None;
+    while knocks.iter().any(Option::is_none) {
+        let until = answered.map_or(started + KNOCK_TIME + Duration::from_millis(500), |at| {
+            at + KNOCK_GRACE
+        });
+        let Ok((i, knock)) = rx.recv_timeout(until.saturating_duration_since(Instant::now()))
+        else {
+            break;
+        };
+        if answered.is_none() && matches!(knock, dpi::Knock::Answer { .. }) {
+            answered = Some(Instant::now());
+        }
+        if let Some(slot) = knocks.get_mut(i) {
+            *slot = Some(knock);
+        }
+    }
+    let mut found = Vec::new();
+    for (name, knock) in names.iter().zip(knocks) {
+        let note = match &knock {
+            Some(dpi::Knock::Answer {
+                alert: false,
+                after,
+            }) => {
+                format!("ответ за {:.2} с", after.as_secs_f32())
+            }
+            Some(dpi::Knock::Answer { alert: true, after }) => format!(
+                "TLS-alert за {:.2} с (сервер доступен)",
+                after.as_secs_f32()
+            ),
+            Some(dpi::Knock::Silent) => {
+                format!("тишина {} с — имя глушат по дороге", KNOCK_TIME.as_secs())
+            }
+            Some(dpi::Knock::Closed(err)) => format!("обрыв: {err}"),
+            Some(dpi::Knock::NoConnect(err)) => format!("TCP не открылся: {err}"),
+            None => format!(
+                "нет ответа за {:.1} с — не жду, другие ответили",
+                started.elapsed().as_secs_f32()
+            ),
+        };
+        eprintln!("warp: имя {name}: {note}");
+        if matches!(knock, Some(dpi::Knock::Answer { .. })) {
+            found.push(name.clone());
+        }
+    }
+    found
 }
 
 /// Запускает ciadpi со стратегией на случайном порту `127.0.0.1` и ждёт, пока он
@@ -1301,14 +1477,7 @@ fn register_once(
             .env("NO_PROXY", "");
     } else {
         // Напрямую — значит напрямую: чужой прокси из окружения не подхватываем.
-        for var in [
-            "HTTPS_PROXY",
-            "HTTP_PROXY",
-            "https_proxy",
-            "http_proxy",
-            "ALL_PROXY",
-            "all_proxy",
-        ] {
+        for var in PROXY_VARS {
             cmd.env_remove(var);
         }
     }
@@ -1462,10 +1631,14 @@ const LOG_LINES: usize = 400;
 /// В начале — сводка: система, версии, настройки, что лежит в `warp/`.
 pub fn log_text(root: &Path, ipv6: bool, state: &str) -> String {
     let saved = fs::read_to_string(saved_strategy(root)).unwrap_or_default();
+    let path = read_path(root).map_or_else(
+        || "—".to_string(),
+        |(way, name)| format!("{} {name}", way.key()),
+    );
     let mut out = format!(
         "Журнал WARP · Axiom {} · {} {}\n\
          состояние: {state} · IPv6 через WARP: {} · AXIOM_DPI: {}\n\
-         usque {VERSION}: {} · config.json: {} · ciadpi {CIADPI_VERSION}: {} · стратегия: {}\n\n",
+         usque {VERSION}: {} · config.json: {} · ciadpi {CIADPI_VERSION}: {} · стратегия: {} · путь: {path}\n\n",
         crate::update::current_string(),
         std::env::consts::OS,
         std::env::consts::ARCH,
@@ -1521,6 +1694,9 @@ pub fn log_text(root: &Path, ipv6: bool, state: &str) -> String {
 const PROBE_BYTES: usize = 256 * 1024;
 const PROBE_URL: &str = "https://speed.cloudflare.com/__down?bytes=262144";
 const PROBE_TIMEOUT: &str = "25";
+/// Данные стоят дольше этого (меньше 1 КБ/с) — поток режут: проверка не ждёт все
+/// [`PROBE_TIMEOUT`]. Через рабочий туннель 256 КБ приходят за 1–2 с.
+const PROBE_STALL: &str = "8";
 
 /// Запущенный `usque socks`. Уничтожили — процесс остановлен.
 pub struct Sidecar {
@@ -1539,9 +1715,7 @@ impl Sidecar {
         ipv6: bool,
         notify: impl Fn(Tunnel) + Send + Sync + 'static,
     ) -> std::io::Result<Self> {
-        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
-            .local_addr()?
-            .port();
+        let port = socks_port()?;
         let upstream = Upstream {
             host: Ipv4Addr::LOCALHOST.to_string(),
             port,
@@ -1594,6 +1768,15 @@ impl Sidecar {
             child: Arc::clone(&child),
             dpi_url: dpi.as_ref().map(dpi::Proxy::url),
             engine,
+            endpoint: h2_endpoints(root)
+                .first()
+                .copied()
+                .unwrap_or_else(|| SocketAddr::from(([162, 159, 198, 2], 443))),
+            way: Way::Direct,
+            names: Vec::new(),
+            name: 0,
+            best: NAMES[0].to_string(),
+            foreign: 0,
             generation: Arc::new(AtomicU64::new(0)),
             probe: Arc::new(Mutex::new(Probe::Waiting)),
             notify: Arc::new(notify),
@@ -1625,6 +1808,37 @@ impl Drop for Sidecar {
         }
         eprintln!("warp: выключен");
     }
+}
+
+/// Порт для `usque socks`: свободный и для TCP, и для UDP — usque занимает оба.
+/// Windows с Hyper-V/WSL резервирует под TCP и под UDP разные диапазоны по 100
+/// портов, а свободные порты раздаёт почти подряд: порт от `TcpListener` мог быть
+/// закрыт для UDP, и usque падал на каждом перезапуске (`listen udp …: bind:
+/// forbidden`, #89). Случайный порт из динамических не застревает внутри такого
+/// диапазона, а оба `bind` проверяют, что он открыт.
+fn socks_port() -> std::io::Result<u16> {
+    use std::hash::{BuildHasher, Hasher};
+    let mut last = None;
+    for i in 0..256u32 {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u32(i);
+        let port = 49152 + u16::try_from(h.finish() % 16384).unwrap_or(0);
+        let udp = match std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, port)) {
+            Ok(udp) => udp,
+            Err(err) => {
+                last = Some(err);
+                continue;
+            }
+        };
+        match TcpListener::bind((Ipv4Addr::LOCALHOST, port)) {
+            Ok(_) => {
+                drop(udp);
+                return Ok(port);
+            }
+            Err(err) => last = Some(err),
+        }
+    }
+    Err(last.unwrap_or_else(|| std::io::Error::other("нет свободного порта для TCP и UDP")))
 }
 
 /// Случайная строка для логина и пароля SOCKS5 к своему `usque`.
@@ -1671,6 +1885,17 @@ struct Run {
     dpi_url: Option<String>,
     /// ciadpi, если он есть; живёт в этом потоке и умирает с ним.
     engine: Option<Engine>,
+    /// Endpoint WARP для HTTP/2 (`endpoint_h2_v4:443`): к нему стучимся с именами.
+    endpoint: SocketAddr,
+    /// Каким путём идём сейчас.
+    way: Way,
+    /// Имена, на которые endpoint ответил, — для пути напрямую; `name` — текущее.
+    names: Vec<String>,
+    name: usize,
+    /// Имя для обхода через ciadpi: запомненное или первое ответившее.
+    best: String,
+    /// Сколько раз напрямую endpoint ответил чужим сертификатом (x509).
+    foreign: u32,
     /// Номер запуска usque: проверка прежнего запуска не трогает новый.
     generation: Arc<AtomicU64>,
     probe: Arc<Mutex<Probe>>,
@@ -1688,40 +1913,23 @@ impl Run {
     fn supervise(mut self) {
         let notify = Arc::clone(&self.notify);
         let notify: &dyn Fn(Tunnel) = &*notify;
-        if let Some(engine) = &mut self.engine
-            && !engine.start()
-        {
-            // Не поднялся с этой стратегией — попробуем следующие.
-            let mut ok = false;
-            for _ in 1..STRATEGIES.len() {
-                if engine.rotate() && lock(&engine.slot).is_some() {
-                    ok = true;
-                    break;
-                }
-            }
-            if !ok {
-                eprintln!("warp: ciadpi не запускается — остаётся TLS-split релея");
-                self.engine = None;
-            }
-        }
-        // С DPI-релеем сначала HTTP/2: только этот путь можно обойти без root.
-        let mut http2 = self.dpi_url.is_some();
+        self.begin();
         let mut ipv6 = self.ipv6;
         let mut pause = Duration::from_secs(1);
-        // Пауза между путями: растёт с каждым полным кругом (QUIC ↔ HTTP/2), чтобы
-        // при глухой блокировке не перезапускать usque каждые пару секунд.
+        // Пауза между путями: растёт с каждым полным кругом, чтобы при глухой
+        // блокировке не перезапускать usque каждые пару секунд.
         let mut retry = Duration::from_secs(1);
         while !self.stopped() {
             notify(Tunnel::Connecting);
             let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
             *lock(&self.probe) = Probe::Waiting;
-            let Some(stderr) = self.spawn(http2, ipv6) else {
+            let Some(stderr) = self.spawn(ipv6) else {
                 notify(Tunnel::Down);
                 self.sleep(pause);
                 pause = (pause * 2).min(Duration::from_secs(30));
                 continue;
             };
-            let outcome = self.watch(stderr, notify, generation, http2);
+            let outcome = self.watch(stderr, notify, generation);
             if let Some(mut child) = lock(&self.child).take() {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -1732,7 +1940,9 @@ impl Run {
             if *lock(&self.probe) == Probe::Passed {
                 pause = Duration::from_secs(1);
                 retry = Duration::from_secs(1);
-                if http2 && let Some(engine) = &mut self.engine {
+                if self.way == Way::Relay
+                    && let Some(engine) = &mut self.engine
+                {
                     engine.remember();
                 }
             }
@@ -1744,13 +1954,13 @@ impl Run {
                         eprintln!(
                             "warp: с IPv6 данные через туннель не идут — до выключения WARP иду по IPv4"
                         );
-                    } else if self.next_path(&mut http2) {
+                    } else if self.next_path() {
                         retry = slower(retry);
                     }
                     self.sleep(retry);
                 }
                 Outcome::Failing => {
-                    if self.next_path(&mut http2) {
+                    if self.next_path() {
                         retry = slower(retry);
                     }
                     self.sleep(retry);
@@ -1771,28 +1981,168 @@ impl Run {
         }
     }
 
-    /// Другой путь: следующая стратегия ciadpi, а когда перепробованы все — QUIC
-    /// и обратно. `true` — сменился транспорт (пройден круг).
-    fn next_path(&mut self, http2: &mut bool) -> bool {
-        if *http2
-            && let Some(engine) = &mut self.engine
-            && engine.rotate()
-        {
-            return false;
+    /// С чего начать: с пути, которым данные прошли в прошлый раз, иначе — HTTP/2
+    /// напрямую с именем, на которое ответит endpoint.
+    fn begin(&mut self) {
+        let saved = read_path(&self.root);
+        if let Some(name) = forced_name() {
+            self.best = name;
+        } else if let Some((_, name)) = &saved {
+            self.best.clone_from(name);
         }
-        *http2 = !*http2;
-        eprintln!(
-            "warp: не подключается — пробую {}",
-            if *http2 {
-                "HTTP/2 (TCP, DPI-релей)"
-            } else {
-                "QUIC (UDP 443)"
-            }
-        );
-        true
+        match saved {
+            Some((Way::Relay, _)) if self.dpi_url.is_some() => self.enter(Way::Relay),
+            Some((Way::Quic, _)) => self.enter(Way::Quic),
+            _ => self.enter(Way::Direct),
+        }
     }
 
-    fn spawn(&self, http2: bool, ipv6: bool) -> Option<ChildStderr> {
+    /// Перейти на путь. Напрямую — сперва разом проверяем имена: не ответило ни одно
+    /// (endpoint закрыт целиком) — сразу дальше, к обходу DPI.
+    fn enter(&mut self, way: Way) {
+        match way {
+            Way::Direct => {
+                self.names = check_names(self.endpoint, &self.candidates());
+                self.name = 0;
+                self.foreign = 0;
+                if let Some(first) = self.names.first() {
+                    if !self.names.contains(&self.best) {
+                        self.best.clone_from(first);
+                    }
+                    self.way = Way::Direct;
+                    return;
+                }
+                let next = if self.dpi_url.is_some() {
+                    Way::Relay
+                } else {
+                    Way::Quic
+                };
+                eprintln!(
+                    "warp: endpoint не ответил ни на одно имя — иду {}",
+                    describe(next)
+                );
+                self.enter(next);
+            }
+            Way::Relay => {
+                self.way = Way::Relay;
+                self.ensure_engine();
+            }
+            Way::Quic => self.way = Way::Quic,
+        }
+    }
+
+    /// Имена для проверки: запомненное — первым, потом [`NAMES`].
+    /// `AXIOM_WARP_SNI` оставляет одно — для проверок у тестеров.
+    fn candidates(&self) -> Vec<String> {
+        if let Some(name) = forced_name() {
+            return vec![name];
+        }
+        let mut list = vec![self.best.clone()];
+        for name in NAMES {
+            if !list.iter().any(|n| n == name) {
+                list.push((*name).to_string());
+            }
+        }
+        list
+    }
+
+    /// Имя для текущего запуска usque.
+    fn sni(&self) -> &str {
+        match self.way {
+            Way::Direct => self.names.get(self.name).unwrap_or(&self.best),
+            Way::Relay => &self.best,
+            // QUIC-сервер на чужое имя отдаёт другой сертификат, и usque его не
+            // принимает (`x509: algorithm unimplemented`, 09.12.2026): только родное.
+            Way::Quic => MASQUE_SNI,
+        }
+    }
+
+    /// VPN в режиме TUN (Clash, mihomo) читает имя из ClientHello и ведёт соединение
+    /// на настоящий сайт с этим именем: endpoint «отвечает» чужим сертификатом. Тогда
+    /// чужие имена бесполезны, и следующим пробуем родное имя WARP — его маршрут
+    /// решают правила самого VPN (через прокси он и пропустит WARP).
+    fn native_if_rerouted(&mut self) {
+        if self.foreign < 2 || self.best == MASQUE_SNI {
+            return;
+        }
+        eprintln!(
+            "warp: вместо endpoint WARP отвечают чужие сертификаты (уже {} раза): похоже, VPN в режиме TUN уводит соединение по имени на настоящий сайт — пробую родное имя WARP, его маршрут решают правила VPN",
+            self.foreign
+        );
+        if let Some(i) = self.names.iter().position(|n| n == MASQUE_SNI)
+            && i > self.name
+        {
+            self.names.remove(i);
+        }
+        if !self.names.iter().any(|n| n == MASQUE_SNI) {
+            self.names.insert(self.name + 1, MASQUE_SNI.to_string());
+        }
+        self.best = MASQUE_SNI.to_string();
+    }
+
+    /// ciadpi поднимаем, только когда дошли до обхода DPI.
+    fn ensure_engine(&mut self) {
+        let Some(engine) = &mut self.engine else {
+            return;
+        };
+        if lock(&engine.slot).is_some() || engine.start() {
+            return;
+        }
+        // Не поднялся с этой стратегией — попробуем следующие.
+        for _ in 1..STRATEGIES.len() {
+            if engine.rotate() && lock(&engine.slot).is_some() {
+                return;
+            }
+        }
+        eprintln!("warp: ciadpi не запускается — остаётся TLS-split релея");
+        self.engine = None;
+    }
+
+    /// Другой путь: следующее имя напрямую, потом стратегии ciadpi, потом QUIC и
+    /// снова проверка имён. `true` — сменился транспорт (пауза растёт).
+    fn next_path(&mut self) -> bool {
+        match self.way {
+            Way::Direct => {
+                self.native_if_rerouted();
+                if self.name + 1 < self.names.len() {
+                    self.name += 1;
+                    eprintln!(
+                        "warp: не подключается — пробую имя {}",
+                        self.names[self.name]
+                    );
+                    return false;
+                }
+                let next = if self.dpi_url.is_some() {
+                    Way::Relay
+                } else {
+                    Way::Quic
+                };
+                eprintln!(
+                    "warp: напрямую не вышло ни с одним именем — пробую {}",
+                    describe(next)
+                );
+                self.enter(next);
+                false
+            }
+            Way::Relay => {
+                if let Some(engine) = &mut self.engine
+                    && engine.rotate()
+                {
+                    return false;
+                }
+                eprintln!("warp: не подключается — пробую {}", describe(Way::Quic));
+                self.enter(Way::Quic);
+                true
+            }
+            Way::Quic => {
+                eprintln!("warp: не подключается — снова проверяю имена для HTTP/2 напрямую");
+                self.enter(Way::Direct);
+                true
+            }
+        }
+    }
+
+    fn spawn(&self, ipv6: bool) -> Option<ChildStderr> {
         let Some((user, pass)) = &self.upstream.auth else {
             return None;
         };
@@ -1804,27 +2154,44 @@ impl Run {
             .args(["-u", user, "-w", pass, "--always-reconnect"])
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
-        let mut via = "QUIC (UDP 443)".to_string();
-        if http2 {
-            via = "HTTP/2 напрямую".into();
-            if let Some(url) = &self.dpi_url {
+        let via = match (self.way, &self.dpi_url) {
+            (Way::Relay, Some(url)) => {
                 // usque (Go) читает HTTPS_PROXY/HTTP_PROXY; NO_PROXY очищаем,
                 // чтобы чужой NO_PROXY не увёл запрос мимо нашего релея.
                 cmd.env("HTTPS_PROXY", url)
                     .env("HTTP_PROXY", url)
-                    .env("NO_PROXY", "");
-                via = match &self.engine {
+                    .env("NO_PROXY", "")
+                    .arg("--http2");
+                match &self.engine {
                     Some(engine) => format!("HTTP/2 через ciadpi ({})", engine.name()),
                     None => "HTTP/2 через TLS-split релея".into(),
-                };
+                }
             }
-            cmd.arg("--http2");
-        }
+            (Way::Direct | Way::Relay, _) => {
+                // Напрямую — значит напрямую: чужой прокси из окружения не подхватываем.
+                for var in PROXY_VARS {
+                    cmd.env_remove(var);
+                }
+                // Для проверок на машине разработчика: пустить usque через свой прокси
+                // (например, мимо VPN в режиме TUN). В выпуске этого нет.
+                #[cfg(debug_assertions)]
+                if let Ok(url) = std::env::var("AXIOM_WARP_PROXY") {
+                    cmd.env("HTTPS_PROXY", &url)
+                        .env("HTTP_PROXY", &url)
+                        .env("NO_PROXY", "");
+                }
+                cmd.arg("--http2");
+                "HTTP/2 напрямую".into()
+            }
+            (Way::Quic, _) => "QUIC (UDP 443)".to_string(),
+        };
+        let sni = self.sni();
+        cmd.args(["-s", sni]);
         if !ipv6 {
             cmd.args(["-S", "-d", "9.9.9.9", "-d", "149.112.112.112"]);
         }
         eprintln!(
-            "warp: запускаю usque: {via}, IPv6 {}",
+            "warp: запускаю usque: {via}, имя {sni}, IPv6 {}",
             if ipv6 { "вкл" } else { "выкл" }
         );
         let mut child = match cmd.spawn() {
@@ -1848,13 +2215,7 @@ impl Run {
     }
 
     /// Читает журнал `usque`, пока тот жив.
-    fn watch(
-        &self,
-        stderr: ChildStderr,
-        notify: &dyn Fn(Tunnel),
-        generation: u64,
-        http2: bool,
-    ) -> Outcome {
+    fn watch(&mut self, stderr: ChildStderr, notify: &dyn Fn(Tunnel), generation: u64) -> Outcome {
         let mut fails = 0;
         let mut probing = false;
         for line in BufReader::new(stderr).lines() {
@@ -1872,19 +2233,30 @@ impl Run {
                 // Проверяем один раз на запуск: дальше usque переподключается сам.
                 if !probing {
                     probing = true;
-                    // Через ciadpi — запомнить стратегию, как только проверка пройдёт.
-                    let strategy = (self.dpi_url.is_some() && http2)
+                    // Как только проверка пройдёт — запомнить путь и стратегию ciadpi.
+                    let strategy = (self.way == Way::Relay && self.dpi_url.is_some())
                         .then(|| self.engine.as_ref().map(Engine::name))
                         .flatten();
-                    self.probe_later(generation, strategy);
+                    self.probe_later(generation, strategy, (self.way, self.sni().to_string()));
                 }
             } else if text.contains("Failed to connect tunnel")
                 || text.contains("Tunnel connection failed")
             {
                 fails += 1;
                 notify(Tunnel::Down);
-                if fails >= SWITCH_AFTER && !self.stopped() {
-                    eprintln!("warp: {fails} неудачи подряд");
+                // Чужой сертификат: по дороге соединение увели на другой сервер.
+                if self.way == Way::Direct && text.contains("x509:") {
+                    self.foreign += 1;
+                }
+                // Напрямую имя уже ответило на проверку: не подключился — значит, с
+                // этим именем не выйдет, ждать второй неудачи (ещё ~20 с) незачем.
+                let limit = if self.way == Way::Direct && *lock(&self.probe) != Probe::Passed {
+                    1
+                } else {
+                    SWITCH_AFTER
+                };
+                if fails >= limit && !self.stopped() {
+                    eprintln!("warp: неудач подряд: {fails}");
                     return Outcome::Failing;
                 }
             }
@@ -1898,7 +2270,13 @@ impl Run {
 
     /// Фоном скачивает через туннель [`PROBE_BYTES`]. Не вышло — убивает этот
     /// запуск usque, и `supervise` берёт другой путь.
-    fn probe_later(&self, generation: u64, strategy: Option<&'static str>) {
+    fn probe_later(
+        &self,
+        generation: u64,
+        strategy: Option<&'static str>,
+        (way, name): (Way, String),
+    ) {
+        let root = self.root.clone();
         let saved = saved_strategy(&self.root);
         let (upstream, stop, child) = (
             self.upstream.clone(),
@@ -1924,6 +2302,7 @@ impl Run {
                         eprintln!("warp: проверка туннеля пройдена: {text}");
                         *lock(&probe) = Probe::Passed;
                         notify(Tunnel::Up);
+                        remember_path(&root, way, &name);
                         if let Some(name) = strategy
                             && fs::read_to_string(&saved).unwrap_or_default().trim() != name
                         {
@@ -1952,6 +2331,23 @@ impl Run {
     }
 }
 
+/// Путь словами — для журнала.
+fn describe(way: Way) -> &'static str {
+    match way {
+        Way::Direct => "HTTP/2 напрямую",
+        Way::Relay => "HTTP/2 через обход DPI (ciadpi)",
+        Way::Quic => "QUIC (UDP 443)",
+    }
+}
+
+/// `AXIOM_WARP_SNI=<имя>` — ходить к endpoint только с этим именем.
+fn forced_name() -> Option<String> {
+    std::env::var("AXIOM_WARP_SNI")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| valid_name(v))
+}
+
 /// Следующая пауза между путями: вдвое дольше, не больше минуты.
 fn slower(retry: Duration) -> Duration {
     let next = (retry * 2).min(Duration::from_secs(60));
@@ -1975,6 +2371,7 @@ fn probe_tunnel(upstream: &Upstream) -> Result<String, String> {
     // видят все пользователи компьютера.
     let mut child = crate::update::curl()
         .args(["--fail", "--max-time", PROBE_TIMEOUT, "-K", "-"])
+        .args(["--speed-limit", "1024", "--speed-time", PROBE_STALL])
         .arg("--proxy")
         .arg(format!("socks5h://{}:{}", upstream.host, upstream.port))
         .arg(PROBE_URL)
@@ -2021,6 +2418,214 @@ fn probe_tunnel(upstream: &Upstream) -> Result<String, String> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn socks_port_is_free_for_tcp_and_udp() {
+        for _ in 0..200 {
+            let port = socks_port().unwrap();
+            let udp = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, port));
+            assert!(udp.is_ok(), "порт {port} закрыт для UDP: {udp:?}");
+            let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, port));
+            assert!(tcp.is_ok(), "порт {port} закрыт для TCP: {tcp:?}");
+        }
+    }
+
+    #[test]
+    fn names_are_valid_and_native_is_last() {
+        assert!(NAMES.iter().all(|n| valid_name(n)));
+        assert_eq!(NAMES.last(), Some(&MASQUE_SNI));
+        let mut sorted = NAMES.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), NAMES.len(), "имена повторяются");
+        for bad in [
+            "",
+            "-s",
+            ".com",
+            "a b",
+            "x;y",
+            "имя.рф",
+            "a
+b",
+        ] {
+            assert!(!valid_name(bad), "{bad:?}");
+        }
+    }
+
+    fn temp_root(name: &str) -> PathBuf {
+        let root =
+            std::env::temp_dir().join(format!("axiom-warp-path-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(dir(&root)).unwrap();
+        root
+    }
+
+    #[test]
+    fn tunnel_path_is_remembered() {
+        let root = temp_root("saved");
+        assert_eq!(read_path(&root), None);
+        remember_path(&root, Way::Direct, "vk.com");
+        assert_eq!(read_path(&root), Some((Way::Direct, "vk.com".into())));
+        remember_path(&root, Way::Relay, "www.google.com");
+        assert_eq!(
+            read_path(&root),
+            Some((Way::Relay, "www.google.com".into()))
+        );
+        for junk in ["", "relay", "tcp vk.com", "direct -s", "direct a b"] {
+            fs::write(saved_path(&root), junk).unwrap();
+            assert_eq!(read_path(&root), None, "{junk:?}");
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Поддельный endpoint WARP: отвечает рукопожатием только на имена из `ok`, на
+    /// остальные молчит — как провайдер, который глушит имя.
+    fn endpoint(ok: &'static [&'static str]) -> SocketAddr {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                thread::spawn(move || {
+                    let mut got = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    let mut sni = None;
+                    while sni.is_none() {
+                        match s.read(&mut buf) {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => got.extend_from_slice(&buf[..n]),
+                        }
+                        sni = dpi::sni_of(&got);
+                    }
+                    if sni.is_some_and(|n| ok.contains(&n.as_str())) {
+                        let _ = s.write_all(&[0x16, 3, 3, 0, 2, 2, 0]);
+                    }
+                    thread::sleep(Duration::from_secs(3));
+                });
+            }
+        });
+        addr
+    }
+
+    #[test]
+    fn name_check_keeps_answering_names_in_order() {
+        let addr = endpoint(&["vk.com", "mail.ru"]);
+        let names: Vec<String> = ["www.google.com", "vk.com", "bad.example", "mail.ru"]
+            .map(String::from)
+            .to_vec();
+        let started = Instant::now();
+        assert_eq!(check_names(addr, &names), ["vk.com", "mail.ru"]);
+        // Молчащие имена не задерживают: после первого ответа ждём лишь KNOCK_GRACE.
+        assert!(
+            started.elapsed() < KNOCK_TIME,
+            "ждали молчащие имена: {:?}",
+            started.elapsed()
+        );
+    }
+
+    fn test_run(root: &Path, endpoint: SocketAddr, relay: bool) -> Run {
+        Run {
+            root: root.to_path_buf(),
+            ipv6: false,
+            upstream: Upstream {
+                host: "127.0.0.1".into(),
+                port: 1,
+                auth: None,
+            },
+            stop: Arc::new(AtomicBool::new(false)),
+            child: Arc::new(Mutex::new(None)),
+            dpi_url: relay.then(|| "http://u:p@127.0.0.1:1".to_string()),
+            engine: None,
+            endpoint,
+            way: Way::Direct,
+            names: Vec::new(),
+            name: 0,
+            best: NAMES[0].to_string(),
+            foreign: 0,
+            generation: Arc::new(AtomicU64::new(0)),
+            probe: Arc::new(Mutex::new(Probe::Waiting)),
+            notify: Arc::new(|_| {}),
+        }
+    }
+
+    /// Порядок путей: ответившие имена напрямую → обход DPI → QUIC → снова имена.
+    #[test]
+    fn paths_go_names_then_relay_then_quic() {
+        let root = temp_root("ways");
+        let addr = endpoint(&["vk.com", "mail.ru"]);
+        let mut run = test_run(&root, addr, true);
+        run.begin();
+        assert_eq!(run.way, Way::Direct);
+        assert_eq!(run.names, ["vk.com", "mail.ru"]);
+        assert_eq!(run.sni(), "vk.com");
+        // Запомненное имя не ответило — для обхода DPI берём первое ответившее.
+        assert_eq!(run.best, "vk.com");
+        assert!(!run.next_path());
+        assert_eq!((run.way, run.sni()), (Way::Direct, "mail.ru"));
+        assert!(!run.next_path());
+        assert_eq!((run.way, run.sni()), (Way::Relay, "vk.com"));
+        // ciadpi нет: после TLS-split релея — QUIC, это смена транспорта.
+        assert!(run.next_path());
+        assert_eq!((run.way, run.sni()), (Way::Quic, MASQUE_SNI));
+        assert!(run.next_path());
+        assert_eq!((run.way, run.sni()), (Way::Direct, "vk.com"));
+
+        // Без релея (AXIOM_DPI=off) после имён — сразу QUIC.
+        let mut run = test_run(&root, addr, false);
+        run.begin();
+        run.next_path();
+        run.next_path();
+        assert_eq!(run.way, Way::Quic);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// VPN в режиме TUN уводит чужие имена на настоящие сайты — после двух чужих
+    /// сертификатов следующим идёт родное имя, и обход DPI берёт его же.
+    #[test]
+    fn rerouted_names_fall_back_to_native() {
+        let root = temp_root("tun");
+        let mut run = test_run(&root, endpoint(&["vk.com", "mail.ru", "github.com"]), true);
+        run.begin();
+        assert_eq!(run.names, ["github.com", "vk.com", "mail.ru"]);
+        run.foreign = 1;
+        run.next_path();
+        assert_eq!(run.sni(), "vk.com", "одного чужого сертификата мало");
+        run.foreign = 2;
+        run.next_path();
+        assert_eq!(run.sni(), MASQUE_SNI);
+        assert_eq!(run.names, ["github.com", "vk.com", MASQUE_SNI, "mail.ru"]);
+        run.next_path();
+        assert_eq!(run.sni(), "mail.ru");
+        run.next_path();
+        assert_eq!((run.way, run.sni()), (Way::Relay, MASQUE_SNI));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Endpoint не ответил ни на одно имя — проверка не задерживает: сразу обход DPI.
+    /// Запомненный путь — первым; запомненное имя проверяется первым.
+    #[test]
+    fn saved_path_and_dead_endpoint() {
+        let root = temp_root("dead");
+        let mut run = test_run(&root, endpoint(&[]), true);
+        run.begin();
+        assert_eq!((run.way, run.sni()), (Way::Relay, NAMES[0]));
+
+        remember_path(&root, Way::Quic, "github.com");
+        let mut run = test_run(&root, endpoint(&[]), true);
+        run.begin();
+        assert_eq!((run.way, run.sni()), (Way::Quic, MASQUE_SNI));
+        assert_eq!(
+            run.best, "github.com",
+            "для HTTP/2 запомненное имя остаётся"
+        );
+
+        remember_path(&root, Way::Direct, "mail.ru");
+        let mut run = test_run(&root, endpoint(&["vk.com", "mail.ru"]), true);
+        run.begin();
+        assert_eq!(run.candidates()[0], "mail.ru");
+        assert_eq!(run.names, ["mail.ru", "vk.com"]);
+        assert_eq!((run.way, run.sni()), (Way::Direct, "mail.ru"));
+        let _ = fs::remove_dir_all(&root);
+    }
 
     /// Zip из файлов: `(имя, данные, сжать ли deflate)`.
     fn make_zip(files: &[(&str, &[u8], bool)]) -> Vec<u8> {

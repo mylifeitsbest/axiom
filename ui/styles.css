@@ -86,6 +86,7 @@ input,textarea,select{font:inherit;color:inherit}
 .tab.in{animation:pop var(--d3) var(--sp) both}
 .tab.out{max-width:0!important;min-width:0!important;padding:0!important;opacity:0;transform:scale(.85);pointer-events:none}
 .tab.drag{z-index:2;background:var(--s2);box-shadow:var(--shadow);transition:none}
+.tab.drag.torn{opacity:.45;box-shadow:none}
 .tt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .favslot{display:contents}
 .fav{position:relative;width:16px;height:16px;border-radius:5px;display:grid;place-items:center;font-size:10px;font-weight:600;color:#fff;background:var(--f,var(--s3));flex:none;overflow:hidden;transition:filter var(--d3),opacity var(--d3)}

@@ -1,7 +1,7 @@
 'use strict';
-// Меню вкладки по правому клику: перезагрузить, дублировать, звук и громкость,
-// «не усыплять» (вкладку или весь её сайт), закрыть эту, другие или те, что справа,
-// и вернуть закрытую.
+// Меню вкладки по правому клику: перезагрузить, дублировать, перенести в новое окно,
+// звук и громкость, «не усыплять» (вкладку или весь её сайт), закрыть эту, другие или
+// те, что справа, и вернуть закрытую.
 // Правый клик по пустому месту панели — меню самой панели: перенести её к другому
 // краю окна, открыть раскладку, вернуть закрытую вкладку.
 // Отсюда уходят только команда и номер вкладки (и громкость): что можно сделать, решает Rust.
@@ -22,7 +22,7 @@ function createTabMenu(ax) {
   document.getElementById('app').append(menu);
 
   const COMMANDS = {
-    reload: 'reload_tab', duplicate: 'duplicate_tab', mute: 'toggle_mute', nosleep: 'toggle_no_sleep', sitesleep: 'toggle_site_no_sleep',
+    reload: 'reload_tab', duplicate: 'duplicate_tab', window: 'tab_to_window', mute: 'toggle_mute', nosleep: 'toggle_no_sleep', sitesleep: 'toggle_site_no_sleep',
     close: 'close_tab', others: 'close_other_tabs', right: 'close_tabs_right',
   };
   let tabId = null;
@@ -41,6 +41,7 @@ function createTabMenu(ax) {
       { a: 'bar-move', ic: down ? 'up' : 'down', t: down ? 'Перенести панель наверх' : 'Перенести панель вниз' },
       { a: 'bar-layout', ic: 'layout', t: 'Раскладка…' },
       { a: 'bar-tasks', ic: 'cpu', t: 'Диспетчер задач', k: 'Shift+Esc' },
+      { a: 'newwin', ic: 'popout', t: 'Новое окно', k: 'Ctrl+N' },
       null,
       { a: 'restore', ic: 'undo', t: 'Открыть закрытую вкладку', k: 'Ctrl+Shift+T', off: !ax.canRestore() },
     ];
@@ -57,6 +58,8 @@ function createTabMenu(ax) {
     return [
       { a: 'reload', ic: 'reload', t: 'Перезагрузить', k: 'Ctrl+R', off: !page },
       { a: 'duplicate', ic: 'copy', t: 'Дублировать' },
+      // Единственная вкладка и так одна в своём окне.
+      { a: 'window', ic: 'popout', t: 'Переместить в новое окно', off: tabs.length < 2 },
       { a: 'mute', ic: t.muted ? 'vol' : 'mute', t: t.muted ? 'Включить звук' : 'Выключить звук', k: 'Ctrl+M', off: !page },
       // Значение ползунка в ключ не входит: меню не перестраивается, пока его тянут.
       // У служебных вкладок (новая, настройки) страницы нет — и громкости тоже.
@@ -189,6 +192,7 @@ function createTabMenu(ax) {
     const id = tabId;
     close();
     if (a === 'restore') { ax.send({ cmd: 'restore_tab' }); return; }
+    if (a === 'newwin') { ax.send({ cmd: 'hotkey', action: 'new_window' }); return; }
     if (a.startsWith('bar-')) { ax.bar(a.slice(4)); return; }
     if (id != null && COMMANDS[a]) ax.send({ cmd: COMMANDS[a], id });
   }

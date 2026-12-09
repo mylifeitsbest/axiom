@@ -678,6 +678,15 @@
     }
   }
 
+  // Вкладку утащили из полосы дальше этого (px поперёк полосы) или за окно — она
+  // уходит в новое окно или в полосу другого окна Axiom (решает Rust по точке экрана).
+  const TEAR = 40;
+  function tornOut(ev, vertical) {
+    if (ev.clientX < 0 || ev.clientY < 0 || ev.clientX >= innerWidth || ev.clientY >= innerHeight) return true;
+    const r = $('#tablist').getBoundingClientRect();
+    return vertical ? ev.clientX < r.left - TEAR || ev.clientX > r.right + TEAR
+      : ev.clientY < r.top - TEAR || ev.clientY > r.bottom + TEAR;
+  }
   $('#tablist').addEventListener('pointerdown', (e) => {
     const el = e.target.closest('.tab');
     if (!el || el.classList.contains('out')) return;
@@ -688,26 +697,44 @@
     const onSound = !!e.target.closest('.ta');
     const vertical = app.dataset.layout === 'side';
     const start = vertical ? e.clientY : e.clientX;
+    const startCross = vertical ? e.clientX : e.clientY;
     let dragging = false;
+    let torn = false;
+    let last = e;
     el.setPointerCapture(e.pointerId);
     const move = (ev) => {
+      last = ev;
       const p = vertical ? ev.clientY : ev.clientX;
-      if (!dragging && !onClose && !onSound && Math.abs(p - start) > 5) { dragging = true; el.classList.add('drag'); }
+      const cross = vertical ? ev.clientX : ev.clientY;
+      if (!dragging && !onClose && !onSound && (Math.abs(p - start) > 5 || Math.abs(cross - startCross) > 5)) { dragging = true; el.classList.add('drag'); }
       if (!dragging) return;
+      torn = tornOut(ev, vertical);
+      el.classList.toggle('torn', torn);
+      if (torn) return;
       let before = null;
       for (const s of $$('.tab:not(.out)', $('#tablist'))) {
         if (s === el) continue;
         const r = s.getBoundingClientRect();
         if (p < (vertical ? r.top + r.height / 2 : r.left + r.width / 2)) { before = s; break; }
       }
-      if (before !== el.nextElementSibling && before !== el) flip(() => $('#tablist').insertBefore(el, before));
+      if (before !== el.nextElementSibling && before !== el) {
+        flip(() => $('#tablist').insertBefore(el, before));
+        // Переставленный узел теряет захват мыши: без него вкладку, которую сначала
+        // двигали по полосе, а потом утащили вниз, не отпустить.
+        try { el.setPointerCapture(ev.pointerId); } catch { /* кнопку уже отпустили */ }
+      }
     };
-    const up = () => {
+    const up = (ev) => {
       el.removeEventListener('pointermove', move);
       el.removeEventListener('pointerup', up);
       el.removeEventListener('pointercancel', up);
-      if (dragging) {
-        el.classList.remove('drag');
+      el.classList.toggle('torn', false);
+      if (dragging && torn && ev.type === 'pointerup') {
+        el.classList.toggle('drag', false);
+        // Точка — от угла этого окна, за его краем тоже: Rust переведёт её в экран.
+        send({ cmd: 'tear_tab', id, x: last.clientX, y: last.clientY });
+      } else if (dragging) {
+        el.classList.toggle('drag', false);
         const order = $$('.tab:not(.out)', $('#tablist')).map((x) => +x.dataset.id);
         send({ cmd: 'move_tab', id, to: order.indexOf(id) });
         isl.sync();
@@ -1281,6 +1308,7 @@
     if (c === 'Escape' && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) return 'task_manager';
     if (mod && e.shiftKey && c === 'KeyT') return 'restore_tab';
     if (mod && !e.shiftKey && c === 'KeyT') return 'new_tab';
+    if (mod && !e.shiftKey && c === 'KeyN') return 'new_window';
     if (mod && c === 'KeyW') return 'close_tab';
     if (mod && c === 'Tab') return e.shiftKey ? 'prev_tab' : 'next_tab';
     if (mod && c === 'KeyL') return 'focus_omnibox';
@@ -1651,6 +1679,17 @@
     tasks(m) { tk.onData(m); tmem.onData(m); },
     history_count(m) { hist.onCount(m); },
     bookmarks(m) { bm.onList(m); },
+    // Вкладку из другого окна отпустили над этим окном: её место в полосе — по точке.
+    tab_drop(m) {
+      const vertical = app.dataset.layout === 'side';
+      const p = vertical ? m.y : m.x;
+      const tabs = $$('.tab:not(.out)', $('#tablist'));
+      const to = tabs.filter((x) => {
+        const r = x.getBoundingClientRect();
+        return (vertical ? r.top + r.height / 2 : r.left + r.width / 2) < p;
+      }).length;
+      send({ cmd: 'adopt_tab', id: m.id, to });
+    },
   };
   window.axiom = Object.freeze({
     recv(msg) {

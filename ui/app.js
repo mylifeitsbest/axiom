@@ -789,7 +789,6 @@
     sug: { input: (el) => updateSug(el), key: (e) => onOmniKey(e), hide: () => hideSug() },
     openSettings(section) { dl.close(); upd.close(); panels.open(section); },
     openHistory: () => openHistory(),
-    toggleHelper() { dl.close(); upd.close(); toggleHelper(); },
     // «Часто посещаемые сайты» (Настройки → Раскладка): плитки из истории после закреплённых.
     frequent: () => B.newtab_frequent !== false,
     setFrequent(on) { B.newtab_frequent = !!on; saveSettings(true); panels.sync(); },
@@ -1433,8 +1432,6 @@
     }
     if (e.key === 'Escape' && dl.isOpen()) { e.preventDefault(); dl.close(); return; }
     if (e.key === 'Escape' && upd.isOpen()) { e.preventDefault(); upd.close(); return; }
-    // Esc в панели помощника закрывает только её, а не открытые за ней Настройки.
-    if (e.key === 'Escape' && hpOpen && $('#hpp').contains(document.activeElement)) { e.preventDefault(); toggleHelper(false); return; }
     if (e.key === 'Escape' && panels.isOpen() && document.activeElement !== inp) { e.preventDefault(); panels.close(); }
   }, true);
   function hotkey(a) {
@@ -1461,32 +1458,6 @@
   $('#extensionsBtn').addEventListener('click', () => openSettings('extensions'));
   $('#setBtn').addEventListener('click', () => { dl.close(); upd.close(); openSettings(); });
 
-  // ---------- помощник по настройкам: панель слева от страницы (ui/helper.js) ----------
-  // Как панель ИИ, только слева и без своего webview: чат — часть интерфейса,
-  // страница сужается (ResizeObserver на #content сообщит Rust новое место).
-  let hpOpen = false;
-  let hpTimer;
-  function toggleHelper(open = !hpOpen) {
-    if (open === hpOpen) return;
-    hpOpen = open;
-    clearTimeout(hpTimer);
-    app.classList.remove('hp-closing');
-    $('#ntHelp').classList.toggle('on', open);
-    $('#ntHelp').title = open ? 'Закрыть помощника' : 'Спросить про настройки своими словами';
-    if (open) {
-      const chat = panels.helperPanel($('#hppBody'));
-      app.classList.add('hp-open');
-      chat.opened();
-      return;
-    }
-    if (document.activeElement && $('#hpp').contains(document.activeElement)) document.activeElement.blur();
-    if (!speed()) { app.classList.remove('hp-open'); return; }
-    app.classList.add('hp-closing');
-    hpTimer = setTimeout(() => app.classList.remove('hp-open', 'hp-closing'), ms(320));
-  }
-  $('#hppClose').addEventListener('click', () => toggleHelper(false));
-  $('#hppSet').addEventListener('click', () => openSettings());
-
   // ---------- настройки и приветствие (ui/settings.js) ----------
   const panels = createPanels({
     get A() { return A; },
@@ -1508,7 +1479,6 @@
     closeSettings,
     openHistory: (own) => openHistory(null, own),
     openTasks: () => send({ cmd: 'open_tasks' }),
-    openSettings: (section) => openSettings(section),
     openDownloads: () => openDownloads(),
     applyAppearance,
     saveSettings,

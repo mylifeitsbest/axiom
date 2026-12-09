@@ -88,9 +88,3 @@
 .nt-hist:hover{background:var(--nt-field);box-shadow:var(--nt-field-sh);color:var(--t1)}
 .nt-hist:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 .nt-hist .i{width:15px;height:15px}
-/* Помощник по настройкам — в левом углу, напротив «Истории» (панель выезжает слева). */
-.nt-help{position:absolute;top:12px;left:12px;z-index:1;display:flex;align-items:center;gap:7px;height:30px;padding:0 12px 0 10px;border-radius:999px;color:var(--t3);font-size:12px;transition:background-color var(--d1),color var(--d1);animation:fade var(--d3) var(--e)}
-.nt-help:hover{background:var(--nt-field);box-shadow:var(--nt-field-sh);color:var(--t1)}
-.nt-help.on{color:var(--acc)}
-.nt-help:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
-.nt-help .i{width:15px;height:15px}

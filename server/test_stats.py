@@ -213,7 +213,11 @@ class Server(unittest.TestCase):
         page = self.request("GET", f"/d/{KEY}/beta")[1]
         self.assertIn("@one", page)
         self.assertNotIn(token, page)
+        tile = '<div class="l">Бетатестеры</div><div class="n">{}</div>'
+        self.assertIn(tile.format(0), self.request("GET", f"/d/{KEY}")[1])
         self.assertEqual(self.decide(self.beta_id("@one"), "approve"), 303)
+        # Пустили — на панели бетатестеров на одного больше.
+        self.assertIn(tile.format(1), self.request("GET", f"/d/{KEY}")[1])
         self.assertEqual(json.loads(self.request("POST", "/bs", {"t": token})[1]), {"status": "approved"})
         st, body, _ = self.request("GET", "/b/VERSION", headers=auth)
         self.assertEqual((st, body), (200, "0.6.3-beta.400\nabc\n"))
@@ -229,6 +233,7 @@ class Server(unittest.TestCase):
         # Отозвали — снова 403.
         self.assertEqual(self.decide(self.beta_id("@one"), "revoke"), 303)
         self.assertEqual(self.request("GET", "/b/VERSION", headers=auth)[0], 403)
+        self.assertIn(tile.format(0), self.request("GET", f"/d/{KEY}")[1])
 
     def test_former_tester_leaves_a_telegram_nick(self):
         token = secrets.token_hex(16)
@@ -860,28 +865,42 @@ class Online(unittest.TestCase):
         self.assertIn("<tr><td>0.6.3-beta.181</td><td>1</td><td>1</td></tr>", page)
         self.assertLess(page.index("0.6.3-beta.181</td>"), page.index("<td>0.6.3</td>"))
 
-    def test_beta_testers_are_counted_once_and_can_leave(self):
+    def test_beta_testers_are_the_approved_applications(self):
         stats.utcnow = lambda: self.NOW
-        beta = {"v": "0.6.3-beta.200", "os": "windows"}
-        # Двое давно в бете: d/w/m у них уже ушли, но бетатестерами они ещё не считались.
+        # Отметки «включил бету» остались от открытой беты — в счёт не идут.
         for os_ in ("windows", "linux"):
-            self.assertTrue(stats.record({**beta, "os": os_, "bd": True, "bw": True, "bm": True,
-                                          "bj": True}))
-        self.assertTrue(stats.record({**beta, "o": True}))  # тот же человек через час
-        # Третий включил бету на выпуске и тут же выключил.
-        self.assertTrue(stats.record({"v": "0.6.3", "os": "windows", "d": True, "bd": True,
-                                      "bw": True, "bm": True, "bj": True}))
-        self.assertTrue(stats.record({"v": "0.6.3", "os": "windows", "bl": True}))
-        # Флаг не true — не флаг.
-        self.assertTrue(stats.record({**beta, "bj": 1, "bd": "true"}))
+            self.assertTrue(stats.record({"v": "0.6.3-beta.200", "os": os_, "bd": True,
+                                          "bw": True, "bm": True, "bj": True}))
+        # Сейчас четверг 26 ноября 18:08 UTC: неделя — с 23-го, месяц — с 1-го.
+        apps = (("approved", "2026-11-26T17:40:00Z"),  # проверял бету сегодня
+                ("approved", "2026-11-26T00:00:00Z"),  # ровно в полночь — тоже сегодня
+                ("approved", "2026-11-23T09:00:00Z"),  # на этой неделе
+                ("approved", "2026-11-05T09:00:00Z"),  # в этом месяце
+                ("approved", "2026-10-31T23:59:59Z"),  # с прошлого месяца не заходил
+                ("approved", None),
+                ("pending", "2026-11-26T18:00:00Z"),
+                ("rejected", "2026-11-26T18:00:00Z"),
+                ("revoked", "2026-11-26T18:00:00Z"))
+        con = stats.db()
+        with con:
+            for i, (status, seen) in enumerate(apps):
+                con.execute(
+                    """INSERT INTO beta(key, at, v, os, contact, status, seen)
+                       VALUES(?, '2026-11-20T10:00:00Z', '0.6.3', 'windows', ?, ?, ?)""",
+                    (f"k{i}", f"@tester{i}", status, seen))
+        con.close()
         page = stats.dashboard()
-        self.assertIn('<div class="l">Бетатестеры</div><div class="n">2</div>', page)
-        self.assertIn("заходили сегодня 3, за неделю 3, за месяц 3", page)
+        self.assertIn('<div class="l">Бетатестеры</div><div class="n">6</div>', page)
+        self.assertIn("заходили сегодня 2, за неделю 3, за месяц 4", page)
+        self.assertIn("1 заявка ждёт решения</a>", page)
 
-    def test_more_left_than_joined_is_zero(self):
+    def test_no_applications_no_beta_testers(self):
         stats.utcnow = lambda: self.NOW
-        self.assertTrue(stats.record({"v": "0.6.3", "os": "windows", "bl": True}))
-        self.assertIn('<div class="l">Бетатестеры</div><div class="n">0</div>', stats.dashboard())
+        self.assertTrue(stats.record({"v": "0.6.3", "os": "windows", "bj": True, "bd": True}))
+        page = stats.dashboard()
+        self.assertIn('<div class="l">Бетатестеры</div><div class="n">0</div>', page)
+        self.assertIn("заходили сегодня 0, за неделю 0, за месяц 0</div>", page)
+        self.assertNotIn("решения</a>", page)
 
     def test_migration_copies_pings_to_online(self):
         con = stats.db()

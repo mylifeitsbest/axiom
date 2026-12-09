@@ -252,7 +252,7 @@
       $('#row2').after($('#bmbar'));
     }
     // Кнопки справа: «Обновить» и ответы — всегда первыми, остальные — в своём порядке.
-    const ACT = { dl: ['#dlBtn'], ext: ['#extensionActions', '#chromeExtensionInstall', '#extensionsBtn'], net: ['#netBtn'], ai: ['#aiBtn'], set: ['#hpBtn', '#setBtn'] };
+    const ACT = { dl: ['#dlBtn'], ext: ['#extensionActions', '#chromeExtensionInstall', '#extensionsBtn'], net: ['#netBtn'], ai: ['#aiBtn'], set: ['#setBtn'] };
     actsEl.append(...['#bivBtn', '#ansBtn', '#updBtn'].map((s) => $(s)), ...acts.flatMap((a) => ACT[a].map((s) => $(s))));
     queueLayout();
   }
@@ -789,6 +789,7 @@
     sug: { input: (el) => updateSug(el), key: (e) => onOmniKey(e), hide: () => hideSug() },
     openSettings(section) { dl.close(); upd.close(); panels.open(section); },
     openHistory: () => openHistory(),
+    toggleHelper() { dl.close(); upd.close(); toggleHelper(); },
     // «Часто посещаемые сайты» (Настройки → Раскладка): плитки из истории после закреплённых.
     frequent: () => B.newtab_frequent !== false,
     setFrequent(on) { B.newtab_frequent = !!on; saveSettings(true); panels.sync(); },
@@ -1470,8 +1471,8 @@
     hpOpen = open;
     clearTimeout(hpTimer);
     app.classList.remove('hp-closing');
-    $('#hpBtn').classList.toggle('on', open);
-    $('#hpBtn').title = open ? 'Закрыть помощника' : 'Помощник: спросить про настройки';
+    $('#ntHelp').classList.toggle('on', open);
+    $('#ntHelp').title = open ? 'Закрыть помощника' : 'Спросить про настройки своими словами';
     if (open) {
       const chat = panels.helperPanel($('#hppBody'));
       app.classList.add('hp-open');
@@ -1483,7 +1484,6 @@
     app.classList.add('hp-closing');
     hpTimer = setTimeout(() => app.classList.remove('hp-open', 'hp-closing'), ms(320));
   }
-  $('#hpBtn').addEventListener('click', () => { dl.close(); upd.close(); toggleHelper(); });
   $('#hppClose').addEventListener('click', () => toggleHelper(false));
   $('#hppSet').addEventListener('click', () => openSettings());
 

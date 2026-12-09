@@ -506,6 +506,17 @@ function createNewtab(ax) {
   histBtn.addEventListener('click', () => ax.openHistory());
   $('#newtab').append(histBtn);
 
+  // ---------- помощник по настройкам ----------
+  // В левом углу, напротив «Истории»: его панель выезжает слева. Других кнопок у помощника
+  // нет — только эта и раздел в Настройках.
+  const helpBtn = document.createElement('button');
+  helpBtn.className = 'nt-help';
+  helpBtn.id = 'ntHelp';
+  helpBtn.title = 'Спросить про настройки своими словами';
+  helpBtn.innerHTML = `${icon('chat')}<span>Помощник</span>`;
+  helpBtn.addEventListener('click', () => ax.toggleHelper());
+  $('#newtab').append(helpBtn);
+
   // ---------- пустой профиль ----------
   // Плиток нет, потому что пуста история. Если частые сайты выключили сами, профиль
   // не новый: перенос закладок и подсказки клавиш не предлагаем.

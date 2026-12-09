@@ -129,6 +129,7 @@ function createPanels(ax) {
   const { esc } = ax;
 
   const SECTIONS = [
+    { id: 'helper', icon: 'chat', title: 'Помощник', desc: 'Спросите своими словами — найду настройку, а простое поменяю сразу.' },
     { id: 'look', icon: 'palette', title: 'Внешний вид', desc: 'Тема, цвета и шрифт. Всё меняется сразу.' },
     { id: 'layout', icon: 'layout', title: 'Раскладка', desc: 'Где живут вкладки и сколько воздуха вокруг.' },
     { id: 'search', icon: 'sparkles', title: 'Поиск и ИИ', desc: 'Поисковая система и Google AI Mode.' },
@@ -160,7 +161,14 @@ function createPanels(ax) {
   const sheet = $('#sheet');
   const onb = $('#onb');
   let built = false;
-  let section = 'look';
+  let section = 'helper';
+  // Помощник: вопрос обычными словами — ответ с самой настройкой (ui/helper.js).
+  const helper = createHelper(ax, { sheet, sections: SECTIONS, show: (id) => show(id), open: (id) => ax.openSettings(id), sync: () => sync() });
+  // Панель помощника слева от страницы: ответы — копии строк листа, поэтому лист строится сразу.
+  function helperPanel(box) {
+    if (!built) build();
+    return helper.mount(box);
+  }
   // Перенос из браузеров: какой идёт сейчас и чем закончился каждый.
   let importState = { busy: '', res: {} };
   let onbPick = '';
@@ -436,6 +444,7 @@ function createPanels(ax) {
         </div>
         <div class="note">${icon('monitor')}<span id="sysNote"></span></div>
         <div class="about" data-kw="поддержать автора донат донейшен donationalerts помочь деньги спасибо задонатить"><span class="about-logo">${logoSvg(44, 'about')}</span><span class="about-t"><b>Axiom</b><small id="verNote"></small></span><button class="btn donate" data-act="donate" title="Axiom бесплатный. Нравится — поддержите автора на DonationAlerts">${icon('heart')}Поддержать автора</button></div>`,
+      helper: helper.sectionHtml(),
       keys: `<div class="card keys">${KEYS.map(([k, v]) => `<div class="krow"><span>${v}</span><span>${kbd(k)}</span></div>`).join('')}</div>`,
     };
 
@@ -449,11 +458,12 @@ function createPanels(ax) {
       </nav>
       <div class="sbody">
         <header class="shead"><span><h2 id="secTitle"></h2><p id="secDesc"></p></span><button class="ib" data-act="close" title="Закрыть (Esc)">${icon('x')}</button></header>
-        <div class="sscroll" id="sscroll">${SECTIONS.map((s) => `<section class="ssec" data-sec="${s.id}"><h3 class="ssec-t">${s.title}</h3>${S[s.id]}</section>`).join('')}
-          <div class="nothing" id="nothing">Ничего не нашлось</div></div>
+        <div class="sscroll" id="sscroll">${[...SECTIONS.slice(1), SECTIONS[0]].map((s) => `<section class="ssec" data-sec="${s.id}"><h3 class="ssec-t">${s.title}</h3>${S[s.id]}</section>`).join('')}
+          <div class="nothing" id="nothing">Ничего не нашлось. Нажмите Enter — помощник поищет по смыслу</div></div>
       </div></div>`;
     built = true;
     bindSheet();
+    helper.bind();
     show(section);
     sync();
   }
@@ -472,6 +482,7 @@ function createPanels(ax) {
     $('#sscroll').scrollTop = 0;
     if (s.id === 'extensions') syncExtensions(true);
     if (s.id === 'proxy') syncProxy(sheet);
+    if (s.id === 'helper') helper.opened();
   }
 
   // Поиск по настройкам: показываем подходящие строки из всех разделов.
@@ -485,8 +496,11 @@ function createPanels(ax) {
     // В data-kw — слова, которых нет в тексте строки, но которыми её ищут.
     const text = (r) => `${r.textContent} ${r.dataset.kw || ''}`.toLowerCase();
     $$('.ssec', sheet).forEach((sec) => {
+      // Ответы помощника — не настройки: при поиске их не видно.
+      if (sec.dataset.sec === 'helper') { sec.hidden = true; return; }
       let hit = false;
-      $$('.srow,.krow,.about', sec).forEach((r) => { const m = text(r).includes(q); r.classList.toggle('miss', !m); hit ||= m && !r.hidden; });
+      // Кроме точного куска текста — по смыслу: «реклама», «тёмную тему», «вкладки сбоку».
+      $$('.srow,.krow,.about', sec).forEach((r) => { const m = text(r).includes(q) || helper.fits(r, q); r.classList.toggle('miss', !m); hit ||= m && !r.hidden; });
       $$('.card', sec).forEach((c) => c.classList.toggle('miss', !$$('.srow:not(.miss),.krow:not(.miss)', c).length && !c.textContent.toLowerCase().includes(q)));
       $$('h4,.lcards,.presets,.pvw,.note', sec).forEach((e) => e.classList.add('miss'));
       if (!hit && sec.querySelector('.hero-card')?.textContent.toLowerCase().includes(q)) { hit = true; sec.querySelector('.hero-card').classList.remove('miss'); }
@@ -532,6 +546,7 @@ function createPanels(ax) {
       ax.translate.syncSheet();
       ax.adblock.syncSheet();
       ax.perms.syncSheet();
+      helper.mirror();
     }
   }
 
@@ -1583,6 +1598,14 @@ function createPanels(ax) {
     bindBugFiles();
     sheet.addEventListener('keydown', (e) => {
       if (e.target.id === 'seCustomIn' && e.key === 'Enter') applyCustomSearch();
+      // Enter в «Найти настройку» — тот же вопрос помощнику.
+      if (e.target.id === 'setFind' && e.key === 'Enter' && e.target.value.trim()) {
+        const q = e.target.value;
+        e.target.value = '';
+        filter('');
+        show('helper');
+        helper.ask(q);
+      }
       if (e.target.id === 'pxIn' && e.key === 'Enter') applyProxy();
       if (e.target.id === 'bugText' && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) sendBug();
       if (e.target.id === 'uaCustomIn' && e.key === 'Enter') applyCustomAgent();
@@ -1702,7 +1725,7 @@ function createPanels(ax) {
     if (sheet.classList.contains('on')) return;
     sheet.classList.add('on');
     $('#setBtn').classList.add('on');
-    requestAnimationFrame(() => $('#setFind')?.focus({ preventScroll: true }));
+    requestAnimationFrame(() => (section === 'helper' ? $('#hpIn') : $('#setFind'))?.focus({ preventScroll: true }));
   }
   function drop() {
     sheet.inert = false;
@@ -1931,5 +1954,5 @@ function createPanels(ax) {
     return many;
   }
 
-  return { open, hide, leave, close, isOpen, sync, onProxy, onExtensions, openOnboarding, onImported, onInstalled, onSystem, importSoon, onReportInfo, onReported, onReportFile, onWallpaper, bugSoon };
+  return { open, hide, leave, close, isOpen, sync, helperPanel, onProxy, onExtensions, openOnboarding, onImported, onInstalled, onSystem, importSoon, onReportInfo, onReported, onReportFile, onWallpaper, bugSoon };
 }

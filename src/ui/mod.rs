@@ -81,6 +81,11 @@ const ASSETS: &[Asset] = &[
         bytes: include_bytes!("../../ui/settings.js"),
     },
     Asset {
+        path: "/helper.js",
+        mime: "text/javascript; charset=utf-8",
+        bytes: include_bytes!("../../ui/helper.js"),
+    },
+    Asset {
         path: "/downloads.js",
         mime: "text/javascript; charset=utf-8",
         bytes: include_bytes!("../../ui/downloads.js"),

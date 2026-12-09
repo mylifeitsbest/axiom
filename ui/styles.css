@@ -1344,3 +1344,79 @@ button.trp-row .i{width:15px;height:15px;color:var(--t2)}
 .cps .cpick{position:relative}
 .cps .cp-x{position:absolute;right:-7px;top:-7px;width:18px;height:18px;border-radius:50%;background:var(--s2);box-shadow:0 0 0 2px var(--s1)}
 .cps .cp-x .i{width:10px;height:10px}
+
+/* ---------- помощник в настройках (ui/helper.js) ---------- */
+.ssec[data-sec=helper]:not([hidden]){display:flex;flex-direction:column;min-height:100%}
+.hp{display:flex;flex-direction:column;flex:1}
+.hp-log{flex:1;display:flex;flex-direction:column;gap:14px;padding:6px 0 18px}
+.hp-m{display:flex;flex-direction:column;gap:8px;animation:rise var(--d3) var(--e) both}
+.hp-m.me{align-items:flex-end}
+.hp-b{max-width:min(560px,86%);padding:10px 14px;border-radius:16px;line-height:1.5;user-select:text;overflow-wrap:anywhere}
+.hp-m.me .hp-b{background:var(--acc);color:var(--acc-fg);border-bottom-right-radius:6px}
+.hp-m.bot .hp-b{align-self:flex-start;background:color-mix(in oklab,var(--bg) 50%,var(--s1));color:var(--t1);border-bottom-left-radius:6px}
+.hp-b>small{display:block;margin-top:6px;color:var(--t3)}
+.hp-undo{display:flex;margin-top:8px;height:30px!important;padding:0 12px!important}
+.hp-typing{display:flex;gap:5px;padding:15px 16px}
+.hp-typing i{width:6px;height:6px;border-radius:50%;background:var(--t3);animation:pulse 1s ease-in-out infinite}
+.hp-typing i:nth-child(2){animation-delay:.15s}
+.hp-typing i:nth-child(3){animation-delay:.3s}
+.hp-card .card{margin:6px 0 0}
+.hp-block{margin-top:6px}
+.hp-where{display:flex;align-items:center;gap:6px;color:var(--t3);font-size:12px;margin-top:4px}
+.hp-where .i{width:14px;height:14px}
+.hp-where .lnk{margin-left:auto;font-size:12px}
+.hp-secs{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:8px}
+.hp-sec{display:flex;align-items:center;gap:12px;padding:12px 14px;border-radius:calc(var(--r) + 2px);background:color-mix(in oklab,var(--bg) 50%,var(--s1));text-align:left;transition:background-color var(--d1),transform var(--d1) var(--e)}
+.hp-sec:hover{background:var(--s2)}
+.hp-sec:active{transform:scale(.985)}
+.hp-sec>.i:first-child{color:var(--acc);flex:none}
+.hp-sec span{display:flex;flex-direction:column;gap:2px;flex:1;min-width:0}
+.hp-sec b{font-weight:500;color:var(--t1)}
+.hp-sec small{color:var(--t3);font-size:12px;line-height:1.35}
+.hp-sec>.i:last-child{width:16px;height:16px;color:var(--t3);flex:none}
+.hp-chips{display:flex;flex-wrap:wrap;gap:6px}
+.hp-chip{height:32px;padding:0 13px;border-radius:99px;background:var(--bg);color:var(--t2);box-shadow:inset 0 0 0 1px var(--line);transition:background-color var(--d1),color var(--d1),transform var(--d1) var(--e)}
+.hp-chip:hover{background:var(--s2);color:var(--t1)}
+.hp-chip:active{transform:scale(.97)}
+.hp-ask{position:sticky;bottom:0;display:flex;align-items:center;gap:8px;padding:10px 0 2px;background:var(--s1);z-index:1}
+.sheet .hp-ask input[type=text]{flex:1;height:44px;border-radius:22px;padding:0 18px}
+.hp-go{width:44px;height:44px;border-radius:50%;background:var(--acc);color:var(--acc-fg)}
+.hp-go:hover{background:color-mix(in oklab,var(--acc) 88%,var(--t1));color:var(--acc-fg)}
+.hp-flash{animation:hpFlash 2.4s var(--e)}
+@keyframes hpFlash{0%,40%{background:color-mix(in oklab,var(--acc) 16%,transparent);box-shadow:0 0 0 8px color-mix(in oklab,var(--acc) 16%,transparent);border-radius:8px}}
+
+/* Панель помощника слева от страницы: кнопка-«чат» на панели браузера. */
+.app{--hp-w:340px}
+.hpp{display:none;flex-direction:column;width:min(var(--hp-w),42vw);flex:none;margin-right:var(--gap);background:var(--s1);border-radius:var(--r);overflow:hidden;min-height:0}
+/* Без fill-mode: законченная анимация не должна висеть на панели — с ней круговой
+   переход смены темы и раскладки (view transition) иногда ронял процесс интерфейса. */
+.app.hp-open .hpp{display:flex;animation:slideL var(--d3) var(--e)}
+.app.hp-closing .hpp{animation:slideLOut var(--d2) var(--e) both;pointer-events:none}
+@keyframes slideL{from{opacity:0;transform:translateX(-18px)}}
+@keyframes slideLOut{to{opacity:0;transform:translateX(-18px)}}
+.hpp-head{display:flex;align-items:center;gap:7px;height:36px;padding:0 6px 0 12px;color:var(--t2);flex:none}
+.hpp-title{display:flex;align-items:center;gap:7px;color:var(--t1)}
+.hpp-title .i{color:var(--acc)}
+.hpp-body{flex:1;min-height:0;overflow:auto;padding:0 12px;display:flex;flex-direction:column}
+.hpp-body::-webkit-scrollbar{width:8px}
+.hpp-body::-webkit-scrollbar-thumb{background:var(--s3);border-radius:4px;border:2px solid var(--s1)}
+.hpp .hp{flex:1}
+.hpp .hp-log{gap:12px;padding-top:2px}
+.hpp .hp-b{max-width:92%;padding:9px 12px}
+.hpp .hp-ask{padding:8px 0 12px}
+.hpp .hp-ask input[type=text]{flex:1;min-width:0;height:40px;border:0;border-radius:20px;padding:0 16px;background:var(--bg);outline:0;box-shadow:inset 0 0 0 1px var(--line);user-select:text;transition:box-shadow var(--d1)}
+.hpp .hp-ask input[type=text]:focus{box-shadow:inset 0 0 0 2px var(--acc)}
+.hpp .hp-go{width:40px;height:40px}
+.hpp .card{padding:2px 14px}
+.hpp .srow{gap:12px;min-height:54px}
+.hpp .srow.col{gap:10px}
+.hpp .sl b{font-size:var(--fs)}
+.hpp select{height:34px;min-width:0;max-width:150px;background:var(--bg);border:0;border-radius:calc(var(--r)*.75);padding:0 8px;outline:0;box-shadow:inset 0 0 0 1px var(--line)}
+.hpp input[type=text]:not(.hp-in){height:34px;min-width:0;background:var(--bg);border:0;border-radius:calc(var(--r)*.75);padding:0 10px;outline:0;box-shadow:inset 0 0 0 1px var(--line)}
+.hpp .seg button{padding:0 10px}
+.hpp .lcards,.hpp .presets{grid-template-columns:repeat(2,1fr);gap:8px}
+.hpp .hp-secs{grid-template-columns:1fr}
+.hpp .krow{gap:10px}
+/* Лист настроек при открытой панели — справа от неё, а не поверх. */
+.app.hp-open:not(.hp-closing) .sheet{left:calc(var(--gap)*2 + min(var(--hp-w),42vw))}
+.app.hp-open:not(.hp-closing)[data-layout=side] .sheet{left:calc(var(--gap)*3 + var(--side-w) + min(var(--hp-w),42vw))}

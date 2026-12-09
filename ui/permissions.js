@@ -108,10 +108,15 @@ function createPermissions(ax) {
       ax.setOverlay('pmp', true);
     }
     placeBelowOmni(prompt, 380);
-    // Новые виды в том же окошке — снова пауза, чтобы их успели прочитать.
-    armedAt = performance.now() + ARM_MS;
+    // Новые виды в том же окошке — снова пауза, чтобы их успели прочитать. Считаем
+    // её с той минуты, когда окошко видно: пока под ним снимается страница, оно
+    // закрыто ею (до 1 с, если страница ещё грузится).
+    armedAt = Infinity;
     if (fresh) prompt.classList.add('arm');
-    setTimeout(() => prompt.classList.remove('arm'), ARM_MS);
+    ax.whenVisible(() => {
+      armedAt = performance.now() + ARM_MS;
+      setTimeout(() => prompt.classList.remove('arm'), ARM_MS);
+    });
   }
 
   function closePrompt() {

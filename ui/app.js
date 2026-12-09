@@ -155,7 +155,7 @@
   const xap = createAppLink({ esc, send, setOverlay });
   // ---------- разрешения сайтов (ui/permissions.js) ----------
   // Функции ниже объявлены через function: к первому вызову они уже есть.
-  const pm = createPermissions({ esc, send, setOverlay, isPage, toast: (t) => toast(t), activeTab: () => activeTab(), favHtml: (u) => favHtml(u), openSettings: (s) => openSettings(s) });
+  const pm = createPermissions({ esc, send, setOverlay, isPage, whenVisible: (cb) => snap.whenVisible(cb), toast: (t) => toast(t), activeTab: () => activeTab(), favHtml: (u) => favHtml(u), openSettings: (s) => openSettings(s) });
   // ---------- блокировка рекламы (ui/adblock.js) ----------
   const ab = createAdblock({ esc, send, isPage, activeTab: () => activeTab(), tabs: () => S.tabs, openSettings: (s) => openSettings(s), closeZoom: () => { zm.close(); wp.close(); } });
 

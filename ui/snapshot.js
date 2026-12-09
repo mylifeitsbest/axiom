@@ -9,8 +9,8 @@ function createSnapshot(ax) {
   const HOSTS = { page: '#content', ai: '#aiBody' };
   // Настройкам снимок не нужен: это отдельная вкладка, под ней страницы нет.
   const POPUPS = { sug: '#sug', dl: '#dlp', upd: '#upp', trp: '#trp', tabm: '#tabm', onb: '#onb' };
-  // Rust ждёт снимок 150 мс и наш ответ 250 мс — дольше окно не придерживаем.
-  const WAIT_LIMIT = 450;
+  // Rust ждёт снимок до 1 с (CAPTURE_LIMIT) и наш ответ 250 мс — дольше окно не придерживаем.
+  const WAIT_LIMIT = 1300;
   const shots = {};
   const held = new Set();
   let seq = 0;
@@ -18,6 +18,8 @@ function createSnapshot(ax) {
   let waiting = false;
   let waitTimer;
   let leftTimer;
+  // Кто ждёт, пока окно станет видно (см. whenVisible).
+  let onReveal = [];
 
   const frames = (n) => new Promise((done) => {
     const step = (i) => (i ? requestAnimationFrame(() => step(i - 1)) : done());
@@ -55,6 +57,14 @@ function createSnapshot(ax) {
     // Окно могли закрыть, пока анимация стояла: отменённые не запускаем заново.
     for (const a of held) if (a.playState === 'paused') a.play();
     held.clear();
+    const ready = onReveal;
+    onReveal = [];
+    for (const cb of ready) cb();
+  }
+  // Окно интерфейса видно, только когда страница спрятана: до этого оно под ней,
+  // и щелчки достаются странице. `cb` — сразу или когда страница уйдёт.
+  function whenVisible(cb) {
+    if (waiting) onReveal.push(cb); else cb();
   }
 
   function onMessage(m) {
@@ -125,5 +135,5 @@ function createSnapshot(ax) {
   const ro = new ResizeObserver(() => { for (const k of Object.keys(shots)) place(k); });
   for (const sel of Object.values(HOSTS)) ro.observe(document.querySelector(sel));
 
-  return { opening, closing, onMessage, sync };
+  return { opening, closing, onMessage, sync, whenVisible };
 }

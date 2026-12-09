@@ -10,6 +10,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 
@@ -21,6 +22,9 @@ pub const UPDATE_EVERY: Duration = Duration::from_secs(4 * 24 * 60 * 60);
 const MAX_SIZE: u64 = 16 << 20;
 /// Меньше правил — не список, а страница ошибки или обрезок.
 const MIN_RULES: usize = 1000;
+/// curl собран без zlib и не знает `--compressed` (встречается на Windows 10): тогда
+/// он не делает запрос вовсе — качаем без сжатия до конца работы Axiom.
+static NO_COMPRESSED: AtomicBool = AtomicBool::new(false);
 
 pub struct Source {
     /// Имя файла в профиле и в `assets/adblock`.
@@ -182,16 +186,12 @@ fn fetch(dir: &Path, source: &Source) -> Result<bool> {
     let mut last = None;
     for url in source.urls {
         let _ = fs::remove_file(&tmp);
-        let mut cmd = crate::update::curl();
-        cmd.args(["--fail", "--location", "--compressed", "--max-time", "180"])
-            .args(["--max-filesize", &MAX_SIZE.to_string()])
-            .arg("--output")
-            .arg(&tmp);
-        // Есть своя копия — сервер ответит 304 и ничего не пришлёт, если список тот же.
-        if path.exists() {
-            cmd.arg("--time-cond").arg(&path);
+        let mut out = download(url, &path, &tmp, !NO_COMPRESSED.load(Ordering::Relaxed))?;
+        if !out.status.success() && no_compressed(&String::from_utf8_lossy(&out.stderr)) {
+            NO_COMPRESSED.store(true, Ordering::Relaxed);
+            let _ = fs::remove_file(&tmp);
+            out = download(url, &path, &tmp, false)?;
         }
-        let out = cmd.arg(url).output().context("не удалось запустить curl")?;
         if !out.status.success() {
             last = Some(anyhow!(
                 "{url}: {}",
@@ -223,10 +223,46 @@ fn fetch(dir: &Path, source: &Source) -> Result<bool> {
     }
 }
 
+fn download(url: &str, path: &Path, tmp: &Path, compressed: bool) -> Result<std::process::Output> {
+    let mut cmd = crate::update::curl();
+    cmd.args(["--fail", "--location", "--max-time", "180"])
+        .args(["--max-filesize", &MAX_SIZE.to_string()])
+        .arg("--output")
+        .arg(tmp);
+    if compressed {
+        cmd.arg("--compressed");
+    }
+    // Есть своя копия — сервер ответит 304 и ничего не пришлёт, если список тот же.
+    if path.exists() {
+        cmd.arg("--time-cond").arg(path);
+    }
+    cmd.arg(url).output().context("не удалось запустить curl")
+}
+
+/// curl отказался от `--compressed`: «option --compressed: the installed libcurl
+/// version doesn't support this».
+fn no_compressed(stderr: &str) -> bool {
+    stderr.contains("--compressed")
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn curl_without_zlib_is_recognized() {
+        assert!(no_compressed(
+            "curl: option --compressed: the installed libcurl version doesn't support this
+curl: try 'curl --help' for more information"
+        ));
+        assert!(!no_compressed(
+            "curl: (28) Connection timed out after 15012 milliseconds"
+        ));
+        assert!(!no_compressed(
+            "curl: (22) The requested URL returned error: 404"
+        ));
+    }
 
     #[test]
     fn embedded_lists_unpack() {

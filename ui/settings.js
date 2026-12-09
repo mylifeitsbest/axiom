@@ -136,7 +136,7 @@ function createPanels(ax) {
     { id: 'memory', icon: 'cpu', title: 'Память', desc: 'Спящие вкладки не занимают ни мегабайта.' },
     { id: 'data', icon: 'database', title: 'Данные', desc: 'Закладки и история из Chrome, Edge, Firefox и других браузеров.' },
     { id: 'warp', icon: 'net', title: 'WARP', desc: 'Подключение вкладок через Cloudflare WARP.' },
-    { id: 'extensions', icon: 'puzzle', title: 'Расширения', desc: 'Установка и управление расширениями Chrome.' },
+    { id: 'extensions', icon: 'puzzle', title: 'Расширения', desc: 'Установка и управление расширениями Chrome и Firefox.' },
     { id: 'proxy', icon: 'net', title: 'Прокси', desc: 'WARP от Cloudflare или свой прокси. Включается щитом на панели.' },
     { id: 'security', icon: 'shield', title: 'Безопасность', desc: 'Блокировка рекламы и что сайтам можно: микрофон, камера, место, уведомления и запуск приложений.' },
     { id: 'system', icon: 'monitor', title: 'Система', desc: 'Установка, обновления и браузер по умолчанию.' },
@@ -299,6 +299,7 @@ function createPanels(ax) {
         <div id="extWindows" hidden>
           <div class="ext-nav">
             <button type="button" class="btn primary" data-act="extension-store">${icon('puzzle')} Открыть Chrome Web Store</button>
+            <button type="button" class="btn" data-act="extension-store-firefox">${icon('puzzle')} Открыть магазин Firefox</button>
           </div>
           <div class="ext-status" id="extStatus" role="status" hidden></div>
           <div id="extInstalled">
@@ -867,6 +868,9 @@ function createPanels(ax) {
       case 'warp-privacy': ax.send({ cmd: 'new_tab', input: 'https://www.cloudflare.com/application/privacypolicy/' }); break;
       case 'extension-store':
         ax.send({ cmd: 'new_tab', input: 'https://chromewebstore.google.com/category/extensions' });
+        break;
+      case 'extension-store-firefox':
+        ax.send({ cmd: 'new_tab', input: 'https://addons.mozilla.org/ru/firefox/extensions/' });
         break;
       case 'extension-load': {
         const input = $('#extFolder', sheet);

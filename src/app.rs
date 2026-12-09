@@ -567,11 +567,15 @@ impl App {
             #[cfg(windows)]
             UiCmd::ExtensionPopupClose => self.close_extension_popup(),
             #[cfg(windows)]
-            UiCmd::ExtensionLoad { folder } => {
-                self.run_extensions(extensions::Action::Load(folder.into(), None))
-            }
+            UiCmd::ExtensionLoad { folder } => self.run_extensions(extensions::Action::Load(
+                folder.into(),
+                None,
+                "WebView2 не загрузил расширение",
+            )),
             #[cfg(windows)]
             UiCmd::ExtensionInstall { id } => self.install_store_extension(id),
+            #[cfg(windows)]
+            UiCmd::FirefoxAddonInstall { slug } => self.install_firefox_addon(slug),
             #[cfg(windows)]
             UiCmd::ExtensionInstallConfirm { install } => self.confirm_store_extension(install),
             #[cfg(windows)]

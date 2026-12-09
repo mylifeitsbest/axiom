@@ -1354,7 +1354,8 @@
     if (openExtensionId && !event.target.closest('[data-extension-action]')) send({ cmd: 'extension_popup_close' });
   }, true);
 
-  // Кнопка браузера привязана к адресу карточки официального магазина.
+  // Кнопка браузера привязана к адресу карточки официального магазина:
+  // Chrome Web Store или магазина Firefox (addons.mozilla.org).
   let extensionInstallBusy = false;
   let knownExtensionIds = null;
   function chromeStoreId(raw) {
@@ -1364,21 +1365,39 @@
       return /^\/detail\/(?:[^/]+\/)?([a-p]{32})$/.exec(url.pathname)?.[1] || null;
     } catch { return null; }
   }
+  // Как addon_slug в src/app/extensions/firefox.rs: /ru/firefox/addon/<slug>/ (язык можно не указывать).
+  function firefoxAddonSlug(raw) {
+    try {
+      const url = new URL(raw);
+      if (url.origin !== 'https://addons.mozilla.org' || url.username || url.password) return null;
+      return /^\/(?:[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,4})?\/)?firefox\/addon\/([A-Za-z0-9._~@+%-]{1,200})\/?$/.exec(url.pathname)?.[1] || null;
+    } catch { return null; }
+  }
+  function storeInstall(raw) {
+    const id = chromeStoreId(raw);
+    if (id) return { cmd: 'extension_install', id };
+    const slug = firefoxAddonSlug(raw);
+    return slug ? { cmd: 'firefox_addon_install', slug } : null;
+  }
   function renderChromeInstall() {
     const button = $('#chromeExtensionInstall');
-    button.hidden = SYS.platform !== 'windows' || !chromeStoreId(activeTab()?.url);
+    button.hidden = SYS.platform !== 'windows' || !storeInstall(activeTab()?.url);
     button.disabled = extensionInstallBusy;
     button.classList.toggle('busy', extensionInstallBusy);
     $('#chromeExtensionLabel').textContent = extensionInstallBusy ? 'Загрузка…' : 'Установить в Axiom';
   }
   $('#chromeExtensionInstall').addEventListener('click', () => {
-    const id = chromeStoreId(activeTab()?.url);
-    if (id && !extensionInstallBusy) send({ cmd: 'extension_install', id });
+    const install = storeInstall(activeTab()?.url);
+    if (install && !extensionInstallBusy) send(install);
   });
 
   const extensionPrompt = $('#extensionPrompt');
   function openExtensionPrompt(info) {
     $('#extensionPromptName').textContent = info.name;
+    // Расширение для Firefox на API, которых в движке Chromium нет.
+    const unsupported = info.unsupported || [];
+    $('#extensionPromptUnsupported').textContent = unsupported.length ? `Не заработает в Axiom: ${unsupported.join(', ')}.` : '';
+    $('#extensionPromptUnsupported').hidden = !unsupported.length;
     const hosts = info.hosts || [];
     const permissions = info.permissions || [];
     const allSites = hosts.includes('<all_urls>') || hosts.includes('*://*/*');

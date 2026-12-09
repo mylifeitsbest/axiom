@@ -549,6 +549,7 @@ kbd{display:inline-grid;place-items:center;min-width:24px;height:22px;padding:0 
 .extension-prompt h2{margin:0 0 8px;font-size:1.35em}
 .extension-prompt p{overflow-wrap:anywhere}
 #extensionPromptName{margin:0 0 16px;font-weight:600}
+.extension-prompt-warn{margin:-6px 0 16px;padding:8px 10px;border-radius:calc(var(--r)*.7);background:color-mix(in oklab,#e5484d 11%,transparent);line-height:1.45}
 .extension-prompt details{font-size:.92em;color:var(--t2)}
 .extension-prompt summary{cursor:pointer}
 .extension-prompt-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}

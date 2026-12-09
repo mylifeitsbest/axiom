@@ -12,9 +12,9 @@ use sha2::{Digest, Sha256};
 use url::Url;
 
 const STORE_HOST: &str = "chromewebstore.google.com";
-const MAX_DOWNLOAD: u64 = 64 * 1024 * 1024;
+pub(super) const MAX_DOWNLOAD: u64 = 64 * 1024 * 1024;
 const MAX_UNPACKED: u64 = 256 * 1024 * 1024;
-const MAX_MANIFEST: u64 = 1024 * 1024;
+pub(super) const MAX_MANIFEST: u64 = 1024 * 1024;
 
 #[derive(Debug)]
 pub(crate) struct Package {
@@ -22,6 +22,8 @@ pub(crate) struct Package {
     folder: PathBuf,
     pub(super) id: String,
     pub(super) info: Info,
+    /// Начало сообщения, если WebView2 не загрузит расширение.
+    pub(super) failure: &'static str,
 }
 
 #[derive(Debug, Serialize)]
@@ -29,9 +31,30 @@ pub(crate) struct Info {
     pub(super) name: String,
     hosts: Vec<String>,
     permissions: Vec<String>,
+    /// Что не заработает в Axiom (расширения Firefox на API только Firefox).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) unsupported: Vec<String>,
 }
 
 impl Package {
+    /// `stage` — временная папка загрузки, в ней `extension` — готовые файлы;
+    /// `folder` — куда они переедут после «Установить».
+    pub(super) fn new(
+        stage: tempfile::TempDir,
+        folder: PathBuf,
+        id: String,
+        info: Info,
+        failure: &'static str,
+    ) -> Self {
+        Self {
+            stage,
+            folder,
+            id,
+            info,
+            failure,
+        }
+    }
+
     pub(super) fn commit(self) -> Result<PathBuf> {
         if !self.folder.join("manifest.json").is_file() {
             fs::rename(self.stage.path().join("extension"), &self.folder)
@@ -107,7 +130,7 @@ pub(super) fn prepare(root: &Path, id: String, chromium: u64) -> Result<Package>
     let bytes = read_bounded(&downloaded, MAX_DOWNLOAD)?;
     let (archive, developer) = super::crx::verified_archive(&bytes, &id)?;
     let extracted = stage.path().join("extension");
-    unpack(archive, &extracted).context("Не удалось распаковать расширение")?;
+    unpack(archive, &extracted, &["_metadata"]).context("Не удалось распаковать расширение")?;
 
     let manifest = extracted.join("manifest.json");
     let mut data = parse_manifest(&read_bounded(&manifest, MAX_MANIFEST)?)
@@ -122,15 +145,16 @@ pub(super) fn prepare(root: &Path, id: String, chromium: u64) -> Result<Package>
     fs::write(manifest, serde_json::to_vec(&data)?)?;
     let digest = format!("{:x}", Sha256::digest(archive));
     let folder = parent.join(digest);
-    Ok(Package {
+    Ok(Package::new(
         stage,
         folder,
         id,
         info,
-    })
+        "WebView2 не загрузил расширение",
+    ))
 }
 
-fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>> {
+pub(super) fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     File::open(path)?.take(limit + 1).read_to_end(&mut bytes)?;
     ensure!(
@@ -140,7 +164,7 @@ fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn describe(root: &Path, manifest: &Value, id: &str) -> Info {
+pub(super) fn describe(root: &Path, manifest: &Value, id: &str) -> Info {
     let raw = manifest["name"].as_str().unwrap_or(id);
     let name = match raw
         .strip_prefix("__MSG_")
@@ -155,13 +179,24 @@ fn describe(root: &Path, manifest: &Value, id: &str) -> Info {
             hosts.extend(strings(&script["matches"]));
         }
     }
+    // В Manifest V2 адреса сайтов перечислены вместе с остальными разрешениями.
+    let (sites, permissions): (Vec<_>, Vec<_>) = strings(&manifest["permissions"])
+        .into_iter()
+        .partition(|permission| is_host(permission));
+    hosts.extend(sites);
     hosts.sort_unstable();
     hosts.dedup();
     Info {
         name,
         hosts,
-        permissions: strings(&manifest["permissions"]),
+        permissions,
+        unsupported: Vec::new(),
     }
+}
+
+/// Разрешение — адрес сайтов (`<all_urls>`, `*://*/*`), а не API.
+pub(super) fn is_host(permission: &str) -> bool {
+    permission == "<all_urls>" || permission.contains("://")
 }
 
 fn strings(value: &Value) -> Vec<String> {
@@ -251,7 +286,9 @@ fn relaxed(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-fn unpack(bytes: &[u8], target: &Path) -> Result<()> {
+/// Распаковать zip в новую папку `target`. Папки верхнего уровня из `skip` (служебные
+/// файлы подписи магазина) пропускаются.
+pub(super) fn unpack(bytes: &[u8], target: &Path, skip: &[&str]) -> Result<()> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes))?;
     let mut remaining = MAX_UNPACKED;
     ensure!(archive.len() <= 16_384, "Слишком много файлов расширения");
@@ -267,8 +304,9 @@ fn unpack(bytes: &[u8], target: &Path) -> Result<()> {
                 && name.components().all(|c| matches!(c, Component::Normal(_))),
             "Недопустимый путь в архиве"
         );
-        // This is a Chromium Web Store verification file, reserved in unpacked packages.
-        if name.starts_with("_metadata") {
+        // Файлы проверки магазина: `_metadata` Chromium в распакованных расширениях не
+        // принимает, `META-INF` — подпись Mozilla, движку она не нужна.
+        if skip.iter().any(|folder| name.starts_with(folder)) {
             continue;
         }
         let path = target.join(name);

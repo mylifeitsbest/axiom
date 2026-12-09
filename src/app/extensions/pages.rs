@@ -44,12 +44,22 @@ impl Pages {
             .cloned()
             .or_else(|| self.persisted_folder(id))?;
         let manifest = read_manifest(&path.join("manifest.json"))?;
-        let popup = manifest["action"]["default_popup"]
-            .as_str()
-            .filter(|s| !s.is_empty());
+        // Кнопка расширения: `action` в Manifest V3, `browser_action` / `page_action` в V2.
+        let button = ["action", "browser_action", "page_action"]
+            .into_iter()
+            .map(|key| &manifest[key])
+            .find(|button| button.is_object())
+            .unwrap_or(&Value::Null);
+        let popup = button["default_popup"].as_str().filter(|s| !s.is_empty());
         let page = popup
             .or_else(|| {
                 manifest["side_panel"]["default_path"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+            })
+            // Боковая панель расширения для Firefox.
+            .or_else(|| {
+                manifest["sidebar_action"]["default_panel"]
                     .as_str()
                     .filter(|s| !s.is_empty())
             })
@@ -69,7 +79,7 @@ impl Pages {
         {
             return None;
         }
-        let icon = icon_path(&manifest["action"]["default_icon"])
+        let icon = icon_path(&button["default_icon"])
             .or_else(|| icon_path(&manifest["icons"]))
             .and_then(|icon| read_icon(&path, icon));
         Some(Interface {
@@ -122,12 +132,19 @@ impl Pages {
     }
 }
 
-/// Убрать из `extension-store/google` то, что WebView2 больше не грузит: расширения,
-/// которые удалили, прежние версии переустановленных и брошенные загрузки (Axiom
-/// закрыли, пока висел вопрос об установке). `keep` — установленные расширения и их
-/// папки; папку, про которую неизвестно, грузит ли её WebView2, не трогаем.
+/// Убрать из `extension-store/google` (Chrome Web Store) и `extension-store/mozilla`
+/// (магазин Firefox) то, что WebView2 больше не грузит: расширения, которые удалили,
+/// прежние версии переустановленных и брошенные загрузки (Axiom закрыли, пока висел
+/// вопрос об установке). `keep` — установленные расширения и их папки; папку, про которую
+/// неизвестно, грузит ли её WebView2, не трогаем.
 pub(super) fn sweep(managed: &Path, keep: &HashMap<String, Vec<PathBuf>>) {
-    let Ok(ids) = std::fs::read_dir(managed.join("google")) else {
+    for store in ["google", "mozilla"] {
+        sweep_store(&managed.join(store), keep);
+    }
+}
+
+fn sweep_store(store: &Path, keep: &HashMap<String, Vec<PathBuf>>) {
+    let Ok(ids) = std::fs::read_dir(store) else {
         return;
     };
     for dir in ids.flatten() {
@@ -183,10 +200,20 @@ fn read_icon(root: &Path, icon: &str) -> Option<String> {
         return None;
     }
     let bytes = read_bounded(&path, 128 * 1024)?;
-    if !bytes.starts_with(&[137, 80, 78, 71, 13, 10, 26, 10]) {
+    // Значок показывается картинкой (<img>): скрипты внутри SVG там не выполняются.
+    let kind = if bytes.starts_with(&[137, 80, 78, 71, 13, 10, 26, 10]) {
+        "png"
+    } else if icon.to_ascii_lowercase().ends_with(".svg")
+        && String::from_utf8_lossy(&bytes[..bytes.len().min(1024)]).contains("<svg")
+    {
+        "svg+xml"
+    } else {
         return None;
-    }
-    Some(format!("data:image/png;base64,{}", STANDARD.encode(bytes)))
+    };
+    Some(format!(
+        "data:image/{kind};base64,{}",
+        STANDARD.encode(bytes)
+    ))
 }
 
 fn read_json(path: &Path, max: u64) -> Option<Value> {
@@ -233,14 +260,23 @@ mod tests {
         let removed = dir("bbbb/v1")?;
         let unknown = dir("cccc/v1")?;
         let unknown_download = dir("cccc/download-2")?;
+        // Расширения из магазина Firefox лежат рядом, в `mozilla`.
+        let firefox = root.path().join("mozilla");
+        let firefox_current = firefox.join("dddd/new");
+        let firefox_removed = firefox.join("eeee/v1");
+        for path in [&firefox_current, &firefox_removed] {
+            fs::create_dir_all(path)?;
+        }
         let keep = HashMap::from([
             ("aaaa".to_string(), vec![current.canonicalize()?]),
             ("cccc".to_string(), Vec::new()),
+            ("dddd".to_string(), vec![firefox_current.canonicalize()?]),
         ]);
         sweep(root.path(), &keep);
         assert!(current.exists());
+        assert!(firefox_current.exists());
         assert!(unknown.exists(), "без известной папки ничего не удаляем");
-        for gone in [old, download, unknown_download, removed] {
+        for gone in [old, download, unknown_download, removed, firefox_removed] {
             assert!(!gone.exists(), "{}", gone.display());
         }
         assert!(!google.join("bbbb").exists());

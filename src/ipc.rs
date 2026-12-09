@@ -268,6 +268,11 @@ pub enum UiCmd {
     ExtensionInstall {
         id: String,
     },
+    /// «Установить в Axiom» на странице расширения в магазине Firefox.
+    #[cfg(windows)]
+    FirefoxAddonInstall {
+        slug: String,
+    },
     #[cfg(windows)]
     ExtensionInstallConfirm {
         install: bool,
@@ -690,6 +695,8 @@ fn validate(cmd: &UiCmd) -> Result<(), IpcError> {
         UiCmd::ExtensionToggle { id, .. }
         | UiCmd::ExtensionRemove { id }
         | UiCmd::ExtensionInstall { id } => short(id, 64, "extension id")?,
+        #[cfg(windows)]
+        UiCmd::FirefoxAddonInstall { slug } => short(slug, 256, "addon slug")?,
         UiCmd::SaveSettings { settings } => {
             let size = serde_json::to_string(&settings.appearance)?.len();
             if size > MAX_APPEARANCE {

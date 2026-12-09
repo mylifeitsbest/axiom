@@ -112,7 +112,11 @@ addEventListener('DOMContentLoaded', () => {
     // body.scrollWidth добавил бы те же выступающие слои.
     if (!inFlow) right = Math.max(right, body.scrollWidth + box.left);
     const width = Math.ceil(right + Math.max(0, box.left));
-    const height = Math.ceil(Math.max(bottom, box.top + body.scrollHeight) + Math.max(0, box.top));
+    // scrollHeight не включает рамку body: без неё окно ниже на её толщину и
+    // появляются полосы прокрутки (у Dark Reader рамка 2 px).
+    const style = getComputedStyle(body);
+    const frame = (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.borderBottomWidth) || 0);
+    const height = Math.ceil(Math.max(bottom, box.top + body.scrollHeight + frame) + Math.max(0, box.top));
     const message = JSON.stringify([width, height]);
     if (previous !== message) {
       previous = message;

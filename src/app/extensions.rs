@@ -1,4 +1,5 @@
 mod crx;
+mod firefox;
 mod pages;
 pub(crate) mod popup;
 pub(crate) mod store;
@@ -63,7 +64,9 @@ pub(crate) struct Entry {
 pub(super) enum Action {
     List,
     Open(String, Option<popup::Request>),
-    Load(PathBuf, Option<String>),
+    /// Папка расширения, ожидаемый ID (установка из магазина) и начало сообщения,
+    /// если WebView2 расширение не загрузит.
+    Load(PathBuf, Option<String>, &'static str),
     Enable(String, bool),
     Remove(String),
 }
@@ -113,6 +116,36 @@ impl super::App {
         }
     }
 
+    /// «Установить в Axiom» на странице расширения в магазине Firefox.
+    pub(super) fn install_firefox_addon(&mut self, expected: String) {
+        if self.extensions_busy {
+            self.send(&ToUi::Toast {
+                text: "Дождитесь завершения операции с расширениями",
+            });
+            return;
+        }
+        let slug = self
+            .tabs
+            .active_tab()
+            .and_then(|tab| firefox::addon_slug(&tab.url));
+        let Some(slug) = slug.filter(|slug| slug == &expected) else {
+            return;
+        };
+        let root = self.paths.root.clone();
+        let events = self.events.clone();
+        self.extensions_busy = true;
+        self.send(&ToUi::ExtensionInstallState { busy: true });
+        if let Err(error) = std::thread::Builder::new()
+            .name("axiom-firefox-addons".into())
+            .spawn(move || {
+                let result = firefox::prepare(&root, slug);
+                let _ = events.send_event(UserEvent::Extensions(Event::StorePrepared(result)));
+            })
+        {
+            self.finish_store_install(Err(error.into()));
+        }
+    }
+
     pub(super) fn confirm_store_extension(&mut self, install: bool) {
         let Some(package) = self.extension_install.take() else {
             return;
@@ -123,9 +156,10 @@ impl super::App {
             return;
         }
         let id = package.id.clone();
+        let failure = package.failure;
         let result = package
             .commit()
-            .and_then(|path| self.start_extension_action(Action::Load(path, Some(id))));
+            .and_then(|path| self.start_extension_action(Action::Load(path, Some(id), failure)));
         if let Err(error) = result {
             self.finish_store_install(Err(error));
         }
@@ -382,7 +416,7 @@ fn start(
     let notify = move |event| {
         let _ = events.send_event(UserEvent::Extensions(event));
     };
-    if let Action::Load(path, expected_id) = action {
+    if let Action::Load(path, expected_id, failure) = action {
         ensure!(
             path.is_absolute() && path.join("manifest.json").is_file(),
             "Укажите полный путь к папке с manifest.json"
@@ -391,17 +425,15 @@ fn start(
         let done = ProfileAddBrowserExtensionCompletedHandler::create(Box::new(
             move |result, extension| {
                 let store = expected_id.is_some();
-                let result = result
-                    .context("WebView2 не загрузил расширение")
-                    .and_then(|()| {
-                        let extension = extension.context("WebView2 не вернул расширение")?;
-                        let actual = id(&extension)?;
-                        ensure!(
-                            expected_id.is_none_or(|expected| actual == expected),
-                            "WebView2 изменил идентификатор расширения"
-                        );
-                        Ok((actual, load_path))
-                    });
+                let result = result.context(failure).and_then(|()| {
+                    let extension = extension.context("WebView2 не вернул расширение")?;
+                    let actual = id(&extension)?;
+                    ensure!(
+                        expected_id.is_none_or(|expected| actual == expected),
+                        "WebView2 изменил идентификатор расширения"
+                    );
+                    Ok((actual, load_path))
+                });
                 notify(Event::Loaded { result, store });
                 Ok(())
             },

@@ -80,6 +80,10 @@ function createPermissions(ax) {
 
   // ---------- окошко «Сайт хочет…» ----------
   const isOpen = () => prompt.classList.contains('on');
+  // Щелчок мимо окошка и Esc — ответ «не сейчас», только когда окошко уже видно и
+  // кнопки ожили: до этого щелчок начат ради страницы или адресной строки, и сайт,
+  // спросивший при загрузке, получил бы отказ, которого человек не давал.
+  const answerable = () => isOpen() && performance.now() >= armedAt;
 
   function renderPrompt() {
     const kinds = sortKinds(req.kinds);
@@ -227,12 +231,12 @@ function createPermissions(ax) {
   document.addEventListener('mousedown', (e) => {
     if (cardOpen() && !e.target.closest('#pmc') && !e.target.closest('#omniIc')) closeCard();
     // Переход на другую вкладку вопрос не отклоняет: Rust спрячет окошко и покажет снова,
-    // когда вернётесь. Клик по странице — «не сейчас».
-    if (isOpen() && !e.target.closest('#pmp, #tabs, #side')) answer('dismiss');
+    // когда вернётесь. Клик по странице — «не сейчас» (если окошко уже успели увидеть).
+    if (answerable() && !e.target.closest('#pmp, #tabs, #side')) answer('dismiss');
   }, true);
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
-    if (isOpen()) { e.preventDefault(); e.stopImmediatePropagation(); answer('dismiss'); }
+    if (answerable()) { e.preventDefault(); e.stopImmediatePropagation(); answer('dismiss'); }
     else if (cardOpen()) { e.preventDefault(); e.stopImmediatePropagation(); closeCard(); }
   }, true);
   const follow = () => requestAnimationFrame(() => {

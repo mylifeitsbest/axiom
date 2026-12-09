@@ -29,8 +29,9 @@
                         больше — самые старые файлы удаляются, отчёты остаются
   AXIOM_STATS_BETA      папка бета-сборок (по умолчанию beta рядом с базой)
   AXIOM_STATS_BETA_UPLOAD  ключ, с которым CI заливает бета-сборки. Без него — не заливает.
-  AXIOM_STATS_REPO      репозиторий, чьи скачивания с GitHub показывать (по умолчанию
-                        mylifeitsbest/axiom; пусто — не спрашивать GitHub)
+  AXIOM_STATS_REPO      репозиторий, чьи скачивания с GitHub показывать и чьи выпуски vX.Y.Z
+                        считать версиями Axiom (по умолчанию mylifeitsbest/axiom; пусто —
+                        не спрашивать GitHub)
 """
 
 import contextlib
@@ -266,6 +267,10 @@ def init():
         bcols = {r[1] for r in con.execute("PRAGMA table_info(beta)")}
         if "former" not in bcols:
             con.execute("ALTER TABLE beta ADD COLUMN former INTEGER NOT NULL DEFAULT 0")
+        # releases — выпуски Axiom (тег vX.Y.Z в REPO) и день выхода по UTC: по ним панель
+        # отличает отметки Axiom от чужих сборок (см. Ours). Сервер узнаёт их у GitHub
+        # вместе со скачиваниями и помнит, даже если GitHub потом не отвечает.
+        con.execute("CREATE TABLE IF NOT EXISTS releases(v TEXT PRIMARY KEY, day TEXT NOT NULL)")
     con.close()
 
 
@@ -722,7 +727,38 @@ def count_downloads(releases):
     return out
 
 
-def fetch_downloads():
+RELEASE_TAG_RE = re.compile(r"v(\d{1,4}\.\d{1,4}\.\d{1,4})")
+DAY_RE = re.compile(r"\d{4}-\d\d-\d\d")
+
+
+def release_days(releases):
+    """Выпуски Axiom из ответа GitHub: {"0.7.4": "2026-12-07"} — версия и день выхода (UTC).
+    Тег `beta` и черновики — не выпуски."""
+    out = {}
+    for rel in releases:
+        if not isinstance(rel, dict) or rel.get("draft"):
+            continue
+        tag, at = rel.get("tag_name"), rel.get("published_at")
+        m = RELEASE_TAG_RE.fullmatch(tag) if isinstance(tag, str) else None
+        if m and isinstance(at, str) and DAY_RE.match(at):
+            out[m[1]] = min(at[:10], out.get(m[1], at[:10]))
+    return out
+
+
+def save_releases(days):
+    """Запомнить выпуски. Удалённый с GitHub выпуск не забываем: его отметки — наши.
+    День выхода — самый ранний из виденных (выпуск могли пересоздать)."""
+    if not days:
+        return
+    con = db()
+    with con:
+        con.executemany(
+            """INSERT INTO releases(v, day) VALUES(?, ?)
+               ON CONFLICT(v) DO UPDATE SET day=MIN(day, excluded.day)""", days.items())
+    con.close()
+
+
+def fetch_releases():
     """Все релизы репозитория со счётчиками скачиваний (API GitHub, по 100 на страницу)."""
     releases = []
     for page in range(1, 11):
@@ -735,16 +771,18 @@ def fetch_downloads():
         releases += batch
         if len(batch) < 100:
             break
-    return count_downloads(releases)
+    return releases
 
 
 def downloads_loop():
     while True:
         try:
-            got = fetch_downloads()
+            releases = fetch_releases()
+            got = count_downloads(releases)
             got["at"] = utcnow()
             DOWNLOADS.clear()
             DOWNLOADS.update(got)
+            save_releases(release_days(releases))
         except Exception as err:  # нет сети, лимит GitHub — покажем прежнее число
             print(f"скачивания с GitHub не обновлены: {err}", file=sys.stderr, flush=True)
         time.sleep(DOWNLOADS_EVERY)
@@ -1011,6 +1049,56 @@ def shown_version(v):
     return SHOWN_AS.get(v, v)
 
 
+class Ours:
+    """Отметка Axiom или чужой сборки: ours(версия, день) → 1 или 0, вызывается из SQL.
+
+    Переименованные копии Axiom («Light Browser» и другие) оставили наш адрес статистики
+    и шлют сюда отметки со своими номерами: 0.8.0…0.8.7, когда у Axiom была 0.6.3,
+    и «0.7.1» за неделю до нашей 0.7.1. В базе всё как пришло, а на панели в счёт идут
+    только версии Axiom:
+    - выпуск X.Y.Z, если в REPO есть тег vX.Y.Z, — с дня его выхода;
+    - бета X.Y.Z-beta.N от такого выпуска, номер — не больше, чем у беты на сервере;
+    - версия беты, что лежит на сервере (VERSION от CI), и её беты: X.Y.Z берётся из
+      Cargo.toml, а его поднимают до выпуска (0.7.5-beta.247 вышла раньше 0.7.5). Так
+      готовящийся выпуск идёт в счёт сразу, не дожидаясь, пока сервер спросит GitHub.
+    Пока сервер не знает ни одного выпуска (GitHub ещё не ответил, REPO пуст), сравнивать
+    не с чем — в счёт идёт всё.
+    """
+
+    def __init__(self, con):
+        self.releases = dict(con.execute("SELECT v, day FROM releases"))
+        self.next, self.top = None, None
+        pub = beta_published()
+        if VERSION_RE.fullmatch(pub) and is_beta(pub):
+            self.next, _, n = pub.partition("-beta.")
+            self.top = int(n)
+
+    def __call__(self, v, day):
+        if not self.releases or v in SHOWN_AS:
+            return 1
+        if not isinstance(v, str) or not VERSION_RE.fullmatch(v):
+            return 0
+        base, _, n = v.partition("-beta.")
+        if n:
+            return int((base in self.releases or base == self.next)
+                       and (self.top is None or int(n) <= self.top))
+        if base in self.releases:
+            return int(isinstance(day, str) and day >= self.releases[base])
+        return int(base == self.next)
+
+
+def panel_db():
+    """Соединение для панели и проверка версий: в SQL есть ours(v, day) — см. Ours."""
+    con = db()
+    ours = Ours(con)
+    con.create_function("ours", 2, ours, deterministic=True)
+    return con, ours
+
+
+# Условие «отметка Axiom» для десятиминуток: день — начало ячейки.
+OURS_SLOT = "ours(v, substr(slot, 1, 10))"
+
+
 def online_now(con, now):
     """Сколько браузеров открыто: отметки «в счёт часа» за последние 60 минут.
 
@@ -1022,17 +1110,19 @@ def online_now(con, now):
     """
     start = now - timedelta(hours=1)
     edge = slot_key(start)
-    inside = q1(con, "SELECT SUM(online) FROM recent WHERE slot>?", (edge,))
-    at_edge = q1(con, "SELECT SUM(online) FROM recent WHERE slot=?", (edge,))
+    inside = q1(con, f"SELECT SUM(online) FROM recent WHERE slot>? AND {OURS_SLOT}", (edge,))
+    at_edge = q1(con, f"SELECT SUM(online) FROM recent WHERE slot=? AND {OURS_SLOT}", (edge,))
     slot = timedelta(minutes=SLOT_MIN)
     edge_end = start.replace(minute=start.minute // SLOT_MIN * SLOT_MIN,
                              second=0, microsecond=0) + slot
     n = round(inside + at_edge * ((edge_end - start) / slot))
-    return min(n, q1(con, "SELECT SUM(dau) FROM hits WHERE day=?", (day_key(now),)))
+    return min(n, q1(con, "SELECT SUM(dau) FROM hits WHERE day=? AND ours(v, day)",
+                     (day_key(now),)))
 
 
 def dashboard(nonce=""):
-    con = db()
+    # Чужие сборки не в счёт нигде на панели: каждое число — только по ours(v, day).
+    con, ours = panel_db()
     now = utcnow()
     t = day_key(now)
     d30 = day_key(now - timedelta(days=29))
@@ -1042,40 +1132,49 @@ def dashboard(nonce=""):
     week_start = day_key(now - timedelta(days=now.weekday()))
     month_start = now.strftime("%Y-%m-01")
 
+    def total(what, since=None, today=False):
+        """SUM(what) по отметкам Axiom: за всё время, с дня since или за сегодня."""
+        if today:
+            return q1(con, f"SELECT SUM({what}) FROM hits WHERE day=? AND ours(v, day)", (t,))
+        if since:
+            return q1(con, f"SELECT SUM({what}) FROM hits WHERE day>=? AND ours(v, day)", (since,))
+        return q1(con, f"SELECT SUM({what}) FROM hits WHERE ours(v, day)")
+
     s = {
         "now": now,
         "online": online_now(con, now),
-        "dau": q1(con, "SELECT SUM(dau) FROM hits WHERE day=?", (t,)),
-        "wau": q1(con, "SELECT SUM(wau) FROM hits WHERE day>=?", (week_start,)),
-        "mau": q1(con, "SELECT SUM(mau) FROM hits WHERE day>=?", (month_start,)),
-        "pings_today": q1(con, "SELECT SUM(pings) FROM hits WHERE day=?", (t,)),
-        "inst_today": q1(con, "SELECT SUM(installs) FROM hits WHERE day=?", (t,)),
-        "inst_all": q1(con, "SELECT SUM(installs) FROM hits"),
-        "upd_today": q1(con, "SELECT SUM(updates) FROM hits WHERE day=?", (t,)),
-        "upd_all": q1(con, "SELECT SUM(updates) FROM hits"),
-        "imp_today": q1(con, "SELECT SUM(imports) FROM hits WHERE day=?", (t,)),
-        "imp_all": q1(con, "SELECT SUM(imports + imports_old) FROM hits"),
-        "imp_old": q1(con, "SELECT SUM(imports_old) FROM hits"),
+        "dau": total("dau", today=True),
+        "wau": total("wau", week_start),
+        "mau": total("mau", month_start),
+        "pings_today": total("pings", today=True),
+        "inst_today": total("installs", today=True),
+        "inst_all": total("installs"),
+        "upd_today": total("updates", today=True),
+        "upd_all": total("updates"),
+        "imp_today": total("imports", today=True),
+        "imp_all": total("imports + imports_old"),
+        "imp_old": total("imports_old"),
         # Бетатестеры: сколько сейчас включили бету (стали минус вышли) и сколько
         # из них заходили сегодня, на этой неделе и в этом месяце.
-        "beta_all": max(0, q1(con, "SELECT SUM(beta_join) - SUM(beta_left) FROM hits")),
-        "beta_dau": q1(con, "SELECT SUM(beta_dau) FROM hits WHERE day=?", (t,)),
-        "beta_wau": q1(con, "SELECT SUM(beta_wau) FROM hits WHERE day>=?", (week_start,)),
-        "beta_mau": q1(con, "SELECT SUM(beta_mau) FROM hits WHERE day>=?", (month_start,)),
-        "beta_join_today": q1(con, "SELECT SUM(beta_join) FROM hits WHERE day=?", (t,)),
+        "beta_all": max(0, total("beta_join") - total("beta_left")),
+        "beta_dau": total("beta_dau", today=True),
+        "beta_wau": total("beta_wau", week_start),
+        "beta_mau": total("beta_mau", month_start),
+        "beta_join_today": total("beta_join", today=True),
         "week_start": week_start,
     }
 
     # По дням: активные и из них новые.
     rows = {r[0]: (r[1] or 0, r[2] or 0) for r in con.execute(
-        "SELECT day, SUM(dau), SUM(installs) FROM hits WHERE day>=? GROUP BY day", (d30,))}
+        """SELECT day, SUM(dau), SUM(installs) FROM hits WHERE day>=? AND ours(v, day)
+           GROUP BY day""", (d30,))}
     s["days"] = [(d, *rows.get(d, (0, 0))) for d in
                  (day_key(now - timedelta(days=i)) for i in range(29, -1, -1))]
 
     # По часам за сутки: сколько отметок «в счёт часа» пришло в каждый час =
     # сколько браузеров было открыто. Как и «сейчас», не больше людей за тот день.
     hours = {r[0]: r[1] for r in con.execute(
-        "SELECT substr(slot, 1, 13), SUM(online) FROM recent GROUP BY 1")}
+        f"SELECT substr(slot, 1, 13), SUM(online) FROM recent WHERE {OURS_SLOT} GROUP BY 1")}
     top = now.replace(minute=0, second=0, microsecond=0)
     s["hours"] = [(h, min(hours.get(h.strftime("%Y-%m-%dT%H"), 0),
                           rows.get(day_key(h), (0, 0))[0]))
@@ -1083,23 +1182,29 @@ def dashboard(nonce=""):
 
     # Лента: установки, обновления и переезды за двое суток, свежие сверху.
     s["feed"] = con.execute(
-        """SELECT slot, v, installs, updates, imports, imports_old FROM recent
-           WHERE installs>0 OR updates>0 OR imports>0 OR imports_old>0
-           ORDER BY slot DESC, v DESC LIMIT 30""").fetchall()
+        f"""SELECT slot, v, installs, updates, imports, imports_old FROM recent
+            WHERE (installs>0 OR updates>0 OR imports>0 OR imports_old>0) AND {OURS_SLOT}
+            ORDER BY slot DESC, v DESC LIMIT 30""").fetchall()
 
     # Версии: сколько людей на ней сегодня и сколько всего на неё обновились.
     vers = {}
     for v, today, upd in con.execute(
             """SELECT v, SUM(CASE WHEN day=? THEN vdau ELSE 0 END), SUM(updates)
-               FROM hits WHERE day>=? GROUP BY v""", (t, d30)):
+               FROM hits WHERE day>=? AND ours(v, day) GROUP BY v""", (t, d30)):
         was_today, was_upd = vers.get(shown_version(v), (0, 0))
         vers[shown_version(v)] = (was_today + (today or 0), was_upd + (upd or 0))
     # Старые версии, на которых сегодня никого, только загромождали бы таблицу.
     # Беты выходят по нескольку в день — их показываем, только пока на них кто-то есть.
     vers = {v: n for v, n in vers.items() if n[0] or (n[1] and not is_beta(v))}
     s["versions"] = sorted(vers.items(), key=lambda kv: ver_key(kv[0]), reverse=True)
+    # Что не в счёт за те же 30 дней: версия и, если такой выпуск у Axiom есть, его день
+    # (отметки до него — чужие).
+    s["foreign"] = sorted(
+        ((v, ours.releases.get(v)) for (v,) in con.execute(
+            "SELECT DISTINCT v FROM hits WHERE day>=? AND NOT ours(v, day)", (d30,))),
+        key=lambda vd: ver_key(vd[0]), reverse=True)
     s["oses"] = con.execute(
-        """SELECT os, SUM(dau) a FROM hits WHERE day=? GROUP BY os
+        """SELECT os, SUM(dau) a FROM hits WHERE day=? AND ours(v, day) GROUP BY os
            HAVING a>0 ORDER BY a DESC""", (t,)).fetchall()
     # Отчёты об ошибках: свежие сверху и сколько каких пришло за сутки.
     s["reports"] = con.execute(
@@ -1562,6 +1667,14 @@ def render(s, nonce=""):
     orows = "".join(
         f'<tr><td>{escape(o)}</td><td>{n}</td></tr>' for o, n in s["oses"]
     ) or '<tr><td colspan="2" class="muted">сегодня ещё никого</td></tr>'
+    foreign = ", ".join(
+        escape(v) + (f" до {int(day[8:])} {MONTHS[int(day[5:7]) - 1]}" if day else "")
+        for v, day in s.get("foreign", ()))
+    if foreign:
+        foreign = (f'<p class="hint foreign">Не в счёт: {foreign}. Таких выпусков у Axiom нет '
+                   f'или отметки пришли раньше нашего выпуска: так отмечаются переименованные '
+                   f'копии Axiom, у которых остался наш адрес статистики, и тестовые сборки, '
+                   f'которые не выходили. Ни в одно число на панели они не входят.</p>')
 
     pt = s["pings_today"]
     return f"""<!doctype html><html lang="ru"><head><meta charset="utf-8">
@@ -1607,6 +1720,7 @@ def render(s, nonce=""):
   h2 {{ font-size:13px; text-transform:uppercase; letter-spacing:.08em; color:var(--muted);
     margin:30px 0 6px; font-weight:600; }}
   .hint {{ color:var(--muted); font-size:13px; margin:0 0 10px; }}
+  .hint.foreign {{ margin:10px 0 0; }}
   .panel {{ background:var(--surface); border:1px solid var(--line); border-radius:14px; padding:14px 16px; }}
   .chart-svg {{ width:100%; height:auto; display:block; overflow:visible; }}
   .chart-svg .axis {{ stroke:var(--axis); stroke-width:1; }}
@@ -1727,7 +1841,7 @@ def render(s, nonce=""):
   <section class="tab" id="versions">
   <div class="grid">
     <div><h2>Версии</h2><table><thead><tr><th>версия</th><th>людей сегодня</th>
-      <th>обновились на неё</th></tr></thead><tbody>{vrows}</tbody></table></div>
+      <th>обновились на неё</th></tr></thead><tbody>{vrows}</tbody></table>{foreign}</div>
     <div><h2>Системы</h2><table><thead><tr><th>система</th><th>людей сегодня</th></tr></thead>
       <tbody>{orows}</tbody></table></div>
   </div>
@@ -1751,6 +1865,10 @@ def render(s, nonce=""):
     <li>Бета-версии отмечаются своим номером (0.6.3-beta.190), переход на следующую бету —
       обновление. В таблице бета видна, пока на ней сегодня кто-то есть. Беты до этого
       отмечались номером выпуска, на котором стоят (0.6.3), и считались вместе с ним.</li>
+    <li>Чужие сборки не в счёт. Переименованные копии Axiom шлют отметки сюда же, со своими
+      номерами (0.8.x, когда у Axiom была 0.6.3). Считаются только выпуски Axiom с GitHub — с дня
+      выхода, их беты и версия, которая сейчас в бете: так новый выпуск попадает в счёт сразу.
+      Что отброшено за 30 дней, написано под таблицей версий.</li>
     <li>«Бетатестеры» — у скольких браузеров включены бета-версии: каждый считается один раз,
       а выключил бету — уходит из счёта. Кто был в бете до этого счётчика, попадает в него с первой
       же отметкой после обновления — и в «сегодня», и в неделю, и в месяц. Кто включил бету посреди

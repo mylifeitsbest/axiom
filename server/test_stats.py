@@ -790,7 +790,7 @@ class Online(unittest.TestCase):
         self.assertTrue(stats.record({"v": "0.6.1", "os": "windows", **flags}))
 
     def online(self):
-        con = stats.db()
+        con, _ = stats.panel_db()
         try:
             return stats.online_now(con, self.NOW)
         finally:
@@ -898,6 +898,143 @@ class Online(unittest.TestCase):
         con.close()
         self.assertEqual(online, 4)
 
+
+class Foreign(unittest.TestCase):
+    """Чужие сборки («Light Browser» с 0.8.x) шлют отметки сюда — на панели они не в счёт."""
+
+    NOW = stats.datetime(2026, 12, 9, 12, 5, tzinfo=stats.timezone.utc)
+    RELEASES = {"0.6.2": "2026-11-27", "0.6.3": "2026-11-27", "0.7.1": "2026-12-07",
+                "0.7.4": "2026-12-07"}
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.saved = stats.DB, stats.utcnow, os.environ.get("AXIOM_STATS_BETA")
+        stats.DB = os.path.join(self.tmp.name, "foreign.db")
+        os.environ["AXIOM_STATS_BETA"] = os.path.join(self.tmp.name, "beta")
+        os.makedirs(os.environ["AXIOM_STATS_BETA"])
+        stats.init()
+        stats.save_releases(self.RELEASES)
+        self.beta("0.7.5-beta.255")
+
+    def tearDown(self):
+        stats.DB, stats.utcnow, beta = self.saved
+        if beta is None:
+            os.environ.pop("AXIOM_STATS_BETA", None)
+        else:
+            os.environ["AXIOM_STATS_BETA"] = beta
+        self.tmp.cleanup()
+
+    def beta(self, version):
+        """Бета, которую CI залил на сервер последней (файл VERSION: номер и коммит)."""
+        with open(os.path.join(os.environ["AXIOM_STATS_BETA"], "VERSION"), "w", encoding="utf-8") as f:
+            f.write(f"{version}\n717f05d8f88eb0090d6d5463ff6ac8338fb1d8ea\n")
+
+    def ping(self, v, at=None, **flags):
+        at = at or self.NOW
+        stats.utcnow = lambda: at
+        self.assertTrue(stats.record({"v": v, "os": "windows", **flags}))
+        stats.utcnow = lambda: self.NOW
+
+    def ours(self, v, day="2026-12-09"):
+        con, ours = stats.panel_db()
+        con.close()
+        return ours(v, day)
+
+    def test_light_browser_versions_leave_the_table_and_the_counters(self):
+        new = {"d": True, "w": True, "m": True, "new": True, "vd": True, "o": True}
+        self.ping("0.7.4", **new)
+        nov30 = stats.datetime(2026, 11, 30, 19, 0, tzinfo=stats.timezone.utc)
+        for v in ("0.8.0", "0.8.1", "0.8.2", "0.8.3", "0.8.4", "0.8.5", "0.8.7"):
+            self.ping(v, at=nov30, up=True, vd=True)
+        self.ping("0.8.7", **new, up=True, imo=True, bj=True, bd=True)
+        page = stats.dashboard()
+        for v in ("0.8.0", "0.8.5", "0.8.7"):
+            self.assertNotIn(f"<tr><td>{v}</td>", page)
+        self.assertIn("<tr><td>0.7.4</td><td>1</td><td>—</td></tr>", page)
+        for tile in ('<div class="l">Сегодня</div><div class="n">1</div>',
+                     '<div class="l">За неделю</div><div class="n">1</div>',
+                     '<div class="l">За месяц</div><div class="n">1</div>',
+                     '<div class="n">≈1</div>',
+                     '<div class="l">Новые установки сегодня</div><div class="n">+1</div>',
+                     "всего за всё время: 1",
+                     '<div class="l">Обновились сегодня</div><div class="n">0</div>',
+                     '<div class="l">Переехали за всё время</div><div class="n">0</div>',
+                     '<div class="l">Бетатестеры</div><div class="n">0</div>'):
+            self.assertIn(tile, page)
+        self.assertIn('data-fmt="hour-tip" data-n="1"', page)
+        self.assertNotIn('<span class="ver">0.8.7</span>', page, "в ленте их нет")
+        self.assertIn("Не в счёт: 0.8.7, 0.8.5, 0.8.4, 0.8.3, 0.8.2, 0.8.1, 0.8.0.", page)
+
+    def test_pings_before_our_release_are_foreign(self):
+        # «0.7.1» чужой сборки пинговала с 30 ноября, наша 0.7.1 вышла 7 декабря.
+        self.ping("0.7.1", at=stats.datetime(2026, 11, 30, 19, 0, tzinfo=stats.timezone.utc),
+                  new=True, d=True, vd=True)
+        self.ping("0.7.1", at=stats.datetime(2026, 12, 7, 20, 0, tzinfo=stats.timezone.utc),
+                  up=True, d=True, vd=True)
+        page = stats.dashboard()
+        self.assertIn("<tr><td>0.7.1</td><td>0</td><td>1</td></tr>", page)
+        self.assertIn("всего за всё время: 0", page)
+        self.assertIn("Не в счёт: 0.7.1 до 7 декабря.", page)
+
+    def test_the_release_in_beta_counts_at_once(self):
+        # 0.7.5 вышла, а сервер ещё не спросил GitHub: на сервере бета 0.7.5-beta.255.
+        self.ping("0.7.5", up=True, d=True, vd=True)
+        self.assertIn("<tr><td>0.7.5</td><td>1</td><td>1</td></tr>", stats.dashboard())
+        cases = {"0.7.5": 1, "0.7.5-beta.255": 1, "0.7.5-beta.247": 1, "0.7.5-beta.256": 0,
+                 "0.7.4-beta.239": 1, "0.6.3-beta.208": 1, "0.7.6": 0, "0.8.0-beta.5": 0,
+                 "0.7.0": 1, "0.6.3": 1, "0.7.7": 0}
+        for v, want in cases.items():
+            self.assertEqual(self.ours(v), want, v)
+        # Выпуск на GitHub: его день — с него и в счёт, бета на сервере тут ни при чём.
+        stats.save_releases({"0.7.5": "2026-12-09"})
+        self.assertEqual(self.ours("0.7.5", "2026-12-08"), 0)
+        self.assertEqual(self.ours("0.7.5"), 1)
+        # Бета ушла дальше: следующий выпуск — 0.7.6.
+        self.beta("0.7.6-beta.270")
+        self.assertEqual(self.ours("0.7.6"), 1)
+        self.assertEqual(self.ours("0.7.5-beta.260"), 1)
+        # Беты на сервере нет: в счёт — выпуски и беты от них, без предела номера.
+        os.remove(os.path.join(os.environ["AXIOM_STATS_BETA"], "VERSION"))
+        self.assertEqual(self.ours("0.7.6"), 0)
+        self.assertEqual(self.ours("0.7.5-beta.999"), 1)
+
+    def test_withdrawn_0_7_0_still_counts_as_0_6_2(self):
+        self.ping("0.7.0", up=True, d=True, vd=True)
+        page = stats.dashboard()
+        self.assertIn("<tr><td>0.6.2</td><td>1</td><td>1</td></tr>", page)
+        self.assertNotIn("Не в счёт", page)
+
+    def test_until_github_answers_everything_counts(self):
+        con = stats.db()
+        with con:
+            con.execute("DELETE FROM releases")
+        con.close()
+        self.ping("0.8.7", up=True, d=True, vd=True)
+        page = stats.dashboard()
+        self.assertIn("<tr><td>0.8.7</td><td>1</td><td>1</td></tr>", page)
+        self.assertNotIn("Не в счёт", page)
+
+    def test_releases_come_from_github_and_are_never_forgotten(self):
+        got = stats.release_days([
+            {"tag_name": "v0.7.4", "published_at": "2026-12-07T15:41:06Z", "prerelease": False},
+            {"tag_name": "beta", "published_at": "2026-11-26T11:09:28Z", "prerelease": True},
+            {"tag_name": "v0.9.0", "published_at": None, "draft": True},
+            {"tag_name": "v0.7.9", "published_at": "2026-12-10T00:00:00Z", "draft": True},
+            {"tag_name": "v1.0", "published_at": "2026-12-07T00:00:00Z"},
+            {"tag_name": "v0.7.3x", "published_at": "2026-12-07T00:00:00Z"},
+            {"tag_name": "v0.6.3", "published_at": "вчера"},
+            {"tag_name": 7, "published_at": "2026-12-07T00:00:00Z"},
+            "мусор",
+        ])
+        self.assertEqual(got, {"0.7.4": "2026-12-07"})
+        stats.save_releases({"0.6.3": "2026-11-29", "0.7.2": "2026-12-07"})
+        stats.save_releases({})
+        con = stats.db()
+        known = dict(con.execute("SELECT v, day FROM releases"))
+        con.close()
+        self.assertEqual(known["0.6.3"], "2026-11-27", "день выхода — самый ранний")
+        self.assertEqual(known["0.7.2"], "2026-12-07")
+        self.assertIn("0.7.1", known, "выпуск, которого уже нет на GitHub, не забыт")
 
 
 class Connections(unittest.TestCase):

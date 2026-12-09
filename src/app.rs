@@ -1076,6 +1076,19 @@ impl App {
             self.activate(id);
         }
         self.enter(front);
+        // Кроме тех, что не усыпляются: почта и мессенджеры должны сразу
+        // присылать уведомления и звук, а не ждать, пока на них нажмут.
+        let kept: Vec<TabId> = self
+            .tabs
+            .iter()
+            .filter(|t| t.is_sleeping() && t.kept_awake(&self.settings.no_sleep_sites))
+            .map(|t| t.id)
+            .collect();
+        for id in kept {
+            if let Err(err) = self.wake(id) {
+                eprintln!("не удалось разбудить вкладку «не усыплять»: {err:#}");
+            }
+        }
     }
 
     fn activate(&mut self, id: TabId) {

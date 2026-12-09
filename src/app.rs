@@ -403,6 +403,18 @@ impl App {
                     status: system::status(),
                 });
             }
+            UserEvent::MadeDefault(result) => match result {
+                Ok(true) => {
+                    self.send(&ToUi::Toast {
+                        text: "Axiom — браузер по умолчанию",
+                    });
+                    self.send(&ToUi::System {
+                        status: system::status(),
+                    });
+                }
+                Ok(false) => {}
+                Err(text) => self.send(&ToUi::Toast { text: &text }),
+            },
             UserEvent::Imported(browser, result) => self.finish_import(browser, result),
             UserEvent::Translate(event) => self.on_translate(event),
             UserEvent::ShowFallback => self.show_window(),
@@ -629,21 +641,13 @@ impl App {
                     let _ = events.send_event(UserEvent::Installed(result));
                 });
             }
-            UiCmd::OpenDefaultApps => match system::make_default() {
-                Ok(true) => {
-                    self.send(&ToUi::Toast {
-                        text: "Axiom — браузер по умолчанию",
-                    });
-                    self.send(&ToUi::System {
-                        status: system::status(),
-                    });
-                }
-                Ok(false) => {}
-                Err(err) => {
-                    let text = format!("{err:#}");
-                    self.send(&ToUi::Toast { text: &text });
-                }
-            },
+            UiCmd::OpenDefaultApps => {
+                let events = self.events.clone();
+                std::thread::spawn(move || {
+                    let result = system::make_default().map_err(|e| format!("{e:#}"));
+                    let _ = events.send_event(UserEvent::MadeDefault(result));
+                });
+            }
             UiCmd::SaveSettings { settings } => self.save_settings(settings),
             UiCmd::ThemeColors {
                 window,

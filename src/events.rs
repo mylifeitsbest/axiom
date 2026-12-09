@@ -108,6 +108,9 @@ pub enum UserEvent {
     Update(crate::update::UpdateEvent),
     /// Установка в систему завершилась (фоновый поток: PowerShell для ярлыка — секунды).
     Installed(Result<(), String>),
+    /// «Браузер по умолчанию»: `Ok(true)` — готово сразу (Linux), `Ok(false)` —
+    /// открыты параметры Windows (фоновый поток: их запуск — около секунды).
+    MadeDefault(Result<bool, String>),
     /// Импорт из другого браузера завершился (выполняется в фоновом потоке).
     Imported(
         crate::storage::import::Browser,

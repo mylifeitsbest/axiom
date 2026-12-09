@@ -499,46 +499,54 @@ fn friendly(description: &str, scheme: &str) -> Option<String> {
 #[cfg(windows)]
 pub fn launch(link: String, events: EventLoopProxy<UserEvent>) {
     std::thread::spawn(move || {
-        use windows::Win32::System::Com::{
-            COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
-        };
-        #[link(name = "shell32")]
-        unsafe extern "system" {
-            fn ShellExecuteW(
-                hwnd: isize,
-                operation: *const u16,
-                file: *const u16,
-                parameters: *const u16,
-                directory: *const u16,
-                show: i32,
-            ) -> isize;
-        }
-        const SW_SHOWNORMAL: i32 = 1;
-        let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(Some(0)).collect() };
-        let (verb, file) = (wide("open"), wide(&link));
-        // SAFETY: строки с нулём на конце живут до конца вызова; COM — для этого потока.
-        let code = unsafe {
-            // Обработчики ссылок бывают расширениями оболочки: им нужен COM.
-            let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-            let code = ShellExecuteW(
-                0,
-                verb.as_ptr(),
-                file.as_ptr(),
-                std::ptr::null(),
-                std::ptr::null(),
-                SW_SHOWNORMAL,
-            );
-            if com.is_ok() {
-                CoUninitialize();
-            }
-            code
-        };
-        // Меньше 33 — код ошибки (так устроен ShellExecute).
-        if code <= 32 {
+        if !shell_open(&link) {
             let scheme = scheme_of(&link).to_string();
             send(&events, Event::Failed { scheme });
         }
     });
+}
+
+/// `ShellExecute` с глаголом «open»: адрес уходит программе, которой его отдаёт
+/// Windows, одним целым. `false` — Windows не смогла его открыть. Может ждать,
+/// пока программа запустится, — звать не из потока окна.
+#[cfg(windows)]
+pub(crate) fn shell_open(target: &str) -> bool {
+    use windows::Win32::System::Com::{
+        COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+    };
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(
+            hwnd: isize,
+            operation: *const u16,
+            file: *const u16,
+            parameters: *const u16,
+            directory: *const u16,
+            show: i32,
+        ) -> isize;
+    }
+    const SW_SHOWNORMAL: i32 = 1;
+    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(Some(0)).collect() };
+    let (verb, file) = (wide("open"), wide(target));
+    // SAFETY: строки с нулём на конце живут до конца вызова; COM — для этого потока.
+    let code = unsafe {
+        // Обработчики ссылок бывают расширениями оболочки: им нужен COM.
+        let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        let code = ShellExecuteW(
+            0,
+            verb.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        );
+        if com.is_ok() {
+            CoUninitialize();
+        }
+        code
+    };
+    // Меньше 33 — код ошибки (так устроен ShellExecute).
+    code > 32
 }
 
 /// Freedesktop: программа для `x-scheme-handler/<схема>` по `xdg-mime`,

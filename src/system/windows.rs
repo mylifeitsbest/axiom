@@ -155,11 +155,53 @@ pub fn is_default_browser() -> bool {
         .is_some_and(|id| id.eq_ignore_ascii_case(URL_PROGID))
 }
 
-/// Открывает страницу «Приложения по умолчанию» сразу на Axiom.
+/// Открывает «Приложения по умолчанию» (на Windows 11 — сразу страницу Axiom).
+/// Адрес отдаём самой Windows через `ShellExecute`, а не `explorer.exe`: Проводник
+/// в Windows 11 26H2 не принимает `ms-settings:` с `?…` и открывает «Документы».
+/// Может ждать, пока запустятся «Параметры», — звать не из потока окна.
 pub fn open_default_apps() -> Result<()> {
-    Command::new("explorer.exe")
-        .arg("ms-settings:defaultapps?registeredAppUser=Axiom")
-        .spawn()
-        .context("не удалось открыть параметры Windows")?;
-    Ok(())
+    let uri = default_apps_uri(windows_build());
+    if crate::tabs::external::shell_open(&uri) {
+        Ok(())
+    } else {
+        Err(anyhow!("не удалось открыть параметры Windows"))
+    }
+}
+
+/// Страницу одного приложения (`registeredAppUser` — имя из `RegisteredApplications`)
+/// знает только Windows 11 (сборка 22000 и новее); Windows 10 — общий список.
+fn default_apps_uri(build: Option<u32>) -> String {
+    if build.is_some_and(|b| b >= 22_000) {
+        format!("ms-settings:defaultapps?registeredAppUser={APP}")
+    } else {
+        "ms-settings:defaultapps".into()
+    }
+}
+
+fn windows_build() -> Option<u32> {
+    windows_registry::LOCAL_MACHINE
+        .open(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion")
+        .and_then(|key| key.get_string("CurrentBuild"))
+        .ok()?
+        .parse()
+        .ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_apps_page_by_build() {
+        assert_eq!(
+            default_apps_uri(Some(26_300)),
+            "ms-settings:defaultapps?registeredAppUser=Axiom"
+        );
+        assert_eq!(
+            default_apps_uri(Some(22_000)),
+            "ms-settings:defaultapps?registeredAppUser=Axiom"
+        );
+        assert_eq!(default_apps_uri(Some(19_045)), "ms-settings:defaultapps");
+        assert_eq!(default_apps_uri(None), "ms-settings:defaultapps");
+    }
 }

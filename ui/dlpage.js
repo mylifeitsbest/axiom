@@ -69,6 +69,8 @@ function createDlPage(ax) {
   let byId = new Map();
   let visible = [];
   let canCancel = false;
+  // Можно ли перетащить готовый файл из строки на сайт или в папку (src/downloads/drag.rs).
+  let canDrag = false;
   let shown = false;
   let tabId = null;
   let q = '';
@@ -196,6 +198,7 @@ function createDlPage(ax) {
     if (d.status === 'done' && d.ended) lines.push(`Скачан ${whenOf(d.ended)}, ${took(d.ended - d.at)}`);
     else lines.push(`Начат ${whenOf(d.at)}`);
     if (openable(d)) lines.push('Открыть — щелчок по имени или Enter');
+    if (openable(d) && canDrag) lines.push('Перетащите файл в папку или в другую программу');
     return lines.join('\n');
   }
   function rowClass(d) {
@@ -211,7 +214,8 @@ function createDlPage(ax) {
     const ask = d.ask
       ? '<span class="dl-ask"><button class="btn" data-a="cancel">Удалить</button><button class="btn ghost" data-a="keep">Сохранить всё равно</button></span>'
       : '';
-    return `<div class="${rowClass(d)}" data-id="${d.id}" tabindex="0" role="listitem" title="${ax.esc(tip(d))}">`
+    const drag = openable(d) && canDrag ? ` data-drag-file="${d.id}"` : '';
+    return `<div class="${rowClass(d)}" data-id="${d.id}"${drag} tabindex="0" role="listitem" title="${ax.esc(tip(d))}">`
       + `<input type="checkbox" class="dpg-ck" tabindex="-1" aria-label="Выбрать «${ax.esc(d.name)}»"${selected.has(d.id) ? ' checked' : ''}>`
       + `<span class="dl-ext" style="--f:${fill}">${ext ? ax.esc(ext) : icon('file')}</span>`
       + `<span class="dr-main"><span class="dr-top"><span class="dr-name">${marked(d.name)}</span>${pill(d)}</span>`
@@ -533,6 +537,10 @@ function createDlPage(ax) {
     // Два щелчка уже выбрали строку и сняли выбор — остаётся открыть.
     if (d && openable(d)) open(d);
   });
+  // Готовый файл можно вытащить из строки в папку или в другую программу — тем же
+  // системным перетаскиванием, что и в списке у кнопки загрузок.
+  ax.dl.dragSource(list);
+
   // Shift+щелчок не выделяет текст страницы, а флажок не забирает фокус у строки:
   // стрелки и пробел после щелчка по нему работают дальше.
   list.addEventListener('mousedown', (e) => {
@@ -621,6 +629,7 @@ function createDlPage(ax) {
     items = Array.isArray(m.items) ? m.items : [];
     byId = new Map(items.map((d) => [d.id, d]));
     canCancel = !!m.can_cancel;
+    canDrag = !!m.can_drag;
     for (const id of busy) if (!byId.has(id)) busy.delete(id);
     render();
   }

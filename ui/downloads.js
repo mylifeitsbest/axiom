@@ -8,9 +8,13 @@ function createDownloads(ax) {
   const panel = $('#dlp');
   const listEl = $('#dlList');
   const EXT_COLORS = ['#7F77DD', '#1D9E75', '#D85A30', '#378ADD', '#D4537E', '#BA7517', '#639922', '#534AB7'];
+  // Насколько сдвинуть мышь с зажатой кнопкой, чтобы файл потащился, а не открылся.
+  const DRAG_PX = 5;
+  const DRAG_HINT = 'Перетащите файл на сайт или в папку';
 
   let items = [];
   let canCancel = false;
+  let canDrag = false;
   let seen = null;
   // Скорость считаем здесь: сглаженная разница байтов между сообщениями.
   const rates = new Map();
@@ -96,9 +100,10 @@ function createDownloads(ax) {
     const ask = d.ask
       ? '<span class="dl-ask"><button class="btn" data-a="cancel">Удалить</button><button class="btn ghost" data-a="keep">Сохранить всё равно</button></span>'
       : '';
-    const title = openable ? `Открыть ${d.name}` : d.name;
+    const drag = openable && canDrag;
+    const title = openable ? `Открыть ${d.name}${drag ? `\n${DRAG_HINT}` : ''}` : d.name;
     const fill = d.ask ? 'var(--dl-warn)' : d.status === 'cancelled' || d.status === 'failed' || !d.exists ? 'var(--t3)' : color;
-    return `<div class="dli st-${ax.esc(d.status)}${d.ask ? ' ask' : ''}${openable ? ' open' : ''}${d.exists ? '' : ' gone'}" data-id="${d.id}" title="${ax.esc(title)}">
+    return `<div class="dli st-${ax.esc(d.status)}${d.ask ? ' ask' : ''}${openable ? ' open' : ''}${d.exists ? '' : ' gone'}" data-id="${d.id}"${drag ? ` data-drag-file="${d.id}"` : ''} title="${ax.esc(title)}">
       <span class="dl-ext" style="--f:${fill}">${ext ? ax.esc(ext) : icon('file')}</span>
       <span class="dl-main"><span class="dl-name">${ax.esc(d.name)}</span><span class="dl-sub">${ax.esc(sub(d))}</span>${bar}${ask}</span>
       <span class="dl-acts">${acts.join('')}</span>
@@ -350,10 +355,48 @@ function createDownloads(ax) {
     else if (row.classList.contains('open')) { ax.send({ cmd: 'download_open', id }); close(); }
   });
 
+  // ---------- перетаскивание файла на сайт или в папку ----------
+  // HTML-перетаскивание из интерфейса настоящий файл не несёт, поэтому файл тащит
+  // Rust — системным перетаскиванием, как из проводника (src/downloads/drag.rs).
+  // Здесь только порог: мышь с зажатой кнопкой ушла от строки с data-drag-file="<номер>"
+  // на DRAG_PX — и Rust получает номер загрузки, пока кнопка ещё зажата. Простой
+  // щелчок по строке по-прежнему открывает файл. `before` — что сделать перед этим;
+  // false — не тащить.
+  function dragSource(root, before) {
+    let press = null;
+    root.addEventListener('pointerdown', (e) => {
+      press = null;
+      if (e.button !== 0 || e.pointerType !== 'mouse' || e.target.closest('button, input, label')) return;
+      const row = e.target.closest('[data-drag-file]');
+      if (row && root.contains(row)) press = { id: +row.dataset.dragFile, x: e.clientX, y: e.clientY };
+    });
+    addEventListener('pointermove', (e) => {
+      if (!press) return;
+      // Кнопку отпустили за окном — нажатие кончилось.
+      if (!(e.buttons & 1)) { press = null; return; }
+      if (Math.hypot(e.clientX - press.x, e.clientY - press.y) < DRAG_PX) return;
+      const { id } = press;
+      press = null;
+      if (before?.() === false) return;
+      ax.send({ cmd: 'download_drag', id });
+    });
+    const reset = () => { press = null; };
+    addEventListener('pointerup', reset);
+    addEventListener('pointercancel', reset);
+    addEventListener('blur', reset);
+  }
+  // Список закрывается: под ним спрятана настоящая страница (снимок вместо неё),
+  // а файл бросают именно на неё.
+  dragSource(listEl, () => {
+    if (!isOpen()) return false;
+    close();
+  });
+
   // ---------- сообщения из Rust ----------
   function onList(m) {
     items = Array.isArray(m.items) ? m.items : [];
     canCancel = !!m.can_cancel;
+    canDrag = !!m.can_drag;
     const prev = seen;
     seen = new Map(items.map((d) => [d.id, d.status]));
     for (const id of rates.keys()) if (seen.get(id) !== 'active') rates.delete(id);
@@ -394,5 +437,6 @@ function createDownloads(ax) {
 
   // Страница загрузок рисует строки так же: значок с расширением, размеры, скорость.
   const speedOf = (id) => rates.get(id)?.speed || 0;
-  return { open, close, toggle, isOpen, reposition, onList, onProgress, badge, size, eta, speedOf };
+  // dragSource — и для страницы загрузок: строки с data-drag-file="<номер>" там тоже тащатся.
+  return { open, close, toggle, isOpen, reposition, onList, onProgress, badge, size, eta, speedOf, dragSource };
 }

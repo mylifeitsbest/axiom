@@ -87,6 +87,9 @@
 .dr.busy{opacity:.45;pointer-events:none}
 /* Флажок виден у строки под курсором, у выбранной и у всех, пока что-то выбрано. */
 .dr .dpg-ck{opacity:0}
+/* Готовый файл тащится из строки (ui/downloads.js, dragSource); кнопки и флажок — нет. */
+.dr[data-drag-file]{cursor:grab}
+.dr[data-drag-file] :is(.dr-acts,.dpg-ck,.dl-ask){cursor:default}
 .dr:hover .dpg-ck,.dr:focus-visible .dpg-ck,.dr.sel .dpg-ck,.dpg.selecting .dr .dpg-ck{opacity:1}
 .dr .dl-ext{width:34px;height:34px}
 .dr-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}

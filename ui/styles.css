@@ -966,6 +966,9 @@ button.trp-row .i{width:15px;height:15px;color:var(--t2)}
 .dlp-list{display:flex;flex-direction:column;gap:1px;min-height:0;overflow:auto}
 .dli{display:flex;align-items:center;gap:10px;min-height:50px;padding:6px 4px 6px 8px;border-radius:calc(var(--r)*.75);transition:background-color var(--d1)}
 .dli:hover{background:var(--s2)}
+/* Скачанный файл можно утащить на сайт или в папку (ui/downloads.js, dragSource). */
+.dli[data-drag-file]{cursor:grab}
+.dli[data-drag-file] .dl-acts{cursor:default}
 .dl-ext{width:32px;height:32px;flex:none;display:grid;place-items:center;border-radius:calc(var(--r)*.6);background:color-mix(in oklab,var(--f) 20%,transparent);color:var(--f);font-size:9.5px;font-weight:700;letter-spacing:.03em}
 .dl-ext .i{width:16px;height:16px}
 .dl-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}

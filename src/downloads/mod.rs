@@ -8,6 +8,7 @@
 //! а файл опасного типа на Linux до решения человека лежит под временным
 //! именем `….unconfirmed`, которое не запустить двойным щелчком.
 
+pub mod drag;
 pub mod trash;
 #[cfg(target_os = "linux")]
 mod webkit;

@@ -484,6 +484,11 @@ pub enum UiCmd {
     DownloadRemove {
         id: u64,
     },
+    /// Мышь с зажатой кнопкой ушла от строки скачанного файла: перетащить его
+    /// на сайт или в папку (src/downloads/drag.rs).
+    DownloadDrag {
+        id: u64,
+    },
     DownloadsClear,
     DownloadsFolder,
     /// «Все загрузки»: открыть вкладку загрузок (или перейти на неё).
@@ -1021,6 +1026,8 @@ pub enum ToUi<'a> {
     Downloads {
         items: Vec<DownloadView>,
         can_cancel: bool,
+        /// Скачанный файл можно перетащить из списка на сайт или в папку.
+        can_drag: bool,
     },
     DownloadProgress {
         id: u64,
@@ -1261,6 +1268,11 @@ mod tests {
             parse(r#"{"cmd":"download_open","id":3}"#),
             Ok(UiCmd::DownloadOpen { id: 3 })
         ));
+        assert!(matches!(
+            parse(r#"{"cmd":"download_drag","id":4}"#),
+            Ok(UiCmd::DownloadDrag { id: 4 })
+        ));
+        assert!(parse(r#"{"cmd":"download_drag","path":"C:\\Windows\\win.ini"}"#).is_err());
         // Откуда качать обновление, решает Rust: у команды нет полей.
         assert!(matches!(
             parse(r#"{"cmd":"update_install"}"#),

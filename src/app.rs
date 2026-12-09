@@ -714,6 +714,21 @@ impl App {
                     self.download_action(id, downloads::open);
                 }
             }
+            UiCmd::DownloadDrag { id } => {
+                // Только скачанный файл, и путь — из своего списка, не от интерфейса.
+                let path = self
+                    .downloads
+                    .get(id)
+                    .filter(|d| d.status == Status::Done)
+                    .map(|d| d.path.clone());
+                if let Some(path) = path
+                    && let Err(err) = downloads::drag::start(&path, &self.window)
+                {
+                    self.toast_error(&err);
+                    // Файл могли удалить: список покажет это.
+                    self.push_downloads();
+                }
+            }
             UiCmd::DownloadShow { id } => self.download_action(id, downloads::reveal),
             UiCmd::DownloadCancel { id } => {
                 // Программа под видом обычного файла уже скачана: «Удалить» удаляет её.
@@ -1506,6 +1521,7 @@ impl App {
         self.send(&ToUi::Downloads {
             items,
             can_cancel: downloads::CAN_CANCEL,
+            can_drag: downloads::drag::CAN_DRAG,
         });
     }
 

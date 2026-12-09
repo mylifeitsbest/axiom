@@ -1,7 +1,8 @@
 use anyhow::{Context, Result, ensure};
 use prost::Message;
 use ring::signature::{
-    self, ECDSA_P256_SHA256_ASN1, RSA_PKCS1_2048_8192_SHA256, UnparsedPublicKey,
+    self, ECDSA_P256_SHA256_ASN1, RSA_PKCS1_1024_8192_SHA256_FOR_LEGACY_USE_ONLY,
+    RSA_PKCS1_2048_8192_SHA256, UnparsedPublicKey,
 };
 use sha2::{Digest, Sha256};
 use spki::SubjectPublicKeyInfoRef;
@@ -65,31 +66,35 @@ pub(super) fn verified_archive<'a>(raw: &'a [u8], id: &str) -> Result<(&'a [u8],
 
     let mut developer = None;
     let mut publisher = false;
-    let algorithms: [(&[Proof], &dyn signature::VerificationAlgorithm); 2] = [
-        (&header.rsa, &RSA_PKCS1_2048_8192_SHA256),
-        (&header.ecdsa, &ECDSA_P256_SHA256_ASN1),
-    ];
-    for (proofs, algorithm) in algorithms {
-        for proof in proofs {
-            let hash: [u8; 32] = Sha256::digest(&proof.public_key).into();
-            let is_publisher = hash == PUBLISHER_KEY;
-            let is_developer = hash[..16] == signed.id;
-            if !is_publisher && !is_developer {
-                continue;
-            }
-            let key = SubjectPublicKeyInfoRef::try_from(proof.public_key.as_slice())
-                .map_err(|_| anyhow::anyhow!("Публичный ключ CRX повреждён"))?;
-            let key_bytes = key
-                .subject_public_key
-                .as_bytes()
-                .context("Неверный формат ключа CRX")?;
-            UnparsedPublicKey::new(algorithm, key_bytes)
-                .verify(&message, &proof.signature)
-                .map_err(|_| anyhow::anyhow!("Подпись пакета CRX не прошла проверку"))?;
-            publisher |= is_publisher;
-            if is_developer {
-                developer = Some(proof.public_key.clone());
-            }
+    // У многих давних расширений (Google Переводчик, Tampermonkey, Adblock Plus,
+    // Grammarly) ключ автора — RSA на 1024 бита. Chrome такой ключ принимает,
+    // значит, и мы; от подписи самого магазина по-прежнему ждём RSA от 2048 бит.
+    let rsa = header.rsa.iter().map(|p| (p, true));
+    let ecdsa = header.ecdsa.iter().map(|p| (p, false));
+    for (proof, is_rsa) in rsa.chain(ecdsa) {
+        let hash: [u8; 32] = Sha256::digest(&proof.public_key).into();
+        let is_publisher = hash == PUBLISHER_KEY;
+        let is_developer = hash[..16] == signed.id;
+        if !is_publisher && !is_developer {
+            continue;
+        }
+        let algorithm: &dyn signature::VerificationAlgorithm = match (is_rsa, is_publisher) {
+            (false, _) => &ECDSA_P256_SHA256_ASN1,
+            (true, true) => &RSA_PKCS1_2048_8192_SHA256,
+            (true, false) => &RSA_PKCS1_1024_8192_SHA256_FOR_LEGACY_USE_ONLY,
+        };
+        let key = SubjectPublicKeyInfoRef::try_from(proof.public_key.as_slice())
+            .map_err(|_| anyhow::anyhow!("Публичный ключ CRX повреждён"))?;
+        let key_bytes = key
+            .subject_public_key
+            .as_bytes()
+            .context("Неверный формат ключа CRX")?;
+        UnparsedPublicKey::new(algorithm, key_bytes)
+            .verify(&message, &proof.signature)
+            .map_err(|_| anyhow::anyhow!("Подпись пакета CRX не прошла проверку"))?;
+        publisher |= is_publisher;
+        if is_developer {
+            developer = Some(proof.public_key.clone());
         }
     }
     ensure!(publisher, "Пакет не подписан Chrome Web Store");

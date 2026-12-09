@@ -194,6 +194,20 @@ function createPanels(ax) {
     aiWidth: (v) => `${v} px`,
     live_tabs: (v) => (v > LIVE_MAX ? 'без ограничения' : `${v} ${plural(v, 'вкладка', 'вкладки', 'вкладок')}`),
     sleep_minutes: (v) => (v ? `${v} мин` : 'никогда'),
+    bgAngle: (v) => `${v}°`,
+    bgDim: (v) => `${Math.round(v * 100)}%`,
+    glass: (v) => `${Math.round(v * 100)}%`,
+    glassBlur: (v) => `${v} px`,
+    depth: (v) => (v ? `${Math.round(v * 100)}%` : 'плоско'),
+  };
+  // Свой цвет части интерфейса: кружок с выбором цвета и крестик «как в теме» (`none`).
+  const colorPick = (key, label, none = 'Как в теме') => `<span class="cpick" data-cpick="${key}"><small class="cp-auto">${none}</small>
+    <label class="cp" title="${label}"><input type="color" data-key="${key}" aria-label="${label}"></label>
+    <button class="ib sm cp-x" data-act="col-clear" data-k="${key}" title="${none}" aria-label="${label}: ${none.toLowerCase()}">${icon('x')}</button></span>`;
+  // Части панели и кнопки для «Порядка»: значок и подпись.
+  const ORDER_NAMES = {
+    barOrder: { nav: ['back', 'Назад, вперёд'], tabs: ['layout', 'Вкладки'], omni: ['search', 'Адресная строка'], acts: ['chevrons', 'Кнопки'] },
+    actsOrder: { dl: ['download', 'Загрузки'], ext: ['puzzle', 'Расширения'], net: ['net', 'Прокси'], ai: ['sparkles', 'ИИ'], set: ['sliders', 'Настройки'] },
   };
   // «Свой адрес» нажат, но годного шаблона ещё нет: поле открыто, система прежняя.
   let customOpen = false;
@@ -226,6 +240,29 @@ function createPanels(ax) {
           ${row('Оттенок фона', '', range('class="hue" min="0" max="360" step="1" data-key="hue"'))}
           ${row('Насыщенность фона', '0 — чистый серый', range('min="0" max="0.06" step="0.002" data-key="tint"'))}
           ${row('Чистый чёрный', 'Для OLED-экранов', toggle('data-key', 'oled'))}
+        </div>
+        <h4>Фон окна</h4><div class="card">
+          <div class="srow col" data-kw="фон обои картинка изображение градиент wallpaper background фото"><span class="sl"><b>Фон</b><small>Виден за вкладками и адресной строкой, в отступах вокруг страницы и на новой вкладке. Сами сайты он не меняет</small></span>
+            <span class="seg" data-key="bgKind"><button data-v="theme">Как в теме</button><button data-v="color">Цвет</button><button data-v="gradient">Градиент</button><button data-v="image">Картинка</button></span></div>
+          ${row('Цвет фона', '', '<label class="cp big"><input type="color" data-key="bgColor" aria-label="Цвет фона"></label>', 'data-show="bgKind=color"')}
+          ${row('Цвета градиента', 'Средний можно убрать крестиком', `<span class="cps"><label class="cp" title="Начало"><input type="color" data-key="bgFrom" aria-label="Начало градиента"></label>${colorPick('bgVia', 'Середина градиента', 'Без середины')}<label class="cp" title="Конец"><input type="color" data-key="bgTo" aria-label="Конец градиента"></label></span>`, 'data-show="bgKind=gradient"')}
+          ${row('Направление', '', range('min="0" max="360" step="5" data-key="bgAngle"'), 'data-show="bgKind=gradient"')}
+          ${row('Картинка', 'Файл с компьютера. Axiom уменьшает его до размера экрана и хранит в своём профиле — в сеть картинка не уходит', `<span class="wp"><span class="wp-thumb" id="wpThumb"></span><button class="btn" data-act="wp-pick" id="wpPick">Выбрать…</button><button class="ib sm" data-act="wp-clear" id="wpClear" title="Убрать картинку" aria-label="Убрать картинку">${icon('trash')}</button><input type="file" id="wpFile" hidden accept="image/png,image/jpeg,image/webp,image/gif,image/avif,image/bmp"></span>`, 'data-show="bgKind=image" data-kw="картинка обои фото изображение wallpaper"')}
+          ${row('Затемнение', 'Фон тонет в цвете темы — текст на нём читается лучше', range('min="0" max="0.8" step="0.05" data-key="bgDim"'), 'data-show="bgKind!=theme"')}
+          ${row('Фон на новой вкладке', 'Вместо свечения — сам фон, чёткий', toggle('data-key', 'bgNewtab'), 'data-show="bgKind!=theme"')}
+        </div>
+        <div data-show="bgKind!=theme"><h4>Стекло</h4><div class="card">
+          ${row('Прозрачность панелей', '0 — панели цвета темы, фон виден только на новой вкладке', range('min="0" max="1" step="0.05" data-key="glass"'), 'data-kw="прозрачность стекло glass акрил mica панели"')}
+          ${row('Размытие под панелями', '0 — фон под вкладками чёткий', range('min="0" max="40" step="1" data-key="glassBlur"'), 'data-kw="размытие блюр blur стекло матовое"')}
+        </div></div>
+        <h4>Объём</h4><div class="card">
+          ${row('Объём', '0 — плоско, как было. Дальше — тени, блик и обводка у вкладки, адресной строки и страницы', range('min="0" max="1" step="0.05" data-key="depth"'), 'data-kw="объём тени глубина 3d выпуклый shadow тень"')}
+        </div>
+        <h4>Цвета частей</h4><div class="card">
+          ${row('Открытая вкладка', 'Текст на ней сам станет чёрным или белым', colorPick('colTab', 'Цвет открытой вкладки'), 'data-kw="цвет вкладки активная вкладка"')}
+          ${row('Адресная строка', 'И поле поиска на новой вкладке', colorPick('colOmni', 'Цвет адресной строки'), 'data-kw="цвет адресной строки омнибокс поиск"')}
+          ${row('Текст', 'Подписи, вкладки, меню', colorPick('colText', 'Цвет текста'), 'data-kw="цвет текста шрифт"')}
+          ${row('Значки кнопок', '', colorPick('colIcons', 'Цвет значков'), 'data-kw="цвет значков иконки кнопки"')}
         </div>
         <h4>Сайты</h4><div class="card">
           ${row('Тема сайтов', 'Сайты получают тему Axiom: в тёмном режиме DuckDuckGo, GitHub, YouTube и другие сами становятся тёмными', '<span class="pill-v" id="siteScheme"></span>')}
@@ -268,6 +305,11 @@ function createPanels(ax) {
         </div>
         <h4>Новая вкладка</h4><div class="card">
           ${row('Часто посещаемые сайты', 'Плитки сайтов из истории после закреплённых. Выключите — останутся только сайты, которые вы закрепили или добавили плиткой «+»', toggle('data-bkey', 'newtab_frequent'), 'data-kw="новая вкладка плитки частые посещаемые история закреплённые закрепить свои сайты экспресс-панель ярлыки speed dial"')}
+        </div>
+        <h4>Порядок</h4><div class="card">
+          <div class="srow col" data-kw="порядок расположение кнопки переставить переместить перетащить панель вкладки адресная строка"><span class="sl"><b>Части панели</b><small>Перетащите, чтобы поменять местами. Стрелки ← → двигают выбранную</small></span><div class="ord" data-order="barOrder" role="list" aria-label="Порядок частей панели"></div></div>
+          <div class="srow col" data-kw="порядок кнопок загрузки расширения прокси ии настройки переставить"><span class="sl"><b>Кнопки</b><small>Загрузки, расширения, прокси, ИИ и настройки — в каком порядке стоят</small></span><div class="ord" data-order="actsOrder" role="list" aria-label="Порядок кнопок"></div></div>
+          <div class="btns ord-btns"><button class="btn ghost" data-act="order-reset">Как было</button></div>
         </div>
         <h4>Движение</h4><div class="card">
           ${row('Скорость анимаций', '0 — выключены', `${range('min="0" max="2" step="0.25" data-key="speed"')}<output data-out="speed"></output>`)}
@@ -567,6 +609,160 @@ function createPanels(ax) {
     syncSleepSites(box);
     syncSearch(box);
     syncIdentity(box);
+    syncLook(box);
+  }
+
+  // ---------- фон окна, цвета частей, порядок ----------
+  const isHex = (v) => /^#[0-9a-f]{6}$/i.test(String(v));
+  // Пока свой цвет не выбран, палитра открывается на нынешнем цвете из темы, а не на чёрном.
+  const THEME_COLOR = { colTab: 'var(--s1)', colOmni: 'var(--s1)', colText: 'var(--t1)', colIcons: 'var(--t2)', bgVia: 'var(--acc)' };
+  function syncLook(box) {
+    const A = ax.A;
+    $$('.cp', box).forEach((l) => {
+      const input = l.querySelector('input');
+      const v = A[input.dataset.key];
+      l.style.setProperty('--sw', isHex(v) ? v : 'transparent');
+      if (!isHex(v) && THEME_COLOR[input.dataset.key] && document.activeElement !== input) input.value = ax.cssHex(THEME_COLOR[input.dataset.key]);
+    });
+    $$('[data-cpick]', box).forEach((w) => w.classList.toggle('auto', !isHex(A[w.dataset.cpick])));
+    const thumb = $('#wpThumb', box);
+    if (thumb) {
+      const has = +A.bgImage > 0;
+      thumb.style.backgroundImage = has ? `url("wallpaper.jpg?v=${Math.round(+A.bgImage)}")` : '';
+      thumb.classList.toggle('none', !has);
+      $('#wpClear', box).hidden = !has;
+      $('#wpPick', box).textContent = has ? 'Заменить…' : 'Выбрать…';
+    }
+    $$('[data-order]', box).forEach(renderOrder);
+  }
+
+  function renderOrder(el) {
+    const key = el.dataset.order;
+    const names = ORDER_NAMES[key];
+    const list = ax.orderOf(ax.A[key], Object.keys(names));
+    const sig = list.join();
+    if (el.dataset.sig === sig || el.classList.contains('drag')) return;
+    el.dataset.sig = sig;
+    const focused = el.contains(document.activeElement) ? document.activeElement.dataset.id : '';
+    el.innerHTML = list.map((id) => `<button class="och" role="listitem" data-id="${id}">${icon(names[id][0])}<span>${names[id][1]}</span></button>`).join('');
+    if (focused) el.querySelector(`[data-id="${focused}"]`)?.focus();
+  }
+  const orderNow = (list) => Array.from(list.children, (c) => c.dataset.id);
+
+  // Перетаскивание в «Порядке»: часть едет за мышью, соседи уступают ей место, когда мышь
+  // переходит за их середину (по середине — чтобы широкая и узкая не менялись туда-обратно).
+  let ordDrag = null;
+  function orderDown(e) {
+    const chip = e.target.closest?.('.och');
+    if (!chip || e.button !== 0) return;
+    const r = chip.getBoundingClientRect();
+    ordDrag = { chip, list: chip.parentElement, dx: e.clientX - r.left, dy: e.clientY - r.top, x0: e.clientX, y0: e.clientY, moved: false, id: e.pointerId };
+    chip.setPointerCapture(e.pointerId);
+  }
+  function orderMove(e) {
+    const d = ordDrag;
+    if (!d || e.pointerId !== d.id) return;
+    if (!d.moved) {
+      if (Math.hypot(e.clientX - d.x0, e.clientY - d.y0) < 4) return;
+      d.moved = true;
+      d.chip.classList.add('lift');
+      d.list.classList.add('drag');
+    }
+    const kids = Array.from(d.list.children);
+    const at = kids.indexOf(d.chip);
+    for (const c of kids) {
+      if (c === d.chip) continue;
+      const b = c.getBoundingClientRect();
+      if (e.clientY < b.top || e.clientY > b.bottom || e.clientX < b.left || e.clientX > b.right) continue;
+      const after = kids.indexOf(c) > at;
+      const mid = b.left + b.width / 2;
+      if (after && e.clientX > mid) d.list.insertBefore(d.chip, c.nextSibling);
+      else if (!after && e.clientX < mid) d.list.insertBefore(d.chip, c);
+      break;
+    }
+    d.chip.style.transform = '';
+    const b = d.chip.getBoundingClientRect();
+    d.chip.style.transform = `translate(${Math.round(e.clientX - d.dx - b.left)}px,${Math.round(e.clientY - d.dy - b.top)}px)`;
+  }
+  function orderUp(e) {
+    const d = ordDrag;
+    if (!d || e.pointerId !== d.id) return;
+    ordDrag = null;
+    d.chip.classList.remove('lift');
+    d.chip.style.transform = '';
+    d.list.classList.remove('drag');
+    if (!d.moved) return;
+    const key = d.list.dataset.order;
+    d.list.dataset.sig = orderNow(d.list).join();
+    ax.setA(key, orderNow(d.list));
+  }
+  function orderKey(e) {
+    const chip = e.target.closest?.('.och');
+    if (!chip || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
+    e.preventDefault();
+    const list = chip.parentElement;
+    const ids = orderNow(list);
+    const i = ids.indexOf(chip.dataset.id);
+    const j = i + (e.key === 'ArrowLeft' ? -1 : 1);
+    if (j < 0 || j >= ids.length) return;
+    [ids[i], ids[j]] = [ids[j], ids[i]];
+    ax.setA(list.dataset.order, ids);
+  }
+
+  // Своя картинка фона. Интерфейс сам уменьшает её до размера экрана (не больше 3840 px по
+  // длинной стороне) и пересжимает в JPEG: так в профиль не попадут ни мегабайты исходника,
+  // ни метаданные снимка (место съёмки, камера). В Rust — кусками, как файлы отчёта.
+  const WP_CHUNK = 96 * 1024;
+  let wpSend = null;
+  async function pickWallpaper(file) {
+    if (!file) return;
+    if (!/^image\//.test(file.type)) { ax.toast('Это не картинка'); return; }
+    const btn = $('#wpPick');
+    btn?.classList.add('busy');
+    const url = URL.createObjectURL(file);
+    let blob = null;
+    try {
+      const img = new Image();
+      img.src = url;
+      await img.decode();
+      const screenPx = Math.max(screen.width, screen.height) * (devicePixelRatio || 1);
+      const k = Math.min(1, Math.min(3840, Math.max(1920, screenPx)) / Math.max(img.naturalWidth, img.naturalHeight));
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(img.naturalWidth * k));
+      c.height = Math.max(1, Math.round(img.naturalHeight * k));
+      const g = c.getContext('2d');
+      // Прозрачное в PNG — цветом фона темы (в JPEG прозрачности нет).
+      g.fillStyle = ax.cssHex('var(--bg)');
+      g.fillRect(0, 0, c.width, c.height);
+      g.drawImage(img, 0, 0, c.width, c.height);
+      blob = await new Promise((done) => c.toBlob(done, 'image/jpeg', 0.9));
+    } catch {
+      blob = null;
+    }
+    URL.revokeObjectURL(url);
+    if (!blob) { btn?.classList.remove('busy'); ax.toast('Эту картинку не открыть'); return; }
+    wpSend = { bytes: new Uint8Array(await blob.arrayBuffer()), sent: 0, expect: 0 };
+    sendWallpaperChunk();
+  }
+  function sendWallpaperChunk() {
+    const part = wpSend.bytes.subarray(wpSend.sent, wpSend.sent + WP_CHUNK);
+    wpSend.expect = wpSend.sent + part.length;
+    ax.send({ cmd: 'wallpaper_chunk', offset: wpSend.sent, data: b64(part) });
+  }
+  function onWallpaper(m) {
+    if (!wpSend) return;
+    const done = () => { wpSend = null; $('#wpPick')?.classList.remove('busy'); };
+    if (m.error) { done(); ax.toast(m.error); return; }
+    if (m.done) {
+      done();
+      ax.swap(() => { ax.A.bgKind = 'image'; ax.A.bgImage = Date.now(); ax.applyAppearance(); });
+      ax.saveSettings();
+      return;
+    }
+    if (m.size !== wpSend.expect) return;
+    wpSend.sent = m.size;
+    if (wpSend.sent >= wpSend.bytes.length) ax.send({ cmd: 'wallpaper_commit' });
+    else sendWallpaperChunk();
   }
 
   // Заливка до бегунка и пузырёк над ним.
@@ -811,6 +1007,7 @@ function createPanels(ax) {
 
   function onInput(e) {
     const el = e.target;
+    if (el.id === 'wpFile') return;
     if (el.id === 'warpSwitch') {
       if (PX.ready && PX.kind === 'warp') ax.send({ cmd: 'proxy', on: el.checked });
       return;
@@ -844,6 +1041,8 @@ function createPanels(ax) {
     }
     if (b.dataset.layoutPick) { ax.swap(() => { ax.A.layout = b.dataset.layoutPick; ax.applyAppearance(); }, e); ax.saveSettings(); return; }
     const seg = b.closest('.seg');
+    // «Картинка», а своей ещё нет — сразу выбор файла (щелчок человека: окно выбора откроется).
+    if (seg?.dataset.key === 'bgKind' && b.dataset.v === 'image' && !(+ax.A.bgImage > 0)) $('#wpFile', sheet)?.click();
     if (seg?.dataset.key && b.dataset.v) {
       const key = seg.dataset.key;
       ax.swap(() => { ax.A[key] = b.dataset.v; if (key === 'mode') ax.A.preset = 'custom'; ax.applyAppearance(); }, e);
@@ -888,10 +1087,24 @@ function createPanels(ax) {
         requestExtensions({ cmd: 'extension_remove', id: b.dataset.extensionId });
         break;
       case 'px-apply': applyProxy(); break;
-      case 'copy': ax.copyText(JSON.stringify(ax.A, null, 2)); ax.toast('Тема скопирована'); break;
+      // Своя картинка фона остаётся у владельца: в тексте темы её нет.
+      case 'copy': ax.copyText(JSON.stringify({ ...ax.A, bgImage: undefined }, null, 2)); ax.toast('Тема скопирована'); break;
       case 'import-toggle': { const box = $('.import-box', sheet); box.hidden = !box.hidden; break; }
       case 'import-apply': importTheme(); break;
-      case 'reset': ax.swap(() => { ax.resetAppearance(); }, e); ax.saveSettings(); ax.toast('Настройки вида сброшены'); break;
+      case 'reset':
+        if (+ax.A.bgImage > 0) ax.send({ cmd: 'wallpaper_clear' });
+        ax.swap(() => { ax.resetAppearance(); }, e); ax.saveSettings(); ax.toast('Настройки вида сброшены'); break;
+      case 'col-clear': ax.setA(b.dataset.k, ''); break;
+      case 'wp-pick': $('#wpFile', sheet).click(); break;
+      case 'wp-clear':
+        ax.send({ cmd: 'wallpaper_clear' });
+        ax.swap(() => { ax.A.bgImage = 0; ax.A.bgKind = 'theme'; ax.applyAppearance(); }, e);
+        ax.saveSettings();
+        break;
+      case 'order-reset':
+        ax.A.barOrder = [...ax.DEFAULTS.barOrder];
+        ax.setA('actsOrder', [...ax.DEFAULTS.actsOrder]);
+        break;
       case 'import': startImport(b.dataset.browser || onbPick); break;
       case 'install': ax.send({ cmd: 'install' }); b.classList.add('busy'); break;
       case 'default': ax.send({ cmd: 'open_default_apps' }); break;
@@ -1353,6 +1566,16 @@ function createPanels(ax) {
       if (e.target.id === 'pxBypassIn' && e.key === 'Enter') addBypassSite();
     });
     sheet.addEventListener('pointerdown', dragBar);
+    sheet.addEventListener('pointerdown', orderDown);
+    sheet.addEventListener('pointermove', orderMove);
+    sheet.addEventListener('pointerup', orderUp);
+    sheet.addEventListener('pointercancel', orderUp);
+    sheet.addEventListener('keydown', orderKey);
+    sheet.addEventListener('change', (e) => {
+      if (e.target.id !== 'wpFile') return;
+      pickWallpaper(e.target.files?.[0]);
+      e.target.value = '';
+    });
     sheet.addEventListener('keydown', (e) => {
       if (!e.target.matches?.('.bpos-bar')) return;
       const now = ax.A.barPos === 'bottom' ? 'bottom' : 'top';
@@ -1683,5 +1906,5 @@ function createPanels(ax) {
     return many;
   }
 
-  return { open, hide, leave, close, isOpen, sync, onProxy, onExtensions, openOnboarding, onImported, onInstalled, onSystem, importSoon, onReportInfo, onReported, onReportFile, bugSoon };
+  return { open, hide, leave, close, isOpen, sync, onProxy, onExtensions, openOnboarding, onImported, onInstalled, onSystem, importSoon, onReportInfo, onReported, onReportFile, onWallpaper, bugSoon };
 }

@@ -52,6 +52,20 @@
     preset: 'graphite', mode: 'dark', hue: 265, tint: 0.012, oled: false, accent: '#8b9cff',
     layout: 'one', barPos: 'top', radius: 10, gap: 6, font: 'system', customFont: '', fontSize: 12.5, speed: 1,
     showNav: true, showAiBtn: true, showNetBtn: true, bookmarksBar: true, fullUrl: false, customCss: '', aiWidth: 400, island: true, islandVideo: true, islandPip: true, islandCollapsed: false, islandSide: 'panel',
+    // Фон окна: как в теме, свой цвет, градиент или своя картинка (bgImage — метка
+    // версии файла wallpaper.jpg в профиле, 0 — картинки нет).
+    bgKind: 'theme', bgColor: '#2b2140', bgFrom: '#5b3fd9', bgVia: '#c2477f', bgTo: '#f0a24f', bgAngle: 135, bgImage: 0,
+    bgDim: 0.25, bgNewtab: true, glass: 0.5, glassBlur: 18, depth: 0,
+    // Свои цвета частей поверх темы; пусто — из темы.
+    colTab: '', colOmni: '', colText: '', colIcons: '',
+    barOrder: ['nav', 'tabs', 'omni', 'acts'], actsOrder: ['dl', 'ext', 'net', 'ai', 'set'],
+  };
+  const BAR_PARTS = DEFAULTS.barOrder;
+  const ACT_PARTS = DEFAULTS.actsOrder;
+  // Свой порядок частей: только известные, каждая один раз, недостающие — в конец по умолчанию.
+  const orderOf = (v, all) => {
+    const own = Array.isArray(v) ? v.filter((x, i) => all.includes(x) && v.indexOf(x) === i) : [];
+    return [...own, ...all.filter((x) => !own.includes(x))];
   };
   const FAV_COLORS = ['#7F77DD', '#1D9E75', '#D85A30', '#378ADD', '#D4537E', '#BA7517', '#639922', '#534AB7'];
 
@@ -193,24 +207,38 @@
     const l = A.layout;
     app.dataset.layout = l;
     app.dataset.bar = A.barPos === 'bottom' ? 'bottom' : 'top';
-    if (l === placed) { queueLayout(); return; }
-    placed = l;
-    const [nav, tabs, omni, acts, wc, grow] = ['#nav', '#tabs', '#omni', '#acts', '#wc', '#growA'].map((s) => $(s));
+    const order = orderOf(A.barOrder, BAR_PARTS);
+    const acts = orderOf(A.actsOrder, ACT_PARTS);
+    const key = `${l}|${order}|${acts}`;
+    if (key === placed) { queueLayout(); return; }
+    placed = key;
+    const [nav, tabs, omni, actsEl, wc, grow] = ['#nav', '#tabs', '#omni', '#acts', '#wc', '#growA'].map((s) => $(s));
+    const part = { nav, tabs, omni, acts: actsEl };
+    // Порядок частей на панели — свой (Настройки → Раскладка → Порядок), кнопки окна — всегда с краю.
+    const parts = (...only) => order.filter((p) => only.includes(p)).map((p) => part[p]);
     if (l === 'two') {
       $('#row1').append(tabs, wc);
-      $('#row2').append(nav, omni, acts);
+      $('#row2').append(...parts('nav', 'omni', 'acts'));
       $('#parts').append(grow);
       $('#row2').after($('#bmbar'));
     } else if (l === 'side') {
       $('#sideTop').append(nav, grow, wc);
-      $('#side').append(omni, tabs, acts);
+      // Сбоку адресная строка по умолчанию над вкладками; свой порядок — как на панели.
+      const own = order.join() !== BAR_PARTS.join();
+      const slot = tabs.parentNode === $('#side') ? tabs.previousElementSibling : null;
+      $('#side').append(...(own ? parts('omni', 'tabs', 'acts') : [omni, tabs, actsEl]));
+      // Место островка (ui/island.js) — прямо над вкладками, где бы они теперь ни стояли.
+      if (slot && slot !== omni && slot !== actsEl && slot.id !== 'sideTop') $('#side').insertBefore(slot, tabs);
       // Вкладки сбоку: панель закладок — над страницей, а не над всем окном.
       $('#main').prepend($('#bmbar'));
     } else {
-      $('#row1').append(nav, tabs, omni, acts, wc);
+      $('#row1').append(...parts('nav', 'tabs', 'omni', 'acts'), wc);
       $('#parts').append(grow);
       $('#row2').after($('#bmbar'));
     }
+    // Кнопки справа: «Обновить» и ответы — всегда первыми, остальные — в своём порядке.
+    const ACT = { dl: ['#dlBtn'], ext: ['#extensionActions', '#chromeExtensionInstall', '#extensionsBtn'], net: ['#netBtn'], ai: ['#aiBtn'], set: ['#setBtn'] };
+    actsEl.append(...['#bivBtn', '#ansBtn', '#updBtn'].map((s) => $(s)), ...acts.flatMap((a) => ACT[a].map((s) => $(s))));
     queueLayout();
   }
 
@@ -267,6 +295,50 @@
   function fgFor(c) {
     const n = parseInt(c.slice(1), 16);
     return 0.299 * (n >> 16 & 255) + 0.587 * (n >> 8 & 255) + 0.114 * (n & 255) > 150 ? '#0b0b10' : '#ffffff';
+  }
+
+  // ---------- фон окна, стекло, объём, свои цвета частей ----------
+  // Фон (цвет, градиент или картинка) лежит слоем .wall под всем интерфейсом: панели —
+  // это он же, размытый и прикрытый цветом темы (--veil), а на новой вкладке он чистый.
+  // Страница сайта — свой webview поверх интерфейса: её всё это не касается.
+  function applyLook(st) {
+    const kind = ['color', 'gradient', 'image'].includes(A.bgKind) ? A.bgKind : 'theme';
+    let wall = '';
+    if (kind === 'color') {
+      const c = hex(A.bgColor, DEFAULTS.bgColor);
+      wall = `linear-gradient(${c},${c})`;
+    } else if (kind === 'gradient') {
+      const stops = [A.bgFrom, A.bgVia, A.bgTo].map((c) => hex(c, '')).filter(Boolean);
+      if (stops.length === 1) stops.push(stops[0]);
+      if (stops.length) wall = `linear-gradient(${Math.round(clamp(A.bgAngle, 0, 360, 135))}deg,${stops.join(',')})`;
+    } else if (kind === 'image' && +A.bgImage > 0) {
+      wall = `url("wallpaper.jpg?v=${Math.round(+A.bgImage)}")`;
+    }
+    root.toggleAttribute('data-wall', !!wall);
+    root.toggleAttribute('data-wall-nt', !!wall && A.bgNewtab !== false);
+    if (wall) st.setProperty('--wall', wall); else st.removeProperty('--wall');
+    const dim = clamp(A.bgDim, 0, 0.9, 0.25);
+    const glass = clamp(A.glass, 0, 1, 0.5);
+    st.setProperty('--wall-dim', dim);
+    st.setProperty('--veil', (1 - glass * (1 - dim)).toFixed(3));
+    st.setProperty('--glass', glass);
+    st.setProperty('--glass-blur', clamp(A.glassBlur, 0, 40, 18) + 'px');
+    st.setProperty('--dp', clamp(A.depth, 0, 1, 0));
+    // Свой цвет вкладки и адресной строки — текст на них чёрный или белый, чтобы читался.
+    const part = (name, attr, v) => {
+      const c = hex(v, '');
+      root.toggleAttribute(attr, !!c);
+      if (c) { st.setProperty(name, c); st.setProperty(name + '-fg', fgFor(c)); } else { st.removeProperty(name); st.removeProperty(name + '-fg'); }
+    };
+    part('--tab-on', 'data-col-tab', A.colTab);
+    part('--omni-bg', 'data-col-omni', A.colOmni);
+    const icons = hex(A.colIcons, '');
+    if (icons) st.setProperty('--ic', icons); else st.removeProperty('--ic');
+    const text = hex(A.colText, '');
+    for (const [k, mix] of [['--t1', 100], ['--t2', 72], ['--t3', 52]]) {
+      if (!text) st.removeProperty(k);
+      else st.setProperty(k, mix === 100 ? text : `color-mix(in oklab,${text} ${mix}%,var(--bg))`);
+    }
   }
 
   // ---------- свой CSS ----------
@@ -366,6 +438,7 @@
     st.setProperty('--ai-w', clamp(A.aiWidth, 280, 2000, 400) + 'px');
     const custom = String(A.customFont || '').replace(/["\\;{}<>]/g, '').trim();
     st.setProperty('--font', A.font === 'custom' && custom ? `"${custom}",${FONTS.system}` : (FONTS[A.font] || FONTS.system));
+    applyLook(st);
     app.classList.toggle('no-nav', !A.showNav);
     app.classList.toggle('no-ai-btn', !A.showAiBtn);
     app.classList.toggle('no-net-btn', A.showNetBtn === false);
@@ -448,7 +521,8 @@
   }
   function mergeAppearance(obj) {
     const next = { ...A };
-    for (const k of Object.keys(DEFAULTS)) if (k in obj && typeof obj[k] === typeof DEFAULTS[k]) next[k] = obj[k];
+    // Своя картинка фона — файл в профиле владельца темы: метку его версии не берём.
+    for (const k of Object.keys(DEFAULTS)) if (k !== 'bgImage' && k in obj && typeof obj[k] === typeof DEFAULTS[k]) next[k] = obj[k];
     A = next;
     A.preset = 'custom';
     applyAppearance();
@@ -1260,7 +1334,9 @@
   const panels = createPanels({
     get A() { return A; },
     get B() { return B; },
-    PRESETS, ACCENTS,
+    PRESETS, ACCENTS, DEFAULTS, orderOf,
+    // Цвет из CSS (переменная темы) — в #rrggbb для палитры.
+    cssHex(css) { probe.style.color = css; return toHex(getComputedStyle(probe).color); },
     esc, send, toast, swap, ms, speed, setOverlay, copyText, setA, mergeAppearance,
     openExtension: (id) => openExtensionFrom(id, $('#extensionsBtn')),
     cssLoads, cssCut: () => cssCut,
@@ -1544,6 +1620,7 @@
     reported(m) { panels.onReported(m); },
     answers(m) { ans.onList(m); },
     report_file(m) { panels.onReportFile(m); },
+    wallpaper(m) { panels.onWallpaper(m); },
     history(m) { hist.onPage(m); },
     tasks(m) { tk.onData(m); tmem.onData(m); },
     history_count(m) { hist.onCount(m); },

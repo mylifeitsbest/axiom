@@ -150,7 +150,7 @@ fn text(data: &[u8]) -> String {
 }
 
 /// Base64 (стандартный алфавит, `=` в конце можно опустить).
-fn base64(s: &str) -> Option<Vec<u8>> {
+pub(crate) fn base64(s: &str) -> Option<Vec<u8>> {
     let s = s.trim_end_matches('=').as_bytes();
     if s.len() % 4 == 1 {
         return None;

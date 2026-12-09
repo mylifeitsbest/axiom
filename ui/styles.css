@@ -65,7 +65,7 @@ input,textarea,select{font:inherit;color:inherit}
 /* ---------- кнопки ---------- */
 .nav{display:flex;gap:1px}
 .app.no-nav .nav{display:none}
-.ib{width:28px;height:28px;display:grid;place-items:center;border-radius:calc(var(--r)*.7);color:var(--t2);flex:none;transition:background-color var(--d1),color var(--d1),transform var(--d1) var(--e)}
+.ib{width:28px;height:28px;display:grid;place-items:center;border-radius:calc(var(--r)*.7);color:var(--ic,var(--t2));flex:none;transition:background-color var(--d1),color var(--d1),transform var(--d1) var(--e)}
 .ib:hover{background:var(--s1);color:var(--t1)}
 .ib:active{transform:scale(.9)}
 .ib.sm{width:24px;height:24px}
@@ -82,7 +82,7 @@ input,textarea,select{font:inherit;color:inherit}
 .tablist{display:flex;align-items:center;gap:2px;min-width:0;flex:0 1 auto}
 .tab{position:relative;display:flex;align-items:center;gap:7px;height:30px;padding:0 5px 0 9px;border-radius:calc(var(--r)*.8);color:var(--t2);flex:0 1 190px;width:190px;max-width:190px;min-width:34px;white-space:nowrap;overflow:hidden;transition:max-width var(--d3) var(--e),background-color var(--d2),color var(--d2),opacity var(--d2),transform var(--d2) var(--e)}
 .tab:hover{background:color-mix(in oklab,var(--s1) 55%,transparent);color:var(--t1)}
-.tab.on{background:var(--s1);color:var(--t1)}
+.tab.on{background:var(--tab-on,var(--s1));color:var(--t1)}
 .tab.in{animation:pop var(--d3) var(--sp) both}
 .tab.out{max-width:0!important;min-width:0!important;padding:0!important;opacity:0;transform:scale(.85);pointer-events:none}
 .tab.drag{z-index:2;background:var(--s2);box-shadow:var(--shadow);transition:none}
@@ -115,7 +115,7 @@ input,textarea,select{font:inherit;color:inherit}
 
 /* ---------- адресная строка ---------- */
 /* Ширина в целых пикселях (round): от дробной ширины строки значки и текст в ней сидели на полупикселе. */
-.omni{position:relative;display:flex;align-items:center;height:32px;padding:0 2px 0 10px;background:var(--s1);border-radius:var(--r);color:var(--t2);min-width:0;flex:0 0 clamp(220px,30vw,440px);flex-basis:clamp(220px,round(30vw,1px),440px);transition:flex-basis var(--d3) var(--e),box-shadow var(--d2),background-color var(--d3)}
+.omni{position:relative;display:flex;align-items:center;height:32px;padding:0 2px 0 10px;background:var(--omni-bg,var(--s1));border-radius:var(--r);color:var(--t2);min-width:0;flex:0 0 clamp(220px,30vw,440px);flex-basis:clamp(220px,round(30vw,1px),440px);transition:flex-basis var(--d3) var(--e),box-shadow var(--d2),background-color var(--d3)}
 .omni.focus{flex-basis:clamp(300px,44vw,640px);flex-basis:clamp(300px,round(44vw,1px),640px);box-shadow:0 0 0 1.5px color-mix(in oklab,var(--acc) 70%,transparent)}
 .omni.nf{box-shadow:0 0 0 1.5px #e5484d}
 [data-layout=two] .omni{flex:1 1 auto;max-width:820px;margin:0 auto}
@@ -183,13 +183,13 @@ input,textarea,select{font:inherit;color:inherit}
    Размеры — от области новой вкладки (контейнер nt): она бывает узкой рядом с панелью ИИ и низкой в маленьком окне. */
 .newtab{
   --nt-plate:oklch(.93 calc(var(--c)/2) var(--h));--nt-ring:0 1px 2px rgb(0 0 0/.3);--nt-lift:0 14px 24px -10px rgb(0 0 0/.65);
-  --nt-field:var(--s1);--nt-field-sh:0 0 0 1px var(--line);--nt-glow:17%;
+  --nt-field:var(--omni-bg,var(--s1));--nt-field-sh:0 0 0 1px var(--line);--nt-glow:17%;
   position:absolute;inset:0;display:none;flex-direction:column;align-items:center;padding:20px 20px calc(20px + 6vh);overflow:hidden auto;container:nt/size}
 /* OLED: свечение меньше и слабее — края остаются чёрными. */
 [data-mode=dark][data-oled=true] .newtab{--nt-plate:oklch(.9 0 0);--nt-glow:10%;--nt-glow-w:min(760px,120%)}
 [data-mode=light] .newtab{
   --nt-plate:#fff;--nt-ring:0 0 0 1px var(--line),0 2px 6px -2px rgb(0 0 0/.12);--nt-lift:0 0 0 1px var(--line),0 14px 22px -10px rgb(0 0 0/.25);
-  --nt-field:#fff;--nt-field-sh:0 0 0 1px var(--line),0 8px 22px -14px rgb(0 0 0/.22);--nt-glow:12%}
+  --nt-field:var(--omni-bg,#fff);--nt-field-sh:0 0 0 1px var(--line),0 8px 22px -14px rgb(0 0 0/.22);--nt-glow:12%}
 .content.nt .newtab{display:flex;animation:fade var(--d3) var(--e) both}
 .newtab::-webkit-scrollbar{width:10px}
 .newtab::-webkit-scrollbar-thumb{background:var(--s3);border-radius:5px;border:3px solid transparent;background-clip:padding-box}
@@ -1250,3 +1250,63 @@ button.trp-row .i{width:15px;height:15px;color:var(--t2)}
 .biv-field input.bad{box-shadow:inset 0 0 0 2px #e5484d}
 .biv-err{display:block;margin:6px 4px 0;color:#e5484d;font-size:calc(var(--fs) - 1px)}
 .biv-cmd{margin:10px 2px 0;padding:10px 12px;border-radius:calc(var(--r)*.75);background:var(--bg);color:var(--t1);font:12px/1.5 ui-monospace,Consolas,monospace;white-space:pre-wrap;word-break:break-all;user-select:text}
+
+/* ---------- фон окна, стекло, объём, свои цвета (applyLook в app.js) ----------
+   .wall — фон под всем интерфейсом: цвет, градиент или своя картинка. Панели — это он же,
+   размытый (--glass-blur) и прикрытый цветом темы (--veil: чем прозрачнее панели, тем меньше).
+   На новой вкладке фон чистый, только затемнён (--wall-dim). Страница сайта — свой webview
+   поверх интерфейса, её это не касается. */
+.wall{position:fixed;inset:0;z-index:-1;display:none;overflow:hidden;pointer-events:none}
+[data-wall] .wall{display:block}
+.wall::before{content:"";position:absolute;inset:calc(var(--glass-blur,0px)*-2);background:var(--wall) center/cover no-repeat;filter:blur(var(--glass-blur,0px))}
+.wall::after{content:"";position:absolute;inset:0;background:var(--bg);opacity:var(--veil,1);transition:background-color var(--d3)}
+.nt-wall{position:absolute;inset:0;display:none;pointer-events:none;background:var(--wall) center/cover no-repeat fixed}
+.nt-wall::after{content:"";position:absolute;inset:0;background:var(--bg);opacity:var(--wall-dim,0)}
+[data-wall-nt] .nt-wall{display:block}
+[data-wall-nt] .nt-glow{display:none}
+/* Вкладка и адресная строка на фоне — тоже стекло: сквозь них виден фон. */
+[data-wall] .tab.on{background:color-mix(in oklab,var(--tab-on,var(--s1)) calc(100% - var(--glass)*45%),transparent)}
+[data-wall] .tab:not(.on):hover{background:color-mix(in oklab,var(--s1) calc(55% - var(--glass)*25%),transparent)}
+[data-wall] .omni{background:color-mix(in oklab,var(--omni-bg,var(--s1)) calc(100% - var(--glass)*45%),transparent)}
+[data-wall-nt] .newtab{--nt-field:color-mix(in oklab,var(--omni-bg,var(--s1)) 82%,transparent)}
+/* Подписи на картинке: ярче обычного и с мягкой тенью цвета темы, чтобы читались на любом фоне. */
+[data-wall-nt] .newtab{--t3:var(--t2);text-shadow:0 1px 8px color-mix(in oklab,var(--bg) 75%,transparent)}
+[data-wall-nt] .nt-search{text-shadow:none}
+/* Свой цвет вкладки и адресной строки: текст и значки на них — чёрные или белые. */
+[data-col-tab] .tab.on{--t1:var(--tab-on-fg);--t2:color-mix(in oklab,var(--tab-on-fg) 70%,var(--tab-on));--t3:color-mix(in oklab,var(--tab-on-fg) 50%,var(--tab-on));--ic:var(--t2)}
+[data-col-omni] .omni,[data-col-omni] .nt-search{--t1:var(--omni-bg-fg);--t2:color-mix(in oklab,var(--omni-bg-fg) 70%,var(--omni-bg));--t3:color-mix(in oklab,var(--omni-bg-fg) 50%,var(--omni-bg));--ic:var(--t2)}
+/* Объём: 0 — плоско, как было; дальше — тень под вкладкой, адресной строкой и страницей,
+   блик по верхнему краю и тонкая обводка. */
+:root{--dp:0;--dp-a:.55;--dp-hl:.1}
+[data-mode=light]{--dp-a:.2;--dp-hl:.8}
+:root{--dp-sh:0 calc(var(--dp)*3px) calc(var(--dp)*10px) rgb(0 0 0/calc(var(--dp)*var(--dp-a))),inset 0 1px oklch(1 0 0/calc(var(--dp)*var(--dp-hl))),0 0 0 calc(var(--dp)*.5px) var(--line)}
+.tab.on:not(.drag),.omni:not(.focus):not(.nf){box-shadow:var(--dp-sh)}
+.ib:hover{box-shadow:inset 0 1px oklch(1 0 0/calc(var(--dp)*var(--dp-hl)*.8)),0 calc(var(--dp)*2px) calc(var(--dp)*6px) rgb(0 0 0/calc(var(--dp)*var(--dp-a)*.6))}
+.content{box-shadow:0 calc(var(--dp)*12px) calc(var(--dp)*34px) calc(var(--dp)*-8px) rgb(0 0 0/calc(var(--dp)*var(--dp-a))),0 0 0 calc(var(--dp)*1px) var(--line)}
+/* Настройки: свой цвет части (кружок с палитрой, крестик «как в теме»), картинка фона, порядок. */
+.cp{position:relative;display:block;width:28px;height:28px;border-radius:50%;overflow:hidden;flex:none;background:var(--sw);box-shadow:inset 0 0 0 1px rgb(127 127 127/.35);transition:transform var(--d1) var(--sp)}
+.cp:hover{transform:scale(1.1)}
+.cp.big{width:34px;height:34px}
+.cp input{position:absolute;inset:-4px;width:calc(100% + 8px);height:calc(100% + 8px);opacity:0;border:0;padding:0;cursor:default}
+.cp:has(input:focus-visible){outline:2px solid var(--acc);outline-offset:2px}
+.cps{display:flex;align-items:center;gap:10px}
+.cpick{display:inline-flex;align-items:center;gap:6px}
+.cp-auto{display:none;color:var(--t3);font-size:calc(var(--fs) - 1px)}
+.cpick.auto .cp-auto{display:inline}
+.cpick.auto .cp{background:repeating-linear-gradient(135deg,var(--s2) 0 4px,var(--s3) 4px 8px)}
+.cpick.auto .cp-x{visibility:hidden}
+.wp{display:flex;align-items:center;gap:10px}
+.seg[data-key=bgKind]{align-self:flex-start}
+.wp-thumb{width:64px;height:40px;border-radius:calc(var(--r)*.6);background:var(--s2) center/cover no-repeat;box-shadow:inset 0 0 0 1px var(--line)}
+.wp-thumb.none{background-image:repeating-linear-gradient(135deg,var(--s2) 0 6px,var(--s1) 6px 12px)}
+.ord{display:flex;flex-wrap:wrap;gap:6px;padding:4px;border-radius:calc(var(--r) + 2px);background:var(--bg);box-shadow:inset 0 0 0 1px var(--line);touch-action:none}
+.och{display:inline-flex;align-items:center;gap:7px;height:34px;padding:0 13px 0 10px;border-radius:calc(var(--r)*.75);background:var(--s1);color:var(--t1);box-shadow:0 0 0 1px var(--line);cursor:grab;transition:background-color var(--d1),box-shadow var(--d2),transform var(--d2) var(--e)}
+.och .i{color:var(--t2)}
+.och:hover{background:var(--s2)}
+.och:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.ord.drag .och{cursor:grabbing}
+.och.lift{position:relative;z-index:2;background:var(--s2);box-shadow:var(--shadow),0 0 0 1.5px var(--acc);transition:none}
+.ord-btns{margin:2px 0 12px}
+.cps .cpick{position:relative}
+.cps .cp-x{position:absolute;right:-7px;top:-7px;width:18px;height:18px;border-radius:50%;background:var(--s2);box-shadow:0 0 0 2px var(--s1)}
+.cps .cp-x .i{width:10px;height:10px}

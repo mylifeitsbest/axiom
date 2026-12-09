@@ -113,6 +113,7 @@ fn run() -> Result<()> {
     #[cfg(not(target_os = "linux"))]
     let heavy = false;
     reports::start(&paths.root, heavy);
+    ui::wallpaper::start(&paths.root);
     #[cfg(target_os = "linux")]
     gpu.announce(&paths);
     // Без WebView2 окна не будет: спросить, установить ли его, а не закрыться молча.

@@ -789,6 +789,23 @@ impl App {
                 });
             }
             UiCmd::ReportFileDrop { slot } => crate::reports::detach(slot),
+            UiCmd::WallpaperChunk { offset, data } => {
+                let written = crate::ui::wallpaper::write_chunk(offset, &data);
+                self.send(&ToUi::Wallpaper {
+                    size: *written.as_ref().unwrap_or(&0),
+                    done: false,
+                    error: written.err(),
+                });
+            }
+            UiCmd::WallpaperCommit => {
+                let done = crate::ui::wallpaper::commit();
+                self.send(&ToUi::Wallpaper {
+                    size: 0,
+                    done: done.is_ok(),
+                    error: done.err(),
+                });
+            }
+            UiCmd::WallpaperClear => crate::ui::wallpaper::clear(),
         }
         Ok(Flow::Continue)
     }

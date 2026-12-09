@@ -18,6 +18,9 @@ pub mod answers;
 #[cfg(target_os = "linux")]
 mod coredump;
 mod files;
+
+/// Base64 из интерфейса (куски файлов): нужен и картинке фона окна.
+pub(crate) use files::base64;
 mod journal;
 mod meta;
 mod scrub;

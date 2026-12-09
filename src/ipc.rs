@@ -572,6 +572,16 @@ pub enum UiCmd {
     ReportFileDrop {
         slot: usize,
     },
+    /// Кусок своей картинки фона окна (JPEG): `offset` — сколько байт уже пришло,
+    /// `data` — следующие байты в base64.
+    WallpaperChunk {
+        offset: u64,
+        data: String,
+    },
+    /// Все куски картинки фона пришли — она заменяет прежнюю.
+    WallpaperCommit,
+    /// Картинку фона убрали.
+    WallpaperClear,
 }
 
 /// Где открыть закладку: в этой вкладке, в новой или в новой фоновой
@@ -789,6 +799,16 @@ fn validate(cmd: &UiCmd) -> Result<(), IpcError> {
         }
         UiCmd::ReportFileDrop { slot } if *slot >= crate::reports::SLOTS => {
             return Err(IpcError::Invalid("report_file"));
+        }
+        UiCmd::WallpaperChunk { offset, data } => {
+            short(
+                data,
+                crate::ui::wallpaper::MAX_CHUNK.div_ceil(3) * 4,
+                "wallpaper",
+            )?;
+            if *offset > crate::ui::wallpaper::MAX_BYTES {
+                return Err(IpcError::Invalid("wallpaper"));
+            }
         }
         UiCmd::AnswersSeen { ids } => {
             if ids.len() > 32 {
@@ -1046,6 +1066,13 @@ pub enum ToUi<'a> {
     ReportFile {
         slot: usize,
         size: u64,
+        error: Option<&'a str>,
+    },
+    /// Ответ на кусок картинки фона (`size` — сколько байт на диске) или на
+    /// `wallpaper_commit` (`done`); `error` — почему картинка не принята.
+    Wallpaper {
+        size: u64,
+        done: bool,
         error: Option<&'a str>,
     },
     /// Записи для страницы истории: ответ на `history` с теми же `q` и `offset`.
@@ -1752,6 +1779,37 @@ mod tests {
             out,
             r#"{"type":"report_file","slot":2,"size":10,"error":null}"#
         );
+    }
+
+    #[test]
+    fn parses_wallpaper() {
+        assert!(matches!(
+            parse(r#"{"cmd":"wallpaper_chunk","offset":0,"data":"/9j/"}"#),
+            Ok(UiCmd::WallpaperChunk { offset: 0, data }) if data == "/9j/"
+        ));
+        // Полный кусок влезает в предел сообщения, кусок больше — нет.
+        let chunk = |len: usize| {
+            format!(
+                r#"{{"cmd":"wallpaper_chunk","offset":98304,"data":"{}"}}"#,
+                "A".repeat(len)
+            )
+        };
+        let full = crate::ui::wallpaper::MAX_CHUNK.div_ceil(3) * 4;
+        assert!(parse(&chunk(full)).is_ok());
+        assert!(parse(&chunk(full + 4)).is_err());
+        let far = format!(
+            r#"{{"cmd":"wallpaper_chunk","offset":{},"data":"AAAA"}}"#,
+            crate::ui::wallpaper::MAX_BYTES + 1
+        );
+        assert!(parse(&far).is_err());
+        assert!(matches!(
+            parse(r#"{"cmd":"wallpaper_commit"}"#),
+            Ok(UiCmd::WallpaperCommit)
+        ));
+        assert!(matches!(
+            parse(r#"{"cmd":"wallpaper_clear"}"#),
+            Ok(UiCmd::WallpaperClear)
+        ));
     }
 
     #[test]

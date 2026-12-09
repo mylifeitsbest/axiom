@@ -2,6 +2,7 @@
 //! и проверка, что IPC пришёл именно отсюда.
 
 pub mod hotkeys;
+pub mod wallpaper;
 
 use std::borrow::Cow;
 
@@ -184,6 +185,10 @@ pub fn serve(request: &Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
     // Снимок страницы под окном. Этот протокол есть только у webview интерфейса,
     // поэтому сайты во вкладках снимок не запросят.
     if let Some((mime, bytes)) = crate::tabs::snapshot::serve(path) {
+        return respond(StatusCode::OK, mime, Cow::Owned(bytes));
+    }
+    // Своя картинка фона окна из профиля — тоже только интерфейсу.
+    if let Some((mime, bytes)) = wallpaper::serve(path) {
         return respond(StatusCode::OK, mime, Cow::Owned(bytes));
     }
     let Some(asset) = ASSETS.iter().find(|a| a.path == path) else {

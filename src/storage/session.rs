@@ -1,4 +1,8 @@
-//! Сессия: открытые вкладки восстанавливаются лениво (спящими) при запуске.
+//! Сессия: открытые окна и их вкладки восстанавливаются лениво (спящими) при запуске.
+//!
+//! Вкладки всех окон лежат одним списком `tabs`, окно за окном, а `windows` говорит,
+//! сколько из них у каждого окна. Версии с одним окном поля `windows` не знают и
+//! открывают все вкладки в одном окне — ни одна не теряется.
 
 use serde::{Deserialize, Serialize};
 
@@ -32,41 +36,113 @@ fn is_full_volume(volume: &u8) -> bool {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Session {
+    /// Вкладки всех окон по порядку: окно за окном.
     pub tabs: Vec<SavedTab>,
+    /// Активная вкладка — номер в `tabs` (для версий с одним окном).
     pub active: usize,
+    /// Окна по порядку вкладок в `tabs`. Пусто (сессия версии с одним окном) —
+    /// все вкладки в одном окне. После `load` здесь всегда хотя бы одно окно.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<SavedWindow>,
+}
+
+/// Окно сессии.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedWindow {
+    /// Сколько вкладок из `Session::tabs` (подряд) — этого окна.
+    pub tabs: usize,
+    /// Активная вкладка окна — номер среди его вкладок.
+    #[serde(default)]
+    pub active: usize,
+    /// Где окно было в обычном виде (не свёрнутым и не развёрнутым).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<Place>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub maximized: bool,
+}
+
+/// Место окна на экране в физических пикселях: левый верхний угол и размер.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Place {
+    pub x: i32,
+    pub y: i32,
+    pub w: u32,
+    pub h: u32,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 impl Session {
     pub fn load(paths: &Paths) -> Option<Self> {
-        let mut s: Session = read_json(&paths.root.join(FILE))?;
-        s.tabs.truncate(MAX_TABS);
+        let s: Session = read_json(&paths.root.join(FILE))?;
+        s.normalized()
+    }
+
+    /// Окна с их вкладками: только то, что можно открыть, активная — на месте.
+    /// `None` — открывать нечего.
+    fn normalized(mut self) -> Option<Self> {
+        let total = self.tabs.len();
+        // Окна не сходятся с вкладками (файл старой версии или испорчен) — одно окно.
+        if self.windows.is_empty() || self.windows.iter().map(|w| w.tabs).sum::<usize>() != total {
+            let place = self.windows.first().and_then(|w| w.place);
+            self.windows = vec![SavedWindow {
+                tabs: total,
+                active: self.active,
+                place,
+                maximized: false,
+            }];
+        }
         // Вкладки настроек, истории, диспетчера задач и загрузок восстанавливаются
-        // ими же, но только по одной.
+        // ими же, но только по одной на все окна.
         let (mut settings, mut history, mut tasks, mut downloads) = (false, false, false, false);
-        let keep: Vec<bool> = s
-            .tabs
-            .iter()
-            .map(|t| {
-                let extra = (t.url == SETTINGS && std::mem::replace(&mut settings, true))
-                    || (t.url == HISTORY && std::mem::replace(&mut history, true))
-                    || (t.url == TASKS && std::mem::replace(&mut tasks, true))
-                    || (t.url == DOWNLOADS && std::mem::replace(&mut downloads, true));
-                is_restorable(&t.url) && !extra
-            })
-            .collect();
-        // Выброшенные вкладки левее активной сдвигают её номер.
-        let dropped_before = keep[..s.active.min(keep.len())]
-            .iter()
-            .filter(|k| !**k)
-            .count();
-        s.active -= dropped_before;
-        let mut keep = keep.into_iter();
-        s.tabs.retain(|_| keep.next().unwrap_or(false));
-        if s.tabs.is_empty() {
+        let mut tabs = std::mem::take(&mut self.tabs).into_iter();
+        let mut kept_tabs = Vec::new();
+        let mut windows = Vec::new();
+        for window in &self.windows {
+            let mut kept = Vec::new();
+            // Выброшенные вкладки левее активной сдвигают её номер.
+            let mut active = window.active;
+            for (i, tab) in tabs.by_ref().take(window.tabs).enumerate() {
+                let extra = (tab.url == SETTINGS && std::mem::replace(&mut settings, true))
+                    || (tab.url == HISTORY && std::mem::replace(&mut history, true))
+                    || (tab.url == TASKS && std::mem::replace(&mut tasks, true))
+                    || (tab.url == DOWNLOADS && std::mem::replace(&mut downloads, true));
+                if is_restorable(&tab.url) && !extra && kept_tabs.len() + kept.len() < MAX_TABS {
+                    kept.push(tab);
+                } else if i < window.active {
+                    active = active.saturating_sub(1);
+                }
+            }
+            if kept.is_empty() {
+                continue;
+            }
+            windows.push(SavedWindow {
+                tabs: kept.len(),
+                active: active.min(kept.len() - 1),
+                ..*window
+            });
+            kept_tabs.extend(kept);
+        }
+        if kept_tabs.is_empty() {
             return None;
         }
-        s.active = s.active.min(s.tabs.len() - 1);
-        Some(s)
+        self.active = windows.first().map_or(0, |w| w.active);
+        self.tabs = kept_tabs;
+        self.windows = windows;
+        Some(self)
+    }
+
+    /// Окна по порядку: какое и его вкладки.
+    pub fn windows(&self) -> impl Iterator<Item = (&SavedWindow, &[SavedTab])> {
+        let mut start = 0;
+        self.windows.iter().map(move |w| {
+            let end = (start + w.tabs).min(self.tabs.len());
+            let tabs = &self.tabs[start.min(end)..end];
+            start = end;
+            (w, tabs)
+        })
     }
 
     pub fn save(&self, paths: &Paths) -> anyhow::Result<()> {
@@ -153,6 +229,7 @@ mod tests {
                 tab(DOWNLOADS),
             ],
             active: 4,
+            windows: Vec::new(),
         };
         assert!(saved.save(&paths).is_ok());
         let loaded = Session::load(&paths);
@@ -186,6 +263,7 @@ mod tests {
                 tab("https://b.example/"),
             ],
             active: 3,
+            windows: Vec::new(),
         };
         assert!(saved.save(&paths).is_ok());
         let loaded = Session::load(&paths);
@@ -233,10 +311,141 @@ mod tests {
         let saved = Session {
             tabs: Vec::new(),
             active: 0,
+            windows: Vec::new(),
         };
         assert!(saved.save(&paths).is_ok());
         let loaded = Session::load(&paths);
         let _ = std::fs::remove_dir_all(&root);
         assert!(loaded.is_none());
+    }
+
+    fn window(tabs: usize, active: usize) -> SavedWindow {
+        SavedWindow {
+            tabs,
+            active,
+            ..SavedWindow::default()
+        }
+    }
+
+    fn urls(tabs: &[SavedTab]) -> Vec<&str> {
+        tabs.iter().map(|t| t.url.as_str()).collect()
+    }
+
+    #[test]
+    fn single_window_file_opens_one_window() {
+        // Файл версии с одним окном: без `windows`.
+        let old = r#"{"tabs":[{"url":"https://a.example/","title":"a"},{"url":"https://b.example/","title":"b"}],"active":1}"#;
+        let session = serde_json::from_str::<Session>(old)
+            .ok()
+            .and_then(Session::normalized);
+        let Some(session) = session else {
+            panic!("старая сессия не прочиталась");
+        };
+        let windows: Vec<_> = session.windows().collect();
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].0.active, 1);
+        assert_eq!(windows[0].0.place, None);
+        assert_eq!(
+            urls(windows[0].1),
+            ["https://a.example/", "https://b.example/"]
+        );
+    }
+
+    #[test]
+    fn windows_round_trip_and_old_versions_see_all_tabs() {
+        let place = Place {
+            x: -1200,
+            y: 40,
+            w: 900,
+            h: 700,
+        };
+        let saved = Session {
+            tabs: vec![
+                tab("https://a.example/"),
+                tab("https://b.example/"),
+                tab("https://c.example/"),
+            ],
+            active: 1,
+            windows: vec![
+                SavedWindow {
+                    tabs: 2,
+                    active: 1,
+                    place: Some(place),
+                    maximized: false,
+                },
+                SavedWindow {
+                    tabs: 1,
+                    active: 0,
+                    place: None,
+                    maximized: true,
+                },
+            ],
+        };
+        let json = serde_json::to_string(&saved).unwrap_or_default();
+        // Версия с одним окном читает `tabs` и `active` и откроет все три вкладки.
+        #[derive(Deserialize)]
+        struct Old {
+            tabs: Vec<SavedTab>,
+            active: usize,
+        }
+        let old = serde_json::from_str::<Old>(&json).ok();
+        assert!(old.is_some_and(|o| o.tabs.len() == 3 && o.active == 1));
+        let back = serde_json::from_str::<Session>(&json)
+            .ok()
+            .and_then(Session::normalized);
+        let Some(back) = back else {
+            panic!("сессия с окнами не прочиталась");
+        };
+        let windows: Vec<_> = back.windows().collect();
+        assert_eq!(windows.len(), 2);
+        assert_eq!(
+            urls(windows[0].1),
+            ["https://a.example/", "https://b.example/"]
+        );
+        assert_eq!(windows[0].0.place, Some(place));
+        assert_eq!(windows[0].0.active, 1);
+        assert_eq!(urls(windows[1].1), ["https://c.example/"]);
+        assert!(windows[1].0.maximized);
+    }
+
+    #[test]
+    fn window_without_restorable_tabs_is_dropped() {
+        let session = Session {
+            tabs: vec![
+                tab("data:text/html,x"),
+                tab("https://a.example/"),
+                tab(SETTINGS),
+                tab("about:blank"),
+                tab(SETTINGS),
+                tab("https://b.example/"),
+            ],
+            active: 0,
+            windows: vec![window(3, 2), window(2, 0), window(1, 0)],
+        }
+        .normalized();
+        let Some(session) = session else {
+            panic!("сессия пропала целиком");
+        };
+        let windows: Vec<_> = session.windows().collect();
+        // Второе окно: пустая страница и вторые настройки — открывать нечего.
+        assert_eq!(windows.len(), 2);
+        assert_eq!(urls(windows[0].1), ["https://a.example/", SETTINGS]);
+        assert_eq!(windows[0].0.active, 1);
+        assert_eq!(urls(windows[1].1), ["https://b.example/"]);
+        assert_eq!(session.tabs.len(), 3);
+    }
+
+    #[test]
+    fn windows_not_matching_tabs_fall_back_to_one() {
+        let session = Session {
+            tabs: vec![tab("https://a.example/"), tab("https://b.example/")],
+            active: 1,
+            windows: vec![window(5, 0)],
+        }
+        .normalized();
+        let windows: Vec<_> = session.iter().flat_map(|s| s.windows()).collect();
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].1.len(), 2);
+        assert_eq!(windows[0].0.active, 1);
     }
 }

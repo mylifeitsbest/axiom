@@ -18,7 +18,7 @@ impl App {
 
     /// Счётчик активной вкладки (остальные приходят с состоянием вкладок).
     pub(super) fn push_blocked(&self) {
-        let Some(id) = self.tabs.active else {
+        let Some(id) = self.active() else {
             return;
         };
         self.send(&ToUi::Blocked {
@@ -46,7 +46,7 @@ impl App {
     /// Включили — без кэша: реклама, загруженная, пока сайт был разрешён, лежит в
     /// кэше памяти страницы, и оттуда она взялась бы без запроса, мимо блокировщика.
     pub(super) fn adblock_site(&mut self, on: bool) {
-        let Some(tab) = self.tabs.active_tab() else {
+        let Some(tab) = self.active_tab() else {
             return;
         };
         let (id, url) = (tab.id, tab.url.clone());

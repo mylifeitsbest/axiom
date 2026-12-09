@@ -42,18 +42,20 @@ impl App {
     /// его и возвращает туда, откуда открыли.
     pub(super) fn toggle_tasks(&mut self) {
         match self.tabs.tasks() {
-            Some(id) if self.tabs.active == Some(id) => self.close_tab_with(id, false),
+            Some(id) if self.tabs.is_active(id) => self.close_tab_with(id, false),
             _ => self.open_tasks(),
         }
     }
 
     pub(super) fn open_tasks(&mut self) {
         if let Some(id) = self.tabs.tasks() {
-            self.activate(id);
+            self.bring_tab(id);
             return;
         }
-        let from = self.tabs.active;
-        let id = self.tabs.add(TASKS.into(), TASKS_TITLE.into(), false, None);
+        let from = self.active();
+        let id = self
+            .tabs
+            .add(self.cur, TASKS.into(), TASKS_TITLE.into(), false, None);
         if let Some(tab) = self.tabs.get_mut(id) {
             tab.opener = from;
         }
@@ -158,7 +160,9 @@ impl App {
 
     /// Webview, у которых есть страница: интерфейс, панель ИИ и вкладки.
     fn live_webviews(&self) -> impl Iterator<Item = (Owner, &wry::WebView)> {
-        std::iter::once((Owner::Ui, &self.ui))
+        self.wins
+            .iter()
+            .map(|w| (Owner::Ui, &w.ui))
             .chain(self.ai.webview.iter().map(|w| (Owner::Ai, w)))
             .chain(
                 self.tabs
@@ -173,7 +177,7 @@ impl App {
         let Some(tab) = self.tabs.get(id) else {
             return;
         };
-        if tab.webview.is_none() || tab.is_internal() || self.tabs.active == Some(id) {
+        if tab.webview.is_none() || tab.is_internal() || self.tabs.is_active(id) {
             return;
         }
         if self.downloads.is_busy(id) {

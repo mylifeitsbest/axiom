@@ -1,6 +1,6 @@
 //! Axiom — лёгкий браузер на системном WebView.
 //!
-//! Архитектура: одно окно `tao`, в нём служебный webview с интерфейсом (`ui/`)
+//! Архитектура: окна `tao`, в каждом служебный webview с интерфейсом (`ui/`)
 //! и дочерние webview для вкладок и панели ИИ поверх области контента.
 //! Интерфейс общается с Rust через IPC `wry`, сайты доступа к IPC не имеют.
 
@@ -28,7 +28,7 @@ mod update;
 
 use anyhow::Result;
 use tao::{
-    event::{Event, WindowEvent},
+    event::Event,
     event_loop::{ControlFlow, EventLoopBuilder},
 };
 
@@ -130,27 +130,22 @@ fn run() -> Result<()> {
     quit_on_signals(event_loop.create_proxy());
     let registration = claimed.spawn(event_loop.create_proxy());
 
-    event_loop.run(move |event, _target, control_flow| {
+    event_loop.run(move |event, target, control_flow| {
         *control_flow = ControlFlow::Wait;
         let flow = match event {
-            Event::WindowEvent { event, .. } => match event {
-                WindowEvent::CloseRequested => app::Flow::Exit,
-                WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
-                    app.on_resize();
-                    app::Flow::Continue
-                }
-                WindowEvent::Moved(_) => {
-                    app.on_moved();
-                    app::Flow::Continue
-                }
-                _ => app::Flow::Continue,
-            },
+            Event::WindowEvent {
+                window_id, event, ..
+            } => app.on_window_event(window_id, &event),
             Event::UserEvent(user_event) => app.handle(user_event),
             // Выход из системы, перезагрузка, Restart Manager: tao присылает только
             // это событие и сразу завершает процесс — CloseRequested не будет.
             Event::LoopDestroyed => app::Flow::Exit,
             _ => app::Flow::Continue,
         };
+        // Новые окна (вкладку вытянули из полосы, Ctrl+N) создаются только здесь.
+        if flow == app::Flow::Continue {
+            app.open_windows(target);
+        }
         if flow == app::Flow::Exit {
             // Процессы движка, что умрут дальше, — часть закрытия, а не сбой.
             reports::closing();

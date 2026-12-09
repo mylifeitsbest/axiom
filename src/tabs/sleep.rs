@@ -248,7 +248,13 @@ mod tests {
         let base = Instant::now();
         let mut s = crate::tabs::TabStore::default();
         for i in 0..n {
-            let id = s.add(format!("https://t{i}.example/"), String::new(), false, None);
+            let id = s.add(
+                1,
+                format!("https://t{i}.example/"),
+                String::new(),
+                false,
+                None,
+            );
             if let Some(tab) = s.get_mut(id) {
                 tab.last_active = base + Duration::from_secs(i);
             }
@@ -267,7 +273,7 @@ mod tests {
             .filter(|t| t.may_sleep(sites))
             .map(|t| (t.last_active, t.id))
             .collect();
-        let keep = room(limit, s.len(), candidates.len());
+        let keep = room(limit, s.iter().count(), candidates.len());
         excess(candidates, keep)
     }
 

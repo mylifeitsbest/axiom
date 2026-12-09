@@ -270,7 +270,8 @@ fn visit_item(entry: &Visit) -> Value {
 
 impl App {
     /// Страница расширения, заменившего историю: вкладка с ней уже есть — переходим на
-    /// неё, нет — открываем рядом с активной. `false` — историю никто не заменял.
+    /// неё (из другого окна она переезжает сюда, как история Axiom), нет — открываем
+    /// рядом с активной. `false` — историю никто не заменял.
     pub(in crate::app) fn open_extension_history(&mut self) -> bool {
         let Some((url, name)) = self.extension_history.page.clone() else {
             return false;
@@ -282,14 +283,15 @@ impl App {
             .iter()
             .find(|tab| bare(&tab.url) == page)
             .map(|tab| tab.id);
-        let id = existing.unwrap_or_else(|| {
-            let from = self.tabs.active;
-            let id = self.tabs.add(url, name, false, None);
-            if let Some(tab) = self.tabs.get_mut(id) {
-                tab.opener = from;
-            }
-            id
-        });
+        if let Some(id) = existing {
+            self.bring_tab(id);
+            return true;
+        }
+        let from = self.active();
+        let id = self.tabs.add(self.cur, url, name, false, None);
+        if let Some(tab) = self.tabs.get_mut(id) {
+            tab.opener = from;
+        }
         self.activate(id);
         true
     }

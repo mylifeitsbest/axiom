@@ -8,7 +8,7 @@ use crate::{
     ipc::{self, ToUi},
     storage::{Paths, zoom::SiteZoom},
     tabs::{
-        TabId,
+        TabId, WinId,
         zoom::{self, Area, Event, Zoom},
     },
 };
@@ -24,6 +24,8 @@ pub(super) struct State {
     dirty: bool,
     /// Окошко масштаба на экране: где оно (логические px окна) и радиус его углов.
     bubble: Option<(Area, f64)>,
+    /// Окно, где окошко масштаба.
+    bubble_win: WinId,
     /// Вкладка, в webview которой прорезан вырез под окошко.
     hole: Option<TabId>,
     /// Когда во вкладках началась новая страница (см. [`RESET_WINDOW`]).
@@ -36,6 +38,7 @@ impl State {
             sites: SiteZoom::load(paths),
             dirty: false,
             bubble: None,
+            bubble_win: 0,
             hole: None,
             started: Vec::new(),
         }
@@ -78,7 +81,7 @@ impl App {
     /// Кнопки окошка масштаба. Щелчок по окошку увёл фокус в интерфейс — отдаём его
     /// обратно странице: окошко не должно забирать клавиатуру у страницы.
     pub(super) fn zoom_from_bubble(&mut self, step: Zoom) {
-        let Some(id) = self.tabs.active else {
+        let Some(id) = self.active() else {
             return;
         };
         self.zoom_tab(id, step);
@@ -118,7 +121,7 @@ impl App {
         }
         // Окошко — раньше состояния вкладок: значок в адресной строке при возврате
         // к 100 % тогда не пропадает на миг перед тем, как окошко его покажет.
-        if self.tabs.active == Some(id) && (changed || !zoom::same(level, 1.0)) {
+        if self.tabs.is_active(id) && (changed || !zoom::same(level, 1.0)) {
             self.send(&ToUi::Zoom {
                 id,
                 zoom: zoom::percent(level),
@@ -192,16 +195,26 @@ impl App {
             };
             (area, radius)
         });
+        self.zoom.bubble_win = self.cur;
         self.sync_zoom_hole();
     }
 
-    /// Вырез под окошком масштаба: только в webview активной вкладки и только пока
-    /// окошко на экране. Во весь экран страница закрывает и окошко.
+    /// Вырез под окошком масштаба: только в webview активной вкладки окна с окошком и
+    /// только пока окошко на экране. Во весь экран страница закрывает и окошко.
     pub(super) fn sync_zoom_hole(&mut self) {
-        let target = match self.zoom.bubble {
-            Some(bubble) if !self.fullscreen.is_on() => self
+        // Окно с окошком: его активная вкладка, место страницы и масштаб экрана.
+        let win = self.win_by(self.zoom.bubble_win).map(|w| {
+            (
+                w.id,
+                w.fullscreen.is_on(),
+                content_area(w),
+                w.window.scale_factor(),
+            )
+        });
+        let target = match (self.zoom.bubble, win) {
+            (Some(bubble), Some((win, false, ..))) => self
                 .tabs
-                .active_tab()
+                .active_tab(win)
                 .filter(|t| t.webview.is_some())
                 .map(|t| (t.id, bubble)),
             _ => None,
@@ -212,18 +225,11 @@ impl App {
         {
             zoom::set_hole(webview, None);
         }
-        let Some((id, (bubble, radius))) = target else {
-            return;
-        };
-        let Some(page) = self.content_area() else {
+        let (Some((id, (bubble, radius))), Some((_, _, Some(page), scale))) = (target, win) else {
             return;
         };
         // WebView2 режет окно в физических пикселях, GTK — в логических.
-        let scale = if cfg!(windows) {
-            self.window.scale_factor()
-        } else {
-            1.0
-        };
+        let scale = if cfg!(windows) { scale } else { 1.0 };
         let hole = zoom::hole(bubble, radius, page, scale);
         if let Some(webview) = self.tabs.get(id).and_then(|t| t.webview.as_ref()) {
             zoom::set_hole(webview, hole);
@@ -231,17 +237,27 @@ impl App {
         }
     }
 
-    /// Место страницы в окне (логические px).
-    fn content_area(&self) -> Option<Area> {
-        let rect = self.content?;
-        let scale = self.window.scale_factor();
-        let at = rect.position.to_logical::<f64>(scale);
-        let size = rect.size.to_logical::<f64>(scale);
-        Some(Area {
-            x: at.x,
-            y: at.y,
-            w: size.width,
-            h: size.height,
-        })
+    /// Вкладка уходит в другое окно или закрывается: вырез под окошком — прочь.
+    pub(super) fn clear_zoom_hole(&mut self, id: TabId) {
+        if self.zoom.hole == Some(id) {
+            self.zoom.hole = None;
+            if let Some(webview) = self.tabs.get(id).and_then(|t| t.webview.as_ref()) {
+                zoom::set_hole(webview, None);
+            }
+        }
     }
+}
+
+/// Место страницы в окне (логические px).
+fn content_area(win: &super::Win) -> Option<Area> {
+    let rect = win.content?;
+    let scale = win.window.scale_factor();
+    let at = rect.position.to_logical::<f64>(scale);
+    let size = rect.size.to_logical::<f64>(scale);
+    Some(Area {
+        x: at.x,
+        y: at.y,
+        w: size.width,
+        h: size.height,
+    })
 }

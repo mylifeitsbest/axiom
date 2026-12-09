@@ -22,7 +22,7 @@ use crate::{
 impl App {
     /// Сочетания для страницы активной вкладки (Ctrl+U, Ctrl+P, Ctrl+M, F12, масштаб…).
     pub(super) fn page_hotkey(&mut self, hotkey: Hotkey) {
-        let Some(id) = self.tabs.active else {
+        let Some(id) = self.active() else {
             return;
         };
         match hotkey {
@@ -90,10 +90,10 @@ impl App {
         if tab.is_history() || tab.is_tasks() || tab.is_downloads() {
             return self.activate(id);
         }
-        let (url, title, ai) = (tab.url.clone(), tab.title.clone(), tab.ai);
+        let (url, title, ai, win) = (tab.url.clone(), tab.title.clone(), tab.ai, tab.win);
         let (volume, zoom) = (tab.volume, tab.zoom);
         let at = self.tabs.index_of(id).map(|i| i + 1);
-        let copy = self.tabs.add(url, title, ai, at);
+        let copy = self.tabs.add(win, url, title, ai, at);
         // Копия той же страницы звучит и выглядит так же.
         if let Some(tab) = self.tabs.get_mut(copy) {
             tab.volume = volume;
@@ -151,15 +151,16 @@ impl App {
     /// Закрывает все вкладки, кроме этой; она становится активной.
     /// Справа налево: тогда Ctrl+Shift+T возвращает их по одной на свои места.
     pub(super) fn close_other_tabs(&mut self, id: TabId) {
-        if self.tabs.get(id).is_none() {
+        let Some(win) = self.tabs.win_of(id) else {
             return;
-        }
-        if self.tabs.active != Some(id) {
+        };
+        if !self.tabs.is_active(id) {
             self.activate(id);
         }
+        // Только в окне этой вкладки.
         let others: Vec<TabId> = self
             .tabs
-            .iter()
+            .in_window(win)
             .map(|t| t.id)
             .filter(|&t| t != id)
             .collect();
@@ -170,11 +171,16 @@ impl App {
 
     /// Закрывает вкладки правее этой. Если активная была среди них — активной станет эта.
     pub(super) fn close_tabs_right(&mut self, id: TabId) {
-        let Some(index) = self.tabs.index_of(id) else {
+        let (Some(index), Some(win)) = (self.tabs.index_of(id), self.tabs.win_of(id)) else {
             return;
         };
-        let right: Vec<TabId> = self.tabs.iter().skip(index + 1).map(|t| t.id).collect();
-        if self.tabs.active.is_some_and(|a| right.contains(&a)) {
+        let right: Vec<TabId> = self
+            .tabs
+            .in_window(win)
+            .skip(index + 1)
+            .map(|t| t.id)
+            .collect();
+        if self.tabs.active(win).is_some_and(|a| right.contains(&a)) {
             self.activate(id);
         }
         for other in right.into_iter().rev() {
@@ -198,9 +204,9 @@ impl App {
             });
             return;
         }
-        let ai = tab.ai;
+        let (ai, win) = (tab.ai, tab.win);
         let at = self.tabs.index_of(id).map(|i| i + 1);
-        let source = self.tabs.add(url.clone(), display_title(&url), ai, at);
+        let source = self.tabs.add(win, url.clone(), display_title(&url), ai, at);
         self.activate(source);
     }
 
@@ -296,8 +302,8 @@ impl App {
         // Видео в островке — Windows и Linux (см. `tabs::mini`).
         let (Some(webview), Some(_), false, true) = (
             webview,
-            self.island_dock,
-            self.tabs.active == Some(id),
+            self.win().island_dock,
+            self.tabs.is_active(id),
             cfg!(any(windows, target_os = "linux")),
         ) else {
             self.send(&ToUi::Peek {
@@ -514,22 +520,29 @@ impl App {
             return;
         };
         show.stop();
-        let active = self.tabs.active == Some(id);
+        let active = self.tabs.is_active(id);
+        // Окно островка — окно вкладки.
+        let win = self.tabs.win_of(id).and_then(|w| self.win_by(w));
+        let (scale, content) = win.map_or((1.0, None), |w| (w.window.scale_factor(), w.content));
         if let Some(webview) = self.tabs.get(id).and_then(|t| t.webview.as_ref()) {
             script::run(webview, &media::action(media::Action::Unpeek));
-            mini::round_bottom(webview, None, 0.0, self.window.scale_factor());
+            mini::round_bottom(webview, None, 0.0, scale);
             if !active {
                 let _ = webview.set_visible(false);
             }
-            if let Some(rect) = self.content {
+            if let Some(rect) = content {
                 tab_webview::set_bounds(webview, rect);
             }
         }
-        self.send(&ToUi::Peek {
-            id,
-            on: false,
-            height: 0.0,
-        });
+        let win = self.tabs.win_of(id).unwrap_or(self.cur);
+        self.send_to(
+            win,
+            &ToUi::Peek {
+                id,
+                on: false,
+                height: 0.0,
+            },
+        );
         self.ask_media(id);
     }
 
@@ -561,8 +574,9 @@ impl App {
     /// Видео страница ставит ровно в остров, с рамкой [`mini::PAD`] — раньше, чем вкладка
     /// сожмётся: иначе плеер успел бы стать меньше, чем «видео для островка».
     fn place_mini(&mut self) {
-        let scale = self.window.scale_factor();
-        let (Some(show), Some(dock), Some(content)) = (&self.mini, self.mini_dock(), self.content)
+        let win = self.mini_win();
+        let (scale, content) = (win.window.scale_factor(), win.content);
+        let (Some(show), Some(dock), Some(content)) = (&self.mini, self.mini_dock(), content)
         else {
             return;
         };
@@ -620,8 +634,17 @@ impl App {
         }
     }
 
+    /// Окно островка с видео: окно его вкладки (пока показа нет — текущее).
+    fn mini_win(&self) -> &super::Win {
+        self.mini
+            .as_ref()
+            .and_then(|s| self.tabs.win_of(s.id))
+            .and_then(|w| self.win_by(w))
+            .unwrap_or_else(|| self.win())
+    }
+
     fn mini_dock(&self) -> Option<mini::Dock> {
-        let d = self.island_dock?;
+        let d = self.mini_win().island_dock?;
         Some(mini::Dock {
             cx: d.cx,
             top: d.top,
@@ -641,14 +664,16 @@ impl App {
         let areas = (|| {
             let (vw, vh) = show.video?;
             let dock = self.mini_dock()?;
-            if self.window.is_minimized() {
+            let window = &self.mini_win().window;
+            if window.is_minimized() {
                 return None;
             }
             if cfg!(target_os = "linux") {
+                tab_webview::track_pointer_in(window);
                 return Some((dock.notch(), dock.island(vw, vh)));
             }
-            let scale = self.window.scale_factor();
-            let origin = self.window.inner_position().ok()?;
+            let scale = window.scale_factor();
+            let origin = window.inner_position().ok()?;
             let screen = |a: mini::Area| mini::Area {
                 x: f64::from(origin.x) + a.x * scale,
                 y: f64::from(origin.y) + a.y * scale,
@@ -664,6 +689,14 @@ impl App {
 
     /// Окно переехало, поменяло размер или чёлка сдвинулась: остров — снова под чёлку.
     pub(super) fn redock_mini(&mut self) {
+        // Остров — в другом окне: это окно его не касается.
+        if self
+            .mini
+            .as_ref()
+            .is_some_and(|s| self.tabs.win_of(s.id) != Some(self.cur))
+        {
+            return;
+        }
         // На той же доле выезда, что и сейчас: посреди анимации остров не прыгает.
         if self.mini.as_ref().is_some_and(|s| s.video.is_some()) {
             self.place_mini();
@@ -754,13 +787,21 @@ impl App {
             let Some(webview) = crate::tabs::popups::take_linked(id) else {
                 return;
             };
-            let background = background && self.tabs.active.is_some();
-            if background && let Some(rect) = self.content {
+            // Окно сайта создано в служебном окне — вкладкой оно встаёт в окно открывшей.
+            let win = self.tabs.win_of(from).unwrap_or(self.cur);
+            self.enter(win);
+            if win != self.host_win
+                && let Err(err) = tab_webview::reparent(&webview, &self.win().window)
+            {
+                eprintln!("окно сайта не переехало в окно вкладки: {err:#}");
+            }
+            let background = background && self.active().is_some();
+            if background && let Some(rect) = self.win().content {
                 tab_webview::set_bounds(&webview, rect);
             }
             let at = self.tabs.child_index(from);
             self.tabs
-                .adopt(id, url.clone(), display_title(&url), ai, at);
+                .adopt(win, id, url.clone(), display_title(&url), ai, at);
             let Some(tab) = self.tabs.get_mut(id) else {
                 return;
             };
@@ -811,11 +852,13 @@ impl App {
             return;
         }
         let at = from.and_then(|f| self.tabs.child_index(f));
-        let id = self.tabs.add(url.clone(), display_title(&url), ai, at);
+        let win = from.and_then(|f| self.tabs.win_of(f)).unwrap_or(self.cur);
+        self.enter(win);
+        let id = self.tabs.add(win, url.clone(), display_title(&url), ai, at);
         if let Some(tab) = self.tabs.get_mut(id) {
             tab.opener = from;
         }
-        if !background || self.tabs.active.is_none() {
+        if !background || self.active().is_none() {
             self.activate(id);
             return;
         }

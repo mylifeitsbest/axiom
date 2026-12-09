@@ -105,7 +105,6 @@ impl super::App {
             return;
         }
         let id = self
-            .tabs
             .active_tab()
             .and_then(|tab| store::extension_id(&tab.url));
         let Some(id) = id.filter(|id| id == &expected) else {
@@ -142,7 +141,6 @@ impl super::App {
             return;
         }
         let slug = self
-            .tabs
             .active_tab()
             .and_then(|tab| firefox::addon_slug(&tab.url));
         let Some(slug) = slug.filter(|slug| slug == &expected) else {
@@ -198,6 +196,8 @@ impl super::App {
         if was_open || (just_blurred && anchor.is_some()) {
             return;
         }
+        // Окно расширения — в окне, где нажали его значок.
+        self.extension_popup_win = self.cur;
         let request = anchor.map(|anchor| popup::Request {
             anchor,
             token: self.extension_popup_token,
@@ -208,15 +208,16 @@ impl super::App {
     pub(super) fn close_extension_popup(&mut self) {
         self.extension_popup_token = self.extension_popup_token.wrapping_add(1);
         if self.extension_popup.take().is_some() {
-            self.send(&ToUi::ExtensionPopup { id: None });
+            self.send_to(self.extension_popup_win, &ToUi::ExtensionPopup { id: None });
         }
     }
 
     fn on_extension_popup(&mut self, change: popup::Change) {
+        self.enter(self.extension_popup_win);
         match change {
             popup::Change::Resize(token, width, height) if token == self.extension_popup_token => {
                 if let Some(popup) = &self.extension_popup {
-                    popup.resize(&self.window, width, height);
+                    popup.resize(&self.win().window, width, height);
                 }
             }
             popup::Change::Close(token) if token == self.extension_popup_token => {
@@ -225,7 +226,7 @@ impl super::App {
             popup::Change::Blur(token) if token == self.extension_popup_token => {
                 let main = {
                     use tao::platform::windows::WindowExtWindows;
-                    self.window.hwnd()
+                    self.win().window.hwnd()
                 };
                 if popup::dialog_open(main) {
                     // Окно остаётся. Диалог закроется — фокус снова у окна, и щелчок
@@ -265,15 +266,16 @@ impl super::App {
                 return Ok(());
             }
             if destination.popup {
+                self.enter(self.extension_popup_win);
                 let look = self.look();
                 let page = self
-                    .tabs
                     .active_tab()
                     .map(|tab| tab.url.clone())
                     .unwrap_or_default();
+                let at = self.wins.iter().position(|w| w.id == self.cur).unwrap_or(0);
                 self.extension_popup = Some(
                     popup::Popup::build(
-                        &self.window,
+                        &self.wins[at].window,
                         &mut self.context,
                         &self.events,
                         look,
@@ -295,7 +297,7 @@ impl super::App {
             .map(|tab| tab.id);
         let id = existing.unwrap_or_else(|| {
             self.tabs
-                .add(destination.url, destination.name, false, None)
+                .add(self.cur, destination.url, destination.name, false, None)
         });
         self.activate(id);
         Ok(())
@@ -346,7 +348,12 @@ impl super::App {
             .map(|tab| tab.id)
             .collect();
         for tab in pages {
-            if self.tabs.len() > 1 {
+            // Последнюю вкладку окна не закрываем — она становится новой.
+            if self
+                .tabs
+                .win_of(tab)
+                .is_some_and(|win| self.tabs.count(win) > 1)
+            {
                 self.close_tab_with(tab, false);
             } else if let Err(error) = self.load_in_tab(tab, crate::tabs::omnibox::NEWTAB.into()) {
                 eprintln!("не удалось открыть новую вкладку: {error:#}");

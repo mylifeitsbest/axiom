@@ -12,6 +12,8 @@ use crate::events::UserEvent;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hotkey {
     NewTab,
+    /// Ctrl+N: новое окно.
+    NewWindow,
     CloseTab,
     RestoreTab,
     NextTab,
@@ -56,6 +58,7 @@ impl Hotkey {
     pub fn parse(s: &str) -> Option<Self> {
         Some(match s {
             "new_tab" => Self::NewTab,
+            "new_window" => Self::NewWindow,
             "close_tab" => Self::CloseTab,
             "restore_tab" => Self::RestoreTab,
             "next_tab" => Self::NextTab,
@@ -96,6 +99,7 @@ impl Hotkey {
     pub fn name(self) -> String {
         match self {
             Self::NewTab => "new_tab".into(),
+            Self::NewWindow => "new_window".into(),
             Self::CloseTab => "close_tab".into(),
             Self::RestoreTab => "restore_tab".into(),
             Self::NextTab => "next_tab".into(),
@@ -207,6 +211,7 @@ impl Hotkey {
             (VK_OEM_MINUS | VK_SUBTRACT, true, _, false) => Self::ZoomOut,
             (v, true, false, false) if v == key(b'0') || v == VK_NUMPAD0 => Self::ZoomReset,
             (v, true, false, false) if v == key(b'T') => Self::NewTab,
+            (v, true, false, false) if v == key(b'N') => Self::NewWindow,
             (v, true, _, false) if v == key(b'W') => Self::CloseTab,
             (VK_TAB, true, false, false) => Self::NextTab,
             (VK_TAB, true, true, false) => Self::PrevTab,
@@ -409,6 +414,12 @@ mod tests {
             Some(Hotkey::SelectTab(4))
         );
         assert_eq!(
+            Hotkey::from_vk(u32::from(b'N'), true, false, false),
+            Some(Hotkey::NewWindow)
+        );
+        assert_eq!(Hotkey::from_vk(u32::from(b'N'), true, true, false), None);
+        assert_eq!(Hotkey::parse("new_window"), Some(Hotkey::NewWindow));
+        assert_eq!(
             Hotkey::from_vk(u32::from(b'J'), true, false, false),
             Some(Hotkey::Downloads)
         );
@@ -501,6 +512,7 @@ mod tests {
             vk_from_keyval(kv).and_then(|vk| Hotkey::from_vk(vk, ctrl, shift, alt))
         };
         assert_eq!(hk(0x74, true, false, false), Some(Hotkey::NewTab));
+        assert_eq!(hk(0x6e, true, false, false), Some(Hotkey::NewWindow));
         assert_eq!(hk(0x54, true, true, false), Some(Hotkey::RestoreTab));
         assert_eq!(hk(0xfe20, true, true, false), Some(Hotkey::PrevTab));
         assert_eq!(hk(0xffc2, false, false, false), Some(Hotkey::Reload));

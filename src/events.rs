@@ -15,8 +15,8 @@ pub const TICK: Duration = Duration::from_secs(30);
 
 #[derive(Debug)]
 pub enum UserEvent {
-    /// Сырой JSON от служебного webview интерфейса (источник уже проверен).
-    Ui(String),
+    /// Сырой JSON от служебного webview интерфейса окна (источник уже проверен).
+    Ui(crate::tabs::WinId, String),
     /// Горячая клавиша, нажатая внутри страницы или панели ИИ.
     Hotkey(Hotkey),
     /// Блокировка рекламы: движок собран, списки проверены, что-то заблокировано.

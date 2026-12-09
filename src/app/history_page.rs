@@ -24,13 +24,13 @@ impl App {
         #[cfg(not(windows))]
         let _ = own;
         if let Some(id) = self.tabs.history() {
-            self.activate(id);
+            self.bring_tab(id);
             return;
         }
-        let from = self.tabs.active;
+        let from = self.active();
         let id = self
             .tabs
-            .add(HISTORY.into(), HISTORY_TITLE.into(), false, None);
+            .add(self.cur, HISTORY.into(), HISTORY_TITLE.into(), false, None);
         if let Some(tab) = self.tabs.get_mut(id) {
             tab.opener = from;
         }
@@ -41,21 +41,18 @@ impl App {
     /// новая вкладка, в которой его набрали, больше не нужна.
     pub(super) fn open_history_typed(&mut self) {
         let blank = self
-            .tabs
             .active_tab()
             .filter(|tab| tab.is_newtab())
             .map(|tab| tab.id);
         self.open_history(false);
-        if let Some(id) = blank.filter(|&id| self.tabs.active != Some(id)) {
+        if let Some(id) = blank.filter(|&id| !self.tabs.is_active(id)) {
             self.close_tab_with(id, false);
         }
     }
 
     /// Активная вкладка — история.
     fn history_tab(&self) -> Option<TabId> {
-        self.tabs
-            .active
-            .filter(|&id| self.tabs.history() == Some(id))
+        self.active().filter(|&id| self.tabs.history() == Some(id))
     }
 
     /// Часть списка: интерфейс подгружает её по мере прокрутки, а не всю историю сразу.
@@ -121,7 +118,7 @@ impl App {
         #[cfg(windows)]
         clear_engine_history(&self.extension_host, start, end);
         #[cfg(not(windows))]
-        clear_engine_history(&self.ui, start, end);
+        clear_engine_history(&self.win().ui, start, end);
         removed
     }
 

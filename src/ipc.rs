@@ -232,6 +232,23 @@ pub enum UiCmd {
         id: u64,
         to: usize,
     },
+    /// Вкладку вытянули из полосы и отпустили в точке `x`, `y` (логические px от угла
+    /// окна; за его краем — отрицательные или больше размера): новое окно или полоса
+    /// другого окна.
+    TearTab {
+        id: u64,
+        x: f64,
+        y: f64,
+    },
+    /// Ответ на `ToUi::TabDrop`: вкладку из другого окна — на место `to` этой полосы.
+    AdoptTab {
+        id: u64,
+        to: usize,
+    },
+    /// «Переместить в новое окно» в меню вкладки.
+    TabToWindow {
+        id: u64,
+    },
     RestoreTab,
     Back,
     Forward,
@@ -688,6 +705,11 @@ fn validate(cmd: &UiCmd) -> Result<(), IpcError> {
             }
         }
         UiCmd::IslandDock { dock: Some(dock) } => dock.validate()?,
+        UiCmd::TearTab { x, y, .. } => {
+            if !(x.is_finite() && y.is_finite() && x.abs() < 1e6 && y.abs() < 1e6) {
+                return Err(IpcError::Invalid("tear_tab"));
+            }
+        }
         UiCmd::Navigate { input } => short(input, MAX_INPUT, "input")?,
         UiCmd::NewTab { input: Some(input) } => short(input, MAX_INPUT, "input")?,
         UiCmd::Ai { query: Some(q), .. } => short(q, MAX_INPUT, "query")?,
@@ -1116,6 +1138,13 @@ pub enum ToUi<'a> {
         >,
         app_links: &'a [crate::storage::app_links::Entry],
     },
+    /// Вкладку из другого окна отпустили над этим окном в точке `x`, `y` (логические px):
+    /// интерфейс отвечает `adopt_tab` с её местом в полосе.
+    TabDrop {
+        id: u64,
+        x: f64,
+        y: f64,
+    },
     /// Сколько байт журнала уйдёт с «Сообщить о проблеме».
     ReportInfo {
         log: usize,
@@ -1182,6 +1211,34 @@ pub enum ToUi<'a> {
         items: &'a [crate::app::extensions::Entry],
         error: Option<&'a str>,
     },
+}
+
+impl ToUi<'_> {
+    /// Общее для всех окон — настройки, закладки, загрузки, WARP, блокировка рекламы,
+    /// расширения: уходит в интерфейс каждого окна. Остальное — окну, откуда пришла
+    /// команда или чья это вкладка.
+    pub fn is_global(&self) -> bool {
+        match self {
+            Self::Settings { .. }
+            | Self::Bookmarks { .. }
+            | Self::NoSleepSites { .. }
+            | Self::System { .. }
+            | Self::Imported { .. }
+            | Self::Installed { .. }
+            | Self::Downloads { .. }
+            | Self::DownloadProgress { .. }
+            | Self::Update(_)
+            | Self::Adblock(_)
+            | Self::Blocked { .. }
+            | Self::Proxy(_)
+            | Self::Translate(_)
+            | Self::Permissions { .. }
+            | Self::Answers { .. } => true,
+            #[cfg(windows)]
+            Self::Extensions { .. } | Self::ExtensionInstallState { .. } => true,
+            _ => false,
+        }
+    }
 }
 
 #[cfg(test)]

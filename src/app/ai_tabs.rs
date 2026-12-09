@@ -23,7 +23,7 @@ impl App {
             return self.ai_step(Step::Close);
         }
         let query = query.map(str::trim).filter(|q| !q.is_empty());
-        let tab = self.tabs.active_tab().and_then(|t| t.ai_query.as_deref());
+        let tab = self.active_tab().and_then(|t| t.ai_query.as_deref());
         let (mode, step) = follow::on_open(
             self.ai.mode,
             self.ai.open,
@@ -60,8 +60,12 @@ impl App {
     /// Панель следует за активной вкладкой: панель двойного поиска видна только
     /// на вкладках со своим запросом и при возврате ничего не перезагружает.
     pub(super) fn ai_follow_tab(&mut self) {
-        let query = self.tabs.active_tab().and_then(|t| t.ai_query.as_deref());
+        let query = self.active_tab().and_then(|t| t.ai_query.as_deref());
         let step = follow::on_activate(self.ai.mode, query, self.ai.shown_query());
+        // Панель открыта в другом окне: прятать её из-за вкладки этого окна незачем.
+        if self.ai.open && self.ai_win != self.cur && !matches!(step, Step::Show(_)) {
+            return;
+        }
         self.ai_step_logged(step);
     }
 
@@ -73,7 +77,7 @@ impl App {
 
     /// Двойной поиск: вкладка `id` перешла на выдачу с запросом `query`.
     pub(super) fn ai_search(&mut self, id: TabId, query: &str) {
-        let active = self.tabs.active == Some(id);
+        let active = self.tabs.is_active(id);
         let Some(tab) = self.tabs.get_mut(id) else {
             return;
         };
@@ -122,9 +126,12 @@ impl App {
                 if self.ai.open {
                     self.ai.hide();
                     // Видео из панели на весь экран не должно остаться без панели.
-                    if self.fullscreen.is_on() {
+                    let back = self.cur;
+                    self.enter(self.ai_win);
+                    if self.win().fullscreen.is_on() {
                         self.sync_fullscreen();
                     }
+                    self.enter(back);
                 }
                 // «Новый разговор при каждом открытии»: закрытая панель (человеком или
                 // вместе с вкладкой своего поиска) откроется с чистого листа. Спрятанная

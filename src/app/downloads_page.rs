@@ -51,17 +51,22 @@ pub(super) struct Origin {
 }
 
 impl App {
-    /// «Все загрузки»: вкладка загрузок одна — есть, так переходим на неё,
-    /// нет — открываем рядом с активной (закроют — вернёмся туда же).
+    /// «Все загрузки»: вкладка загрузок одна — есть, так переходим на неё (из другого
+    /// окна она переезжает сюда), нет — открываем рядом с активной (закроют — вернёмся
+    /// туда же).
     pub(super) fn open_downloads(&mut self) {
         if let Some(id) = self.tabs.downloads() {
-            self.activate(id);
+            self.bring_tab(id);
             return;
         }
-        let from = self.tabs.active;
-        let id = self
-            .tabs
-            .add(DOWNLOADS.into(), DOWNLOADS_TITLE.into(), false, None);
+        let from = self.active();
+        let id = self.tabs.add(
+            self.cur,
+            DOWNLOADS.into(),
+            DOWNLOADS_TITLE.into(),
+            false,
+            None,
+        );
         if let Some(tab) = self.tabs.get_mut(id) {
             tab.opener = from;
         }
@@ -70,8 +75,7 @@ impl App {
 
     /// Активная вкладка — загрузки.
     fn downloads_tab(&self) -> Option<TabId> {
-        self.tabs
-            .active
+        self.active()
             .filter(|&id| self.tabs.downloads() == Some(id))
     }
 
@@ -230,10 +234,11 @@ impl App {
             });
             return;
         }
+        // Окно «Удалить насовсем?» — над окном, где нажали «Удалить файлы».
         #[cfg(windows)]
         let owner = {
             use tao::platform::windows::WindowExtWindows;
-            self.window.hwnd()
+            self.win().window.hwnd()
         };
         #[cfg(not(windows))]
         let owner = 0;
@@ -257,6 +262,10 @@ impl App {
             }
         }
         self.push_downloads();
+        // Итог — странице загрузок, в каком бы окне она теперь ни была.
+        if let Some(win) = self.tabs.downloads().and_then(|id| self.tabs.win_of(id)) {
+            self.enter(win);
+        }
         self.send(&ToUi::DownloadsTrashed {
             moved,
             failed: result.len() - moved,

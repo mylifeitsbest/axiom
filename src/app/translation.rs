@@ -18,14 +18,14 @@ use crate::{
 impl App {
     /// Кнопка 文A: перевести активную вкладку.
     pub(super) fn translate_active(&mut self) {
-        if let Some(id) = self.tabs.active {
+        if let Some(id) = self.active() {
             self.start_translate(id);
         }
     }
 
     /// «Показать оригинал».
     pub(super) fn translate_original(&mut self) {
-        if let Some(id) = self.tabs.active {
+        if let Some(id) = self.active() {
             self.revert_page(id, Stage::Foreign);
         }
     }
@@ -34,6 +34,7 @@ impl App {
     pub(super) fn translate_prefs(&mut self, prefs: Prefs) {
         let old = std::mem::replace(&mut self.settings.translate, prefs.sanitized());
         self.persist_settings();
+        self.settings_to_other_windows();
         let prefs = self.settings.translate.clone();
         // Непереведённые страницы на новом языке могут оказаться «своими» и наоборот.
         for page in self.translate.pages.values_mut() {
@@ -45,7 +46,7 @@ impl App {
                 };
             }
         }
-        if let Some(id) = self.tabs.active
+        if let Some(id) = self.active()
             && let Some(page) = self.translate.pages.get(&id)
         {
             let (stage, lang) = (page.stage, page.lang.clone());
@@ -366,7 +367,7 @@ impl App {
     }
 
     fn on_poll(&mut self, id: TabId, epoch: u64) {
-        let active = self.tabs.active == Some(id);
+        let active = self.tabs.is_active(id);
         let alive = self.tabs.get(id).is_some_and(|t| t.webview.is_some());
         let Some(page) = self.translate.current(id, epoch) else {
             return;

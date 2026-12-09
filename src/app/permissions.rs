@@ -95,12 +95,19 @@ impl App {
         if tab == engine::AI {
             return self.ai.open && self.ai.webview.is_some();
         }
-        self.tabs.active == Some(tab)
+        self.tabs.is_active(tab)
     }
 
     /// Показывает окошко для активной вкладки (или открытой панели ИИ), если она
     /// чего-то ждёт; окошко другой вкладки прячет (её запросы ждут, пока на неё не вернутся).
     pub(super) fn show_permission_ask(&mut self) {
+        // Окошко может быть и в другом окне: дальше — снова ради этого.
+        let back = self.cur;
+        self.show_permission_ask_in_its_window();
+        self.enter(back);
+    }
+
+    fn show_permission_ask_in_its_window(&mut self) {
         if let Some(shown) = &self.permissions.shown
             && !self.permission_visible(shown.tab)
         {
@@ -160,8 +167,10 @@ impl App {
             .filter(|page| site.as_ref() != Some(page))
             .map(|page| display_host(&page))
             .unwrap_or_default();
+        // Окошко — в окне вкладки, которая спрашивает.
+        self.enter(self.ask_win(active));
         // Поверх видео на весь экран окошко было бы не видно.
-        if self.fullscreen.is_on() {
+        if self.win().fullscreen.is_on() {
             self.leave_fullscreen();
         }
         let shown_site = site.as_deref().map(display_host).unwrap_or_default();
@@ -181,15 +190,52 @@ impl App {
     }
 
     fn hide_permission_ask(&mut self) {
-        if self.permissions.shown.take().is_some() {
-            self.send(&ToUi::PermissionAsk {
-                id: 0,
-                site: "",
-                page: "",
-                kinds: Vec::new(),
-                remember: false,
-            });
+        if let Some(shown) = self.permissions.shown.take() {
+            self.send_to(
+                self.ask_win(shown.tab),
+                &ToUi::PermissionAsk {
+                    id: 0,
+                    site: "",
+                    page: "",
+                    kinds: Vec::new(),
+                    remember: false,
+                },
+            );
         }
+    }
+
+    /// Интерфейс окна загрузился (новое окно, куда переехала спрашивающая вкладка):
+    /// окошко её запроса — снова, прежнее сообщение до него не дошло.
+    pub(super) fn reshow_permission_ask(&mut self) {
+        if self
+            .permissions
+            .shown
+            .as_ref()
+            .is_some_and(|s| self.ask_win(s.tab) == self.cur)
+        {
+            self.permissions.shown = None;
+        }
+        self.show_permission_ask();
+    }
+
+    /// Вкладка уходит в другое окно: её окошко там покажется заново.
+    pub(super) fn hide_permission_ask_of(&mut self, tab: TabId) {
+        if self
+            .permissions
+            .shown
+            .as_ref()
+            .is_some_and(|s| s.tab == tab)
+        {
+            self.hide_permission_ask();
+        }
+    }
+
+    /// Окно, где спрашивает вкладка (или панель ИИ).
+    fn ask_win(&self, tab: TabId) -> crate::tabs::WinId {
+        if tab == engine::AI {
+            return self.known(self.ai_win);
+        }
+        self.tabs.win_of(tab).unwrap_or(self.cur)
     }
 
     /// Кнопка в окошке.

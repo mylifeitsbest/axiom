@@ -16,9 +16,15 @@
 //! без снимка, на его месте пустой фон. Снимок после этого уже не придёт:
 //! спрятанный webview WebView2 кадров не рисует, и `CapturePreview` не отвечает,
 //! пока его снова не покажут. На Linux снимков нет: WebKitGTK прячет webview без них.
+//!
+//! У каждого окна браузера свои снимки (`Snapshots`); номера снимков общие на все
+//! окна и не повторяются, так что событие снимка находит своё окно (`owns`).
 
 use std::{
-    sync::Mutex,
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -216,7 +222,30 @@ pub struct Snapshots {
     taken: Vec<Taken>,
 }
 
+/// Следующий номер снимка — общий для всех окон.
+static NEXT_SEQ: AtomicU64 = AtomicU64::new(1);
+
+impl Event {
+    fn seq(&self) -> u64 {
+        match self {
+            Self::Captured { seq, .. } | Self::CaptureTimeout(seq) | Self::ShowTimeout(seq) => *seq,
+        }
+    }
+}
+
+impl Drop for Snapshots {
+    fn drop(&mut self) {
+        // Окно закрылось: его картинки больше никому не нужны.
+        store_drop(self.seq);
+    }
+}
+
 impl Snapshots {
+    /// Событие о снимке этого окна.
+    pub fn owns(&self, event: &Event) -> bool {
+        self.seq != 0 && event.seq() == self.seq
+    }
+
     /// Webview должны остаться на экране: снимок ещё не на месте.
     pub fn holding(&self) -> bool {
         matches!(self.phase, Phase::Capturing | Phase::Showing)
@@ -305,7 +334,8 @@ impl Snapshots {
             return false;
         }
         // Картинка у интерфейса уже разжата — байты больше не нужны.
-        store_reset(self.seq);
+        store_drop(self.seq);
+        store_open(self.seq);
         let hide = self.phase == Phase::Showing;
         if hide {
             self.phase = Phase::Covered;
@@ -322,8 +352,9 @@ impl Snapshots {
     }
 
     fn next_seq(&mut self) {
-        self.seq += 1;
-        store_reset(self.seq);
+        store_drop(self.seq);
+        self.seq = NEXT_SEQ.fetch_add(1, Ordering::Relaxed);
+        store_open(self.seq);
     }
 
     fn view(&self, clear: bool) -> View {
@@ -442,23 +473,31 @@ fn read_all(stream: &windows::Win32::System::Com::IStream) -> Option<Vec<u8>> {
 
 // ---------- хранилище для протокола интерфейса ----------
 
-/// Картинки текущего снимка. Протокол интерфейса может звать `serve` из любого
+/// Картинки текущих снимков окон. Протокол интерфейса может звать `serve` из любого
 /// потока, поэтому не thread-local.
 struct Store {
-    seq: u64,
-    images: Vec<(Part, Format, Vec<u8>)>,
+    /// Снимки, которые ещё ждут картинок или показываются.
+    live: Vec<u64>,
+    images: Vec<(u64, Part, Format, Vec<u8>)>,
 }
 
 static STORE: Mutex<Store> = Mutex::new(Store {
-    seq: 0,
+    live: Vec::new(),
     images: Vec::new(),
 });
 
-/// Новый снимок: прежние картинки больше не нужны.
-fn store_reset(seq: u64) {
+/// Новый снимок окна: его картинки примутся.
+fn store_open(seq: u64) {
     if let Ok(mut store) = STORE.lock() {
-        store.seq = seq;
-        store.images = Vec::new();
+        store.live.push(seq);
+    }
+}
+
+/// Снимок окна больше не нужен: прежние картинки — прочь.
+fn store_drop(seq: u64) {
+    if let Ok(mut store) = STORE.lock() {
+        store.live.retain(|&s| s != seq);
+        store.images.retain(|(s, ..)| *s != seq);
     }
 }
 
@@ -468,11 +507,11 @@ fn store_put(seq: u64, part: Part, format: Format, bytes: Vec<u8>) -> bool {
     let Ok(mut store) = STORE.lock() else {
         return false;
     };
-    if store.seq != seq {
+    if !store.live.contains(&seq) {
         return false;
     }
-    store.images.retain(|(p, _, _)| *p != part);
-    store.images.push((part, format, bytes));
+    store.images.retain(|(s, p, _, _)| *s != seq || *p != part);
+    store.images.push((seq, part, format, bytes));
     true
 }
 
@@ -482,14 +521,11 @@ pub fn serve(path: &str) -> Option<(&'static str, Vec<u8>)> {
     let (seq, part) = name.split_once('-')?;
     let seq: u64 = seq.parse().ok()?;
     let store = STORE.lock().ok()?;
-    if store.seq != seq {
-        return None;
-    }
     store
         .images
         .iter()
-        .find(|(p, f, _)| p.name() == part && f.ext() == ext)
-        .map(|(_, f, bytes)| (f.mime(), bytes.clone()))
+        .find(|(s, p, f, _)| *s == seq && p.name() == part && f.ext() == ext)
+        .map(|(_, _, f, bytes)| (f.mime(), bytes.clone()))
 }
 
 #[cfg(test)]
@@ -498,7 +534,7 @@ mod tests {
 
     #[test]
     fn serves_only_current_snapshot() {
-        store_reset(41);
+        store_open(41);
         assert!(store_put(41, Part::Page, Format::Png, vec![1, 2, 3]));
         // Опоздавший снимок прежнего окна не кладётся.
         assert!(!store_put(40, Part::Ai, Format::Png, vec![9]));
@@ -511,8 +547,16 @@ mod tests {
         assert!(serve("/snapshot/40-page.png").is_none());
         assert!(serve("/snapshot/41-page.png/../x").is_none());
         assert!(serve("/snapshot/../index.html").is_none());
-        store_reset(42);
+        // Снимок другого окна живёт рядом и не мешает.
+        store_open(77);
+        assert!(store_put(77, Part::Page, Format::Png, vec![7]));
+        assert!(serve("/snapshot/41-page.png").is_some());
+        store_drop(41);
+        store_open(42);
         assert!(serve("/snapshot/41-page.png").is_none());
+        assert_eq!(serve("/snapshot/77-page.png"), Some(("image/png", vec![7])));
+        store_drop(77);
+        store_drop(42);
     }
 
     #[test]

@@ -318,7 +318,7 @@ pub fn build_child(builder: WebViewBuilder<'_>, window: &Window) -> wry::Result<
     builder.build_as_child(window)
 }
 
-/// На Linux все webview живут в одном `gtk::Fixed`: так работают и X11, и Wayland.
+/// На Linux все webview окна живут в одном `gtk::Fixed`: так работают и X11, и Wayland.
 /// Порядок добавления задаёт порядок слоёв: интерфейс снизу, вкладки и ИИ поверх.
 #[cfg(target_os = "linux")]
 pub fn build_child(builder: WebViewBuilder<'_>, window: &Window) -> wry::Result<WebView> {
@@ -327,9 +327,39 @@ pub fn build_child(builder: WebViewBuilder<'_>, window: &Window) -> wry::Result<
     builder.build_gtk(&fixed)
 }
 
+/// Переносит webview в другое окно браузера (вкладку вытянули в новое окно): страница
+/// живёт дальше, ничего не перезагружается. Место и видимость задаёт вызывающий.
+pub fn reparent(webview: &WebView, window: &Window) -> wry::Result<()> {
+    #[cfg(windows)]
+    {
+        use tao::platform::windows::WindowExtWindows;
+        use wry::WebViewExtWindows;
+        webview.reparent(window.hwnd())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use wry::WebViewExtUnix;
+        webview.reparent(&gtk_container(window))
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = (webview, window);
+        Err(wry::Error::UnsupportedWindowHandle)
+    }
+}
+
+/// `gtk::Fixed` каждого окна браузера.
+#[cfg(target_os = "linux")]
+type Containers = Vec<(gtk::glib::WeakRef<gtk::ApplicationWindow>, gtk::Fixed)>;
+
+#[cfg(target_os = "linux")]
+type Tracked = Option<gtk::glib::WeakRef<gtk::ApplicationWindow>>;
+
 #[cfg(target_os = "linux")]
 thread_local! {
-    static FIXED: std::cell::RefCell<Option<gtk::Fixed>> = const { std::cell::RefCell::new(None) };
+    static FIXED: std::cell::RefCell<Containers> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Окно, над которым следим за курсором (островок с видео, см. [`pointer`]).
+    static POINTER_WINDOW: std::cell::RefCell<Tracked> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(target_os = "linux")]
@@ -337,22 +367,40 @@ fn gtk_container(window: &Window) -> gtk::Fixed {
     use gtk::prelude::*;
     use tao::platform::unix::WindowExtUnix;
 
+    let gtk_window = window.gtk_window();
     FIXED.with(|cell| {
-        cell.borrow_mut()
-            .get_or_insert_with(|| {
-                let fixed = gtk::Fixed::new();
-                if let Some(vbox) = window.default_vbox() {
-                    vbox.pack_start(&fixed, true, true, 0);
-                }
-                // GtkFixed только что разложил детей по их стартовым размерам — возвращаем
-                // каждому webview его место (см. `gtk_place`).
-                fixed.connect_size_allocate(|_, alloc| gtk_place::relayout(alloc));
-                fixed.show_all();
-                fixed
-            })
-            .clone()
+        let mut list = cell.borrow_mut();
+        list.retain(|(w, _)| w.upgrade().is_some());
+        if let Some((_, fixed)) = list
+            .iter()
+            .find(|(w, _)| w.upgrade().as_ref() == Some(gtk_window))
+        {
+            return fixed.clone();
+        }
+        let fixed = gtk::Fixed::new();
+        if let Some(vbox) = window.default_vbox() {
+            vbox.pack_start(&fixed, true, true, 0);
+        }
+        // GtkFixed только что разложил детей по их стартовым размерам — возвращаем
+        // каждому webview его место (см. `gtk_place`).
+        fixed.connect_size_allocate(gtk_place::relayout);
+        fixed.show_all();
+        list.push((gtk_window.downgrade(), fixed.clone()));
+        fixed
     })
 }
+
+/// Курсор для [`pointer`] — над этим окном (окно островка с видео).
+#[cfg(target_os = "linux")]
+pub fn track_pointer_in(window: &Window) {
+    use gtk::prelude::*;
+    use tao::platform::unix::WindowExtUnix;
+    let weak = window.gtk_window().downgrade();
+    POINTER_WINDOW.with(|cell| *cell.borrow_mut() = Some(weak));
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn track_pointer_in(_window: &Window) {}
 
 /// Ставит webview на место: прямоугольник в логических пикселях окна.
 pub fn set_bounds(webview: &WebView, rect: Rect) {
@@ -449,7 +497,14 @@ pub fn raise(webview: &WebView) {
 #[cfg(target_os = "linux")]
 pub fn pointer() -> Option<(f64, f64)> {
     use gtk::prelude::*;
-    let fixed = FIXED.with(|c| c.borrow().clone())?;
+    let tracked = POINTER_WINDOW.with(|c| c.borrow().as_ref().and_then(|w| w.upgrade()));
+    let fixed = FIXED.with(|c| {
+        let list = c.borrow();
+        list.iter()
+            .find(|(w, _)| tracked.is_some() && w.upgrade() == tracked)
+            .or_else(|| list.first())
+            .map(|(_, fixed)| fixed.clone())
+    })?;
     let window = fixed.window()?;
     let pointer = window.display().default_seat()?.pointer()?;
     // Курсор ушёл с окна: на Wayland у указателя больше нет нашего окна, на X11 под
@@ -576,13 +631,16 @@ mod gtk_place {
         }
     }
 
-    pub fn relayout(parent: &gtk::Allocation) {
+    /// Перекладка контейнера `fixed` (окна): места его webview.
+    pub fn relayout(fixed: &gtk::Fixed, parent: &gtk::Allocation) {
+        let fixed = fixed.upcast_ref::<gtk::Widget>();
         // Сначала список, потом размещение: size_allocate не должен застать занятый RefCell.
         let items: Vec<Placed> = PLACES.with(|p| {
             let mut p = p.borrow_mut();
             p.retain(|(w, _, _)| w.upgrade().is_some());
             p.iter()
                 .filter_map(|(w, place, base)| w.upgrade().map(|w| (w, *place, *base)))
+                .filter(|(w, _, _)| w.parent().as_ref() == Some(fixed))
                 .collect()
         });
         for (widget, place, base) in items {

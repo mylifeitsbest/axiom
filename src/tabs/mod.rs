@@ -26,6 +26,8 @@ use std::time::Instant;
 use wry::WebView;
 
 pub type TabId = u64;
+/// Окно браузера (свой номер, не `tao::window::WindowId`: его можно сохранить).
+pub type WinId = u64;
 
 const MAX_CLOSED: usize = 25;
 
@@ -45,6 +47,8 @@ pub const DOWNLOADS_TITLE: &str = "Загрузки";
 
 pub struct Tab {
     pub id: TabId,
+    /// Окно, в полосе которого вкладка.
+    pub win: WinId,
     pub title: String,
     pub url: String,
     pub loading: bool,
@@ -154,18 +158,24 @@ pub struct ClosedTab {
     /// Ctrl+Shift+T возвращает вкладку вместе с «не усыплять» и громкостью.
     pub no_sleep: bool,
     pub volume: u8,
+    /// Место в полосе своего окна.
     pub index: usize,
+    /// Окно, где вкладка была: Ctrl+Shift+T возвращает её туда, если оно ещё открыто.
+    pub win: WinId,
 }
 
+/// Вкладки всех окон. Порядок в полосе окна — порядок его вкладок в общем списке.
 #[derive(Default)]
 pub struct TabStore {
     tabs: Vec<Tab>,
-    pub active: Option<TabId>,
+    /// Активная вкладка каждого окна.
+    active: Vec<(WinId, TabId)>,
     next_id: TabId,
     closed: Vec<ClosedTab>,
 }
 
 impl TabStore {
+    /// Вкладки всех окон.
     pub fn iter(&self) -> impl Iterator<Item = &Tab> {
         self.tabs.iter()
     }
@@ -174,8 +184,14 @@ impl TabStore {
         self.tabs.iter_mut()
     }
 
-    pub fn len(&self) -> usize {
-        self.tabs.len()
+    /// Вкладки окна `win` в порядке его полосы.
+    pub fn in_window(&self, win: WinId) -> impl Iterator<Item = &Tab> {
+        self.tabs.iter().filter(move |t| t.win == win)
+    }
+
+    /// Сколько вкладок в окне `win`.
+    pub fn count(&self, win: WinId) -> usize {
+        self.in_window(win).count()
     }
 
     pub fn get(&self, id: TabId) -> Option<&Tab> {
@@ -186,12 +202,41 @@ impl TabStore {
         self.tabs.iter_mut().find(|t| t.id == id)
     }
 
-    pub fn active_tab(&self) -> Option<&Tab> {
-        self.active.and_then(|id| self.get(id))
+    /// Окно вкладки.
+    pub fn win_of(&self, id: TabId) -> Option<WinId> {
+        self.get(id).map(|t| t.win)
     }
 
+    /// Активная вкладка окна `win`.
+    pub fn active(&self, win: WinId) -> Option<TabId> {
+        self.active
+            .iter()
+            .find(|(w, _)| *w == win)
+            .map(|&(_, id)| id)
+    }
+
+    pub fn active_tab(&self, win: WinId) -> Option<&Tab> {
+        self.active(win).and_then(|id| self.get(id))
+    }
+
+    /// Вкладка активна в своём окне (её страница на экране, если окно не свёрнуто).
+    pub fn is_active(&self, id: TabId) -> bool {
+        self.active.iter().any(|&(_, a)| a == id)
+    }
+
+    /// Делает вкладку активной в её окне.
+    pub fn set_active(&mut self, id: TabId) {
+        let Some(win) = self.win_of(id) else {
+            return;
+        };
+        self.active.retain(|(w, _)| *w != win);
+        self.active.push((win, id));
+    }
+
+    /// Место вкладки в полосе её окна.
     pub fn index_of(&self, id: TabId) -> Option<usize> {
-        self.tabs.iter().position(|t| t.id == id)
+        let win = self.win_of(id)?;
+        self.in_window(win).position(|t| t.id == id)
     }
 
     /// Вкладка настроек, если она открыта (она всегда одна).
@@ -214,59 +259,101 @@ impl TabStore {
         self.tabs.iter().find(|t| t.is_downloads()).map(|t| t.id)
     }
 
-    /// Добавляет вкладку без webview. `at = None` — после активной.
-    pub fn add(&mut self, url: String, title: String, ai: bool, at: Option<usize>) -> TabId {
+    /// Добавляет вкладку без webview в окно `win`. `at` — место в его полосе,
+    /// `None` — после активной.
+    pub fn add(
+        &mut self,
+        win: WinId,
+        url: String,
+        title: String,
+        ai: bool,
+        at: Option<usize>,
+    ) -> TabId {
         self.next_id += 1;
         let id = self.next_id;
-        self.insert(id, url, title, ai, at);
+        self.insert(win, id, url, title, ai, at);
         id
     }
 
     /// Как [`add`](Self::add), но с готовым id: вкладка под окно сайта, webview
     /// которой уже создан (`popups::open_linked`, id не пересекаются с обычными).
     #[cfg_attr(not(windows), allow(dead_code))]
-    pub fn adopt(&mut self, id: TabId, url: String, title: String, ai: bool, at: Option<usize>) {
+    pub fn adopt(
+        &mut self,
+        win: WinId,
+        id: TabId,
+        url: String,
+        title: String,
+        ai: bool,
+        at: Option<usize>,
+    ) {
         if self.get(id).is_none() {
-            self.insert(id, url, title, ai, at);
+            self.insert(win, id, url, title, ai, at);
         }
     }
 
-    fn insert(&mut self, id: TabId, url: String, title: String, ai: bool, at: Option<usize>) {
-        let index = at
-            .or_else(|| self.active.and_then(|a| self.index_of(a)).map(|i| i + 1))
-            .unwrap_or(self.tabs.len())
-            .min(self.tabs.len());
-        self.tabs.insert(
-            index,
-            Tab {
-                id,
-                title,
-                url,
-                loading: false,
-                ai,
-                webview: None,
-                last_active: Instant::now(),
-                scroll: None,
-                sleep_requested: None,
-                keep_alive: false,
-                no_sleep: false,
-                opener: None,
-                ai_query: None,
-                loaded: false,
-                waking: None,
-                muted: false,
-                audible: false,
-                volume: volume::FULL,
-                zoom: 1.0,
-            },
-        );
+    fn insert(
+        &mut self,
+        win: WinId,
+        id: TabId,
+        url: String,
+        title: String,
+        ai: bool,
+        at: Option<usize>,
+    ) {
+        let tab = Tab {
+            id,
+            win,
+            title,
+            url,
+            loading: false,
+            ai,
+            webview: None,
+            last_active: Instant::now(),
+            scroll: None,
+            sleep_requested: None,
+            keep_alive: false,
+            no_sleep: false,
+            opener: None,
+            ai_query: None,
+            loaded: false,
+            waking: None,
+            muted: false,
+            audible: false,
+            volume: volume::FULL,
+            zoom: 1.0,
+        };
+        self.place(tab, at);
+    }
+
+    /// Ставит вкладку в полосу её окна: `at` — место в полосе, `None` — после активной.
+    fn place(&mut self, tab: Tab, at: Option<usize>) {
+        let win = tab.win;
+        let at = at.or_else(|| {
+            self.active(win)
+                .and_then(|a| self.index_of(a))
+                .map(|i| i + 1)
+        });
+        let slots: Vec<usize> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.win == win)
+            .map(|(i, _)| i)
+            .collect();
+        let index = match at {
+            Some(at) if at < slots.len() => slots[at],
+            _ => slots.last().map_or(self.tabs.len(), |&last| last + 1),
+        };
+        self.tabs.insert(index, tab);
     }
 
     /// Удаляет вкладку (webview уничтожается вместе с ней). `remember` — запомнить
     /// для Ctrl+Shift+T (вкладку, открытую ради загрузки, возвращать незачем).
     pub fn remove(&mut self, id: TabId, remember: bool) -> Option<Tab> {
         let index = self.index_of(id)?;
-        let tab = self.tabs.remove(index);
+        let at = self.tabs.iter().position(|t| t.id == id)?;
+        let tab = self.tabs.remove(at);
         if remember && !tab.is_internal() {
             self.closed.push(ClosedTab {
                 url: tab.url.clone(),
@@ -275,14 +362,13 @@ impl TabStore {
                 no_sleep: tab.no_sleep,
                 volume: tab.volume,
                 index,
+                win: tab.win,
             });
             if self.closed.len() > MAX_CLOSED {
                 self.closed.remove(0);
             }
         }
-        if self.active == Some(id) {
-            self.active = None;
-        }
+        self.active.retain(|&(_, a)| a != id);
         Some(tab)
     }
 
@@ -294,54 +380,78 @@ impl TabStore {
         !self.closed.is_empty()
     }
 
+    /// Переставляет вкладку на место `to` в полосе её окна.
     pub fn move_to(&mut self, id: TabId, to: usize) {
-        if let Some(from) = self.index_of(id) {
+        if let Some(from) = self.tabs.iter().position(|t| t.id == id) {
             let tab = self.tabs.remove(from);
-            let to = to.min(self.tabs.len());
-            self.tabs.insert(to, tab);
+            self.place(tab, Some(to));
         }
     }
 
-    /// Соседняя вкладка по кругу: `step = 1` — следующая, `-1` — предыдущая.
+    /// Переносит вкладку в окно `win` на место `at` его полосы (`None` — в конец).
+    /// В прежнем окне она перестаёт быть активной: какую открыть там вместо неё,
+    /// решает вызывающий.
+    pub fn move_to_window(&mut self, id: TabId, win: WinId, at: Option<usize>) {
+        let Some(from) = self.tabs.iter().position(|t| t.id == id) else {
+            return;
+        };
+        let mut tab = self.tabs.remove(from);
+        if tab.win != win {
+            self.active.retain(|&(_, a)| a != id);
+        }
+        tab.win = win;
+        self.place(tab, Some(at.unwrap_or(usize::MAX)));
+    }
+
+    /// Окно закрылось: его активная больше не нужна.
+    pub fn forget_window(&mut self, win: WinId) {
+        self.active.retain(|(w, _)| *w != win);
+    }
+
+    /// Соседняя вкладка в полосе её окна по кругу: `step = 1` — следующая, `-1` — предыдущая.
     pub fn neighbor(&self, id: TabId, step: isize) -> Option<TabId> {
-        let len = self.tabs.len() as isize;
+        let win = self.win_of(id)?;
+        let strip: Vec<TabId> = self.in_window(win).map(|t| t.id).collect();
+        let len = strip.len() as isize;
         if len == 0 {
             return None;
         }
-        let i = self.index_of(id)? as isize;
+        let i = strip.iter().position(|&t| t == id)? as isize;
         let j = (i + step).rem_euclid(len) as usize;
-        self.tabs.get(j).map(|t| t.id)
+        strip.get(j).copied()
     }
 
-    /// Ctrl+1..8 — по номеру, Ctrl+9 — последняя.
-    pub fn nth(&self, n: u8) -> Option<TabId> {
+    /// Ctrl+1..8 — по номеру в полосе окна `win`, Ctrl+9 — последняя.
+    pub fn nth(&self, win: WinId, n: u8) -> Option<TabId> {
         if n >= 9 {
-            return self.tabs.last().map(|t| t.id);
+            return self.in_window(win).last().map(|t| t.id);
         }
-        self.tabs
-            .get(usize::from(n.saturating_sub(1)))
+        self.in_window(win)
+            .nth(usize::from(n.saturating_sub(1)))
             .map(|t| t.id)
     }
 
     /// Куда поставить вкладку, открытую со страницы `opener`: сразу за ней и за теми,
     /// что она уже открыла, — несколько ссылок в фоне встают по порядку, как в Chrome.
+    /// Место — в полосе окна `opener`.
     pub fn child_index(&self, opener: TabId) -> Option<usize> {
         let start = self.index_of(opener)? + 1;
+        let win = self.win_of(opener)?;
         let children = self
-            .tabs
-            .iter()
+            .in_window(win)
             .skip(start)
             .take_while(|t| t.opener == Some(opener))
             .count();
         Some(start + children)
     }
 
-    /// Какую вкладку активировать после закрытия вкладки с индексом `index`.
-    pub fn successor_for(&self, index: usize) -> Option<TabId> {
-        self.tabs
+    /// Какую вкладку окна `win` активировать после закрытия вкладки с индексом `index`.
+    pub fn successor_for(&self, win: WinId, index: usize) -> Option<TabId> {
+        let strip: Vec<TabId> = self.in_window(win).map(|t| t.id).collect();
+        strip
             .get(index)
-            .or_else(|| self.tabs.get(index.saturating_sub(1)))
-            .map(|t| t.id)
+            .or_else(|| strip.get(index.saturating_sub(1)))
+            .copied()
     }
 }
 
@@ -349,16 +459,19 @@ impl TabStore {
 mod tests {
     use super::*;
 
+    const W: WinId = 1;
+
     fn store(n: usize) -> TabStore {
         let mut s = TabStore::default();
         for i in 0..n {
             let id = s.add(
+                W,
                 format!("https://t{i}.example/"),
                 format!("t{i}"),
                 false,
                 None,
             );
-            s.active = Some(id);
+            s.set_active(id);
         }
         s
     }
@@ -369,7 +482,7 @@ mod tests {
         let ids: Vec<TabId> = s.iter().map(|t| t.id).collect();
         assert_eq!(s.neighbor(ids[2], 1), Some(ids[0]));
         assert_eq!(s.neighbor(ids[0], -1), Some(ids[2]));
-        assert_eq!(s.nth(9), Some(ids[2]));
+        assert_eq!(s.nth(W, 9), Some(ids[2]));
         s.move_to(ids[2], 0);
         assert_eq!(s.iter().next().map(|t| t.id), Some(ids[2]));
     }
@@ -379,7 +492,7 @@ mod tests {
         let mut s = store(2);
         let first = s.iter().next().map(|t| t.id).unwrap_or_default();
         assert!(s.remove(first, true).is_some());
-        assert_eq!(s.len(), 1);
+        assert_eq!(s.count(W), 1);
         let closed = s.pop_closed();
         assert_eq!(closed.map(|c| c.index), Some(0));
         assert!(!s.can_restore());
@@ -388,7 +501,7 @@ mod tests {
     #[test]
     fn settings_tab_is_internal() {
         let mut s = store(1);
-        let id = s.add(SETTINGS.into(), SETTINGS_TITLE.into(), false, None);
+        let id = s.add(W, SETTINGS.into(), SETTINGS_TITLE.into(), false, None);
         assert_eq!(s.settings(), Some(id));
         let tab = s.get(id);
         assert!(tab.is_some_and(|t| t.is_internal() && !t.is_sleeping()));
@@ -402,7 +515,7 @@ mod tests {
     fn history_tab_is_internal() {
         let mut s = store(1);
         assert_eq!(s.history(), None);
-        let id = s.add(HISTORY.into(), HISTORY_TITLE.into(), false, None);
+        let id = s.add(W, HISTORY.into(), HISTORY_TITLE.into(), false, None);
         assert_eq!(s.history(), Some(id));
         assert_eq!(s.settings(), None);
         assert!(
@@ -421,7 +534,7 @@ mod tests {
     fn tasks_tab_is_internal() {
         let mut s = store(1);
         assert_eq!(s.tasks(), None);
-        let id = s.add(TASKS.into(), TASKS_TITLE.into(), false, None);
+        let id = s.add(W, TASKS.into(), TASKS_TITLE.into(), false, None);
         assert_eq!(s.tasks(), Some(id));
         assert_eq!(s.history(), None);
         assert!(
@@ -434,7 +547,7 @@ mod tests {
     fn downloads_tab_is_internal() {
         let mut s = store(1);
         assert_eq!(s.downloads(), None);
-        let id = s.add(DOWNLOADS.into(), DOWNLOADS_TITLE.into(), false, None);
+        let id = s.add(W, DOWNLOADS.into(), DOWNLOADS_TITLE.into(), false, None);
         assert_eq!(s.downloads(), Some(id));
         assert_eq!(s.history(), None);
         assert!(
@@ -453,6 +566,7 @@ mod tests {
         let opener = ids[0];
         assert_eq!(s.child_index(opener), Some(1));
         let a = s.add(
+            W,
             "https://a/".into(),
             String::new(),
             false,
@@ -462,6 +576,7 @@ mod tests {
             t.opener = Some(opener);
         }
         let b = s.add(
+            W,
             "https://b/".into(),
             String::new(),
             false,
@@ -499,5 +614,77 @@ mod tests {
         }
         assert!(s.remove(ids[1], true).is_some());
         assert_eq!(s.pop_closed().map(|c| c.volume), Some(35));
+    }
+
+    #[test]
+    fn windows_keep_their_own_strip_and_active() {
+        let mut s = store(3);
+        let ids: Vec<TabId> = s.iter().map(|t| t.id).collect();
+        // Второе окно со своей вкладкой: полоса и активная — свои.
+        let other = s.add(2, "https://o.example/".into(), String::new(), false, None);
+        s.set_active(other);
+        assert_eq!(s.count(W), 3);
+        assert_eq!(s.count(2), 1);
+        assert_eq!(s.active(W), Some(ids[2]));
+        assert_eq!(s.active(2), Some(other));
+        assert!(s.is_active(ids[2]) && s.is_active(other) && !s.is_active(ids[0]));
+        assert_eq!(s.index_of(other), Some(0));
+        assert_eq!(s.nth(2, 1), Some(other));
+        assert_eq!(s.nth(W, 9), Some(ids[2]));
+        // Соседи по кругу — только в своём окне.
+        assert_eq!(s.neighbor(ids[2], 1), Some(ids[0]));
+        assert_eq!(s.neighbor(other, 1), Some(other));
+        // Новая вкладка встаёт после активной своего окна.
+        let next = s.add(W, "https://n.example/".into(), String::new(), false, None);
+        assert_eq!(s.index_of(next), Some(3));
+        let order: Vec<TabId> = s.in_window(W).map(|t| t.id).collect();
+        assert_eq!(order, vec![ids[0], ids[1], ids[2], next]);
+    }
+
+    #[test]
+    fn tab_moves_between_windows() {
+        let mut s = store(3);
+        let ids: Vec<TabId> = s.iter().map(|t| t.id).collect();
+        let other = s.add(2, "https://o.example/".into(), String::new(), false, None);
+        s.set_active(other);
+        // Активную вкладку первого окна — в начало полосы второго.
+        s.move_to_window(ids[2], 2, Some(0));
+        assert_eq!(s.win_of(ids[2]), Some(2));
+        assert_eq!(s.active(W), None);
+        assert_eq!(s.active(2), Some(other));
+        let strip: Vec<TabId> = s.in_window(2).map(|t| t.id).collect();
+        assert_eq!(strip, vec![ids[2], other]);
+        // Без места — в конец.
+        s.move_to_window(ids[0], 2, None);
+        let strip: Vec<TabId> = s.in_window(2).map(|t| t.id).collect();
+        assert_eq!(strip, vec![ids[2], other, ids[0]]);
+        assert_eq!(s.count(W), 1);
+        // В новое окно, где вкладок ещё нет.
+        s.move_to_window(ids[1], 3, None);
+        assert_eq!(s.count(W), 0);
+        assert_eq!(s.nth(3, 1), Some(ids[1]));
+        // Переставить внутри окна.
+        s.move_to(ids[0], 0);
+        let strip: Vec<TabId> = s.in_window(2).map(|t| t.id).collect();
+        assert_eq!(strip, vec![ids[0], ids[2], other]);
+        assert_eq!(s.successor_for(2, 3), Some(other));
+        assert_eq!(s.successor_for(W, 0), None);
+    }
+
+    #[test]
+    fn closed_tab_remembers_its_window() {
+        let mut s = store(2);
+        let other = s.add(2, "https://o.example/".into(), String::new(), false, None);
+        s.add(2, "https://p.example/".into(), String::new(), false, None);
+        assert!(s.remove(other, true).is_some());
+        let closed = s.pop_closed();
+        assert_eq!(closed.as_ref().map(|c| c.win), Some(2));
+        assert_eq!(closed.map(|c| c.index), Some(0));
+        // Закрыли окно: его активной больше нет.
+        let last = s.nth(2, 1).unwrap_or_default();
+        s.set_active(last);
+        s.forget_window(2);
+        assert_eq!(s.active(2), None);
+        assert!(s.active(W).is_some());
     }
 }

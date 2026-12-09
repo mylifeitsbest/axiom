@@ -62,7 +62,7 @@ impl App {
         if let Some(webview) = &tab.webview {
             tab_webview::set_behind(webview, false);
         }
-        if self.tabs.active == Some(id) {
+        if self.tabs.is_active(id) {
             self.apply_layout();
         }
         self.push_state();

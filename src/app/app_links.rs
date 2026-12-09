@@ -57,7 +57,9 @@ impl App {
         for webview in self.tabs.iter().filter_map(|t| t.webview.as_ref()) {
             identity::apply(webview);
         }
-        identity::apply_ui(&self.ui);
+        for win in &self.wins {
+            identity::apply_ui(&win.ui);
+        }
     }
 
     /// Адрес для вкладки без меток слежки (если это включено).
@@ -104,7 +106,7 @@ impl App {
                     .app_links
                     .no_app_at
                     .is_some_and(|at| at.elapsed() < NO_APP_QUIET);
-                if self.tabs.active == Some(tab) && !quiet {
+                if self.tabs.is_active(tab) && !quiet {
                     self.app_links.no_app_at = Some(Instant::now());
                     let text = format!("Нет программы для ссылок {scheme}:");
                     self.send(&ToUi::Toast { text: &text });
@@ -133,7 +135,7 @@ impl App {
             return;
         }
         // Спрашивает только вкладка, которую видно, и одно окошко за раз.
-        if self.tabs.active != Some(request.tab) || self.app_links.pending.is_some() {
+        if !self.tabs.is_active(request.tab) || self.app_links.pending.is_some() {
             return;
         }
         let Some(webview) = self.tabs.get(request.tab).and_then(|t| t.webview.as_ref()) else {
@@ -159,7 +161,7 @@ impl App {
         let Some(link) = external::classify(&request.url, Source::Site) else {
             return;
         };
-        if self.tabs.active != Some(request.tab) || self.app_links.pending.is_some() {
+        if !self.tabs.is_active(request.tab) || self.app_links.pending.is_some() {
             return;
         }
         let Some(tab_url) = self.tabs.get(request.tab).map(|t| t.url.clone()) else {
@@ -191,7 +193,7 @@ impl App {
             return;
         }
         // Поверх видео на весь экран окошко было бы не видно.
-        if self.fullscreen.is_on() {
+        if self.win().fullscreen.is_on() {
             self.leave_fullscreen();
         }
         self.app_links.next_id += 1;
@@ -208,7 +210,7 @@ impl App {
             remember,
         });
         // Чтобы Esc дошёл до окошка, а не до страницы.
-        let _ = self.ui.focus();
+        let _ = self.win().ui.focus();
         self.app_links.pending = Some(Pending {
             id,
             tab: request.tab,
@@ -248,14 +250,29 @@ impl App {
         external::launch(pending.link, self.events.clone());
     }
 
-    /// Открыли другую вкладку: окошко прежней больше не к месту.
+    /// Открыли другую вкладку в том же окне: окошко прежней больше не к месту.
     pub(super) fn close_app_link_unless(&mut self, active: TabId) {
+        let (tabs, win) = (&self.tabs, self.cur);
         if self
             .app_links
             .pending
-            .take_if(|p| p.tab != active)
+            .take_if(|p| p.tab != active && tabs.win_of(p.tab).is_none_or(|w| w == win))
             .is_some()
         {
+            self.send(&ToUi::AppLink {
+                id: 0,
+                site: "",
+                app: "",
+                scheme: "",
+                link: "",
+                remember: false,
+            });
+        }
+    }
+
+    /// Вкладка уходит в другое окно: её окошко «Открыть приложение?» закрывается.
+    pub(super) fn close_app_link_of(&mut self, tab: TabId) {
+        if self.app_links.pending.take_if(|p| p.tab == tab).is_some() {
             self.send(&ToUi::AppLink {
                 id: 0,
                 site: "",

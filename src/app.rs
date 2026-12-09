@@ -15,6 +15,7 @@ mod tab_actions;
 mod task_manager;
 mod translation;
 mod waking;
+mod windows;
 mod zoom;
 
 use std::{
@@ -24,8 +25,8 @@ use std::{
 
 use anyhow::{Context, Result};
 use tao::{
-    dpi::{LogicalPosition, LogicalSize},
-    event_loop::{EventLoop, EventLoopProxy},
+    dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize},
+    event_loop::{EventLoop, EventLoopProxy, EventLoopWindowTarget},
     window::{Fullscreen, ResizeDirection, Window, WindowBuilder},
 };
 use url::Url;
@@ -44,11 +45,11 @@ use crate::{
         history::History,
         import::{self, Browser},
         pinned::Pinned,
-        session::{SavedTab, Session},
+        session::{Place, SavedTab, SavedWindow, Session},
     },
     system,
     tabs::{
-        SETTINGS, SETTINGS_TITLE, TabId, TabStore,
+        SETTINGS, SETTINGS_TITLE, TabId, TabStore, WinId,
         fullscreen::{self, Owner},
         identity::{Agent, Referer},
         omnibox::{self, NEWTAB},
@@ -63,6 +64,8 @@ use crate::{
 
 /// Дольше не ждём, пока интерфейс уберёт лист закрытых настроек.
 const SETTINGS_LEAVE_LIMIT: Duration = Duration::from_secs(1);
+/// Номер первого окна.
+const FIRST_WIN: WinId = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Flow {
@@ -70,7 +73,34 @@ pub enum Flow {
     Exit,
 }
 
-/// Поля объявлены в порядке уничтожения: сначала webview, окно — последним.
+/// Окно браузера: окно tao, его интерфейс и то, что интерфейс прислал о раскладке.
+/// Поля объявлены в порядке уничтожения: интерфейс раньше окна.
+pub(crate) struct Win {
+    id: WinId,
+    ui: WebView,
+    window: Window,
+    /// Область контента и панели ИИ от интерфейса (логические px).
+    content: Option<Rect>,
+    ai_rect: Option<Rect>,
+    /// Подсказки, загрузки или приветствие поверх контента: webview временно прячутся.
+    overlay: bool,
+    /// Снимок страницы на месте спрятанных webview, чтобы под окном не было пустого фона.
+    snapshot: Snapshots,
+    shown: bool,
+    /// Что последним сообщили интерфейсу о развёрнутости окна.
+    maximized: Option<bool>,
+    /// Видео или страница (F11) на весь экран.
+    fullscreen: fullscreen::State,
+    /// Активную вкладку настроек закрыли, и интерфейс ещё плавно убирает их лист:
+    /// webview под ним ждут, иначе нативная страница сразу перекрыла бы анимацию.
+    settings_leaving: Option<Instant>,
+    /// Где в окне чёлка островка (от интерфейса, логические px); `None` — её нет.
+    island_dock: Option<ipc::IslandDock>,
+    /// Где окно в обычном виде (не свёрнуто, не развёрнуто, не на весь экран): для сессии.
+    place: Option<Place>,
+}
+
+/// Поля объявлены в порядке уничтожения: сначала webview, окна — последними.
 pub struct App {
     tabs: TabStore,
     /// Webview вкладок, закрытых посреди загрузки. Без своего webview WebView2
@@ -78,7 +108,8 @@ pub struct App {
     /// его скрытым, пока загрузка не закончится.
     parked: Vec<(TabId, WebView)>,
     ai: AiPanel,
-    ui: WebView,
+    /// Окно, в котором панель ИИ (она одна: открывают в другом окне — переезжает туда).
+    ai_win: WinId,
     #[cfg(windows)]
     extension_host: WebView,
     #[cfg(windows)]
@@ -89,6 +120,9 @@ pub struct App {
     extension_folders: std::collections::HashMap<String, std::path::PathBuf>,
     #[cfg(windows)]
     extension_popup: Option<extensions::popup::Popup>,
+    /// Окно, где открыто окошко расширения.
+    #[cfg(windows)]
+    extension_popup_win: WinId,
     /// Окно расширения закрылось потерей фокуса: чьё и когда (см. `open_extension`).
     #[cfg(windows)]
     extension_popup_blurred: Option<(String, std::time::Instant)>,
@@ -97,8 +131,23 @@ pub struct App {
     /// Расширение вместо страницы истории и `chrome.history` для страниц расширений.
     #[cfg(windows)]
     extension_history: extensions::history::State,
+    /// Окно, в котором живут служебный webview расширений и новые окна сайтов.
+    #[cfg(windows)]
+    host_win: WinId,
     context: WebContext,
-    window: Window,
+    /// Окна браузера; пустым список не бывает: последнее окно закрывает Axiom.
+    wins: Vec<Win>,
+    /// Окно, ради которого обрабатывается событие: откуда пришла команда интерфейса,
+    /// чья вкладка прислала событие. Ему — ответы, сообщения и новые вкладки.
+    cur: WinId,
+    /// Окно, где человек последним что-то делал в интерфейсе: ему — фоновые события.
+    last_win: WinId,
+    /// Загрузился интерфейс этого окна: общее (настройки, загрузки…) — только ему,
+    /// остальные окна и так знают его.
+    only: Option<WinId>,
+    next_win: WinId,
+    /// Окна, которые надо открыть: их создают в главном цикле (`open_windows`).
+    pending_windows: Vec<windows::NewWindow>,
     events: EventLoopProxy<UserEvent>,
     paths: Paths,
     settings: Settings,
@@ -107,14 +156,6 @@ pub struct App {
     pinned: Pinned,
     bookmarks: Bookmarks,
     downloads: Downloads,
-    /// Область контента и панели ИИ от интерфейса (логические px).
-    content: Option<Rect>,
-    ai_rect: Option<Rect>,
-    /// Подсказки, загрузки или приветствие поверх контента: webview временно прячутся.
-    overlay: bool,
-    /// Снимок страницы на месте спрятанных webview, чтобы под окном не было пустого фона.
-    snapshot: Snapshots,
-    shown: bool,
     session_dirty: bool,
     importing: bool,
     /// Принудительно тёмные сайты: аргумент запуска WebView2, меняется только перезапуском.
@@ -132,23 +173,14 @@ pub struct App {
     started: Instant,
     /// Цвета темы поменялись, а настройки ещё не записаны.
     settings_dirty: bool,
-    /// Что последним сообщили интерфейсу о развёрнутости окна.
-    maximized: Option<bool>,
     /// Перевод страниц во вкладках.
     translate: crate::translate::Translator,
-    /// Видео или страница (F11) на весь экран.
-    fullscreen: fullscreen::State,
-    /// Активную вкладку настроек закрыли, и интерфейс ещё плавно убирает их лист:
-    /// webview под ним ждут, иначе нативная страница сразу перекрыла бы анимацию.
-    settings_leaving: Option<Instant>,
     /// Ссылки на приложения: окошко «Открыть?» и запомненные разрешения.
     app_links: app_links::State,
     /// Масштаб по сайтам и окошко масштаба.
     zoom: zoom::State,
     /// Разрешения сайтов: память и окошко «Сайт хочет…».
     permissions: permissions::State,
-    /// Где в окне чёлка островка (от интерфейса, логические px); `None` — её нет.
-    island_dock: Option<ipc::IslandDock>,
     /// Видео вкладки, показанное внутри островка (`tabs::mini`).
     mini: Option<crate::tabs::mini::Show>,
     /// Подсказки поисковой системы в адресной строке.
@@ -209,8 +241,15 @@ impl App {
         let bookmarks = Bookmarks::load(&paths);
         let downloads = Downloads::load(&paths);
         let zoom = zoom::State::load(&paths);
-        let window = build_window(event_loop)?;
-        // Окна, которые открывают сайты, — вкладки в этом окне.
+        // Сессия — до первого окна: оно встаёт туда, где было в прошлый раз.
+        let session = Session::load(&paths);
+        let first = session
+            .as_ref()
+            .and_then(|s| s.windows().next().map(|(w, _)| *w))
+            .unwrap_or_default();
+        let window = build_window(event_loop, first.place, first.maximized)?;
+        // Окна, которые открывают сайты, создаются в этом окне, а потом переезжают
+        // в окно своей вкладки.
         #[cfg(windows)]
         crate::tabs::popups::set_parent(&window);
         #[cfg(target_os = "linux")]
@@ -240,12 +279,18 @@ impl App {
         let ui = {
             let path = paths.root.join("webview-ui");
             crate::storage::private_dir(&path)?;
-            build_ui(&window, &mut WebContext::new(Some(path)), &events, ui_look)?
+            build_ui(
+                &window,
+                &mut WebContext::new(Some(path)),
+                &events,
+                ui_look,
+                FIRST_WIN,
+            )?
         };
         #[cfg(windows)]
         let extension_host = extensions::build_host(&window, &mut context, ui_look)?;
         #[cfg(not(windows))]
-        let ui = build_ui(&window, &mut context, &events, ui_look)?;
+        let ui = build_ui(&window, &mut context, &events, ui_look, FIRST_WIN)?;
         // Linux: прокси — на окружение WebKitGTK, общее для интерфейса и вкладок.
         #[cfg(target_os = "linux")]
         crate::net::apply_to(&ui);
@@ -269,7 +314,7 @@ impl App {
             tabs: TabStore::default(),
             parked: Vec::new(),
             ai,
-            ui,
+            ai_win: FIRST_WIN,
             #[cfg(windows)]
             extension_host,
             #[cfg(windows)]
@@ -281,13 +326,22 @@ impl App {
             #[cfg(windows)]
             extension_popup: None,
             #[cfg(windows)]
+            extension_popup_win: FIRST_WIN,
+            #[cfg(windows)]
             extension_popup_blurred: None,
             #[cfg(windows)]
             extension_popup_token: 0,
             #[cfg(windows)]
             extension_history: extensions::history::State::default(),
+            #[cfg(windows)]
+            host_win: FIRST_WIN,
             context,
-            window,
+            wins: vec![Win::new(FIRST_WIN, window, ui)],
+            cur: FIRST_WIN,
+            last_win: FIRST_WIN,
+            only: None,
+            next_win: FIRST_WIN + 1,
+            pending_windows: Vec::new(),
             events,
             paths,
             settings,
@@ -295,11 +349,6 @@ impl App {
             pinned,
             bookmarks,
             downloads,
-            content: None,
-            ai_rect: None,
-            overlay: false,
-            snapshot: Snapshots::default(),
-            shown: false,
             session_dirty: false,
             importing: false,
             force_dark,
@@ -310,14 +359,10 @@ impl App {
             restart: false,
             started: Instant::now(),
             settings_dirty: false,
-            maximized: None,
             translate: crate::translate::Translator::default(),
-            fullscreen: fullscreen::State::default(),
-            settings_leaving: None,
             app_links: app_links::State::default(),
             zoom,
             permissions: permissions::State::default(),
-            island_dock: None,
             mini: None,
             suggest: crate::suggest::Remote::default(),
             adblock,
@@ -327,11 +372,15 @@ impl App {
         };
         app.sync_tracking();
         app.sync_identity();
-        app.restore_session(open);
+        app.restore_session(event_loop, session, open);
         Ok(app)
     }
 
     pub fn handle(&mut self, event: UserEvent) -> Flow {
+        self.cur = self.event_window(&event);
+        if matches!(event, UserEvent::Ui(..)) {
+            self.last_win = self.cur;
+        }
         let flow = match self.dispatch(event) {
             Ok(flow) => flow,
             Err(err) => {
@@ -344,7 +393,7 @@ impl App {
 
     fn dispatch(&mut self, event: UserEvent) -> Result<Flow> {
         match event {
-            UserEvent::Ui(raw) => match ipc::parse(&raw) {
+            UserEvent::Ui(_, raw) => match ipc::parse(&raw) {
                 Ok(cmd) => return self.on_ui(cmd),
                 Err(err) => {
                     eprintln!("IPC отклонён: {err}");
@@ -401,10 +450,11 @@ impl App {
             UserEvent::Update(event) => return Ok(self.on_update(event)),
             UserEvent::External(urls) => {
                 self.open_external(&urls);
-                self.window.set_minimized(false);
+                let window = &self.win().window;
+                window.set_minimized(false);
                 if !crate::tabs::webview::test_mode() {
-                    self.window.set_visible(true);
-                    self.window.set_focus();
+                    window.set_visible(true);
+                    window.set_focus();
                 }
             }
             UserEvent::Installed(result) => {
@@ -430,16 +480,29 @@ impl App {
             },
             UserEvent::Imported(browser, result) => self.finish_import(browser, result),
             UserEvent::Translate(event) => self.on_translate(event),
-            UserEvent::ShowFallback => self.show_window(),
+            UserEvent::ShowFallback => {
+                for win in self.wins.iter().map(|w| w.id).collect::<Vec<_>>() {
+                    self.enter(win);
+                    self.show_window();
+                }
+            }
             UserEvent::Snapshot(event) => {
-                let step = self.snapshot.on_event(event, &self.events);
+                let events = self.events.clone();
+                let step = self.win_mut().snapshot.on_event(event, &events);
                 self.snapshot_step(step);
             }
             UserEvent::SettingsLeft => {
-                if self
-                    .settings_leaving
-                    .is_some_and(|at| at.elapsed() >= SETTINGS_LEAVE_LIMIT)
-                {
+                let late: Vec<WinId> = self
+                    .wins
+                    .iter()
+                    .filter(|w| {
+                        w.settings_leaving
+                            .is_some_and(|at| at.elapsed() >= SETTINGS_LEAVE_LIMIT)
+                    })
+                    .map(|w| w.id)
+                    .collect();
+                for win in late {
+                    self.enter(win);
                     self.settings_left();
                 }
             }
@@ -476,6 +539,16 @@ impl App {
     // ---------- команды интерфейса ----------
 
     fn on_ui(&mut self, cmd: UiCmd) -> Result<Flow> {
+        if matches!(cmd, UiCmd::Ready) {
+            self.only = Some(self.cur);
+            let flow = self.on_ui_inner(cmd);
+            self.only = None;
+            return flow;
+        }
+        self.on_ui_inner(cmd)
+    }
+
+    fn on_ui_inner(&mut self, cmd: UiCmd) -> Result<Flow> {
         match cmd {
             UiCmd::Ready => {
                 self.send(&ToUi::Settings {
@@ -486,8 +559,13 @@ impl App {
                 });
                 self.push_state();
                 self.push_proxy();
+                // Интерфейс нового окна: идущую установку расширения не сбрасывает.
                 #[cfg(windows)]
-                self.extensions_ui_ready();
+                if self.win().shown || self.wins.len() == 1 {
+                    self.extensions_ui_ready();
+                } else if !self.extensions_busy {
+                    self.run_extensions(extensions::Action::List);
+                }
                 if std::mem::take(&mut self.settings.moved_ai_proxy) {
                     // Записать без прежнего поля, чтобы перенос не повторялся.
                     self.persist_settings();
@@ -527,8 +605,10 @@ impl App {
                     };
                     self.send(&ToUi::Toast { text: &text });
                 }
-                if self.tabs.active_tab().is_some_and(|t| t.is_newtab()) {
-                    let _ = self.ui.focus();
+                // Вкладка, что переехала сюда, могла ждать ответа на запрос разрешения.
+                self.reshow_permission_ask();
+                if self.active_tab().is_some_and(|t| t.is_newtab()) {
+                    let _ = self.win().ui.focus();
                 } else {
                     // Окно только что показано, и фокус у самого окна, а не у
                     // страницы: без этого F на YouTube и другие клавиши сайта
@@ -537,8 +617,9 @@ impl App {
                 }
             }
             UiCmd::Layout { content, ai } => {
-                self.content = Some(to_rect(content));
-                self.ai_rect = ai.map(to_rect);
+                let win = self.win_mut();
+                win.content = Some(to_rect(content));
+                win.ai_rect = ai.map(to_rect);
                 self.apply_layout();
                 self.sync_zoom_hole();
             }
@@ -555,6 +636,9 @@ impl App {
                 self.session_dirty = true;
                 self.push_state();
             }
+            UiCmd::TearTab { id, x, y } => self.tear_tab(id, x, y),
+            UiCmd::AdoptTab { id, to } => self.adopt_tab(id, to),
+            UiCmd::TabToWindow { id } => self.tab_to_window(id),
             UiCmd::RestoreTab => self.restore_tab(),
             UiCmd::Back => self.on_hotkey(Hotkey::Back)?,
             UiCmd::Forward => self.on_hotkey(Hotkey::Forward)?,
@@ -621,7 +705,7 @@ impl App {
             UiCmd::TasksSleep { id } => self.tasks_sleep(id),
             UiCmd::TasksSleepAll => self.tasks_sleep_all(),
             UiCmd::SnapshotShown { seq } => {
-                if self.snapshot.shown(seq) {
+                if self.win_mut().snapshot.shown(seq) {
                     self.apply_layout();
                 }
             }
@@ -647,7 +731,7 @@ impl App {
             UiCmd::ToggleMute { id } => self.toggle_mute(id),
             UiCmd::Media { id, action } => self.media(id, action),
             UiCmd::IslandDock { dock } => {
-                self.island_dock = dock;
+                self.win_mut().island_dock = dock;
                 self.redock_mini();
             }
             UiCmd::SetVolume { id, volume } => self.set_volume(id, volume),
@@ -678,7 +762,9 @@ impl App {
                 let scheme_changed = !scheme.is_empty() && colors.scheme != scheme;
                 if colors.window != window || colors.page != page || scheme_changed {
                     if let Some(rgba) = ipc::parse_hex(&window) {
-                        let _ = self.ui.set_background_color(rgba);
+                        for win in &self.wins {
+                            let _ = win.ui.set_background_color(rgba);
+                        }
                     }
                     self.settings.colors.window = window;
                     self.settings.colors.page = page;
@@ -691,18 +777,19 @@ impl App {
                 }
             }
             UiCmd::Window { action } => match action {
-                WindowAction::Minimize => self.window.set_minimized(true),
+                WindowAction::Minimize => self.win().window.set_minimized(true),
                 WindowAction::Maximize => {
-                    self.window.set_maximized(!self.window.is_maximized());
+                    let window = &self.win().window;
+                    window.set_maximized(!window.is_maximized());
                     self.push_window_state();
                 }
-                WindowAction::Close => return Ok(Flow::Exit),
+                WindowAction::Close => return Ok(self.close_window(self.cur)),
                 WindowAction::Drag => {
-                    let _ = self.window.drag_window();
+                    let _ = self.win().window.drag_window();
                 }
             },
             UiCmd::ResizeWindow { dir } => {
-                let _ = self.window.drag_resize_window(resize_direction(dir));
+                let _ = self.win().window.drag_resize_window(resize_direction(dir));
             }
             UiCmd::Find { q, backwards } => self.find(&q, backwards),
             UiCmd::DownloadOpen { id } => {
@@ -721,8 +808,9 @@ impl App {
                     .get(id)
                     .filter(|d| d.status == Status::Done)
                     .map(|d| d.path.clone());
+                // Файл тянут из окна, где нажали мышью.
                 if let Some(path) = path
-                    && let Err(err) = downloads::drag::start(&path, &self.window)
+                    && let Err(err) = downloads::drag::start(&path, &self.win().window)
                 {
                     self.toast_error(&err);
                     // Файл могли удалить: список покажет это.
@@ -868,19 +956,20 @@ impl App {
     }
 
     fn on_hotkey(&mut self, hotkey: Hotkey) -> Result<()> {
-        if self.fullscreen.leaves_on(hotkey) {
+        if self.win().fullscreen.leaves_on(hotkey) {
             self.leave_fullscreen();
         }
         if hotkey.is_ui() {
-            let _ = self.ui.focus();
+            let _ = self.win().ui.focus();
             self.send(&ToUi::Hotkey {
                 action: hotkey.name(),
             });
             return Ok(());
         }
-        let active = self.tabs.active;
+        let active = self.active();
         match hotkey {
             Hotkey::NewTab => self.new_tab(None),
+            Hotkey::NewWindow => self.new_window(),
             Hotkey::CloseTab => {
                 if let Some(id) = active {
                     self.close_tab(id);
@@ -895,7 +984,7 @@ impl App {
                 }
             }
             Hotkey::SelectTab(n) => {
-                if let Some(id) = self.tabs.nth(n) {
+                if let Some(id) = self.tabs.nth(self.cur, n) {
                     self.activate(id);
                     self.focus_switched();
                 }
@@ -904,7 +993,7 @@ impl App {
             Hotkey::Fullscreen => self.toggle_fullscreen(),
             Hotkey::TaskManager => self.toggle_tasks(),
             Hotkey::Escape => {
-                if self.fullscreen.leaves_on_escape() {
+                if self.win().fullscreen.leaves_on_escape() {
                     self.leave_fullscreen();
                 }
             }
@@ -931,43 +1020,77 @@ impl App {
 
     // ---------- вкладки ----------
 
-    /// `open` — адреса из командной строки (клик по ссылке в другой программе).
-    fn restore_session(&mut self, open: &[String]) {
-        let mut restored = None;
-        if let Some(session) = Session::load(&self.paths) {
-            for (i, saved) in session.tabs.iter().enumerate() {
-                let id = self
-                    .tabs
-                    .add(saved.url.clone(), saved.title.clone(), saved.ai, Some(i));
-                if let Some(tab) = self.tabs.get_mut(id) {
-                    tab.no_sleep = saved.no_sleep;
-                    tab.volume = crate::tabs::volume::clamp(saved.volume);
-                    tab.loaded = true;
-                }
-                if i == session.active {
-                    restored = Some(id);
+    /// Окна и вкладки прошлого запуска. `open` — адреса из командной строки (клик по
+    /// ссылке в другой программе): они открываются в окне, которое было впереди.
+    fn restore_session(
+        &mut self,
+        target: &EventLoopWindowTarget<UserEvent>,
+        session: Option<Session>,
+        open: &[String],
+    ) {
+        if let Some(session) = &session {
+            for (n, (saved, tabs)) in session.windows().enumerate() {
+                let win = match n {
+                    0 => FIRST_WIN,
+                    _ => self.restore_window(target, saved).unwrap_or(FIRST_WIN),
+                };
+                self.enter(win);
+                for (i, saved_tab) in tabs.iter().enumerate() {
+                    let id = self.tabs.add(
+                        win,
+                        saved_tab.url.clone(),
+                        saved_tab.title.clone(),
+                        saved_tab.ai,
+                        Some(usize::MAX),
+                    );
+                    if let Some(tab) = self.tabs.get_mut(id) {
+                        tab.no_sleep = saved_tab.no_sleep;
+                        tab.volume = crate::tabs::volume::clamp(saved_tab.volume);
+                        tab.loaded = true;
+                    }
+                    if i == saved.active || self.tabs.active(win).is_none() {
+                        self.tabs.set_active(id);
+                    }
                 }
             }
         }
+        // Окно, которое было впереди, создано последним.
+        let front = self.cur;
         // Адреса снаружи встают после активной вкладки сессии, а она сама
         // остаётся спящей: незачем грузить страницу, которую сразу закроет другая.
-        self.tabs.active = restored;
+        let restored = self.active();
         self.open_external(open);
-        if self.tabs.active == restored {
-            let id = restored
-                .unwrap_or_else(|| self.tabs.add(NEWTAB.into(), String::new(), false, None));
+        let wins: Vec<WinId> = self.wins.iter().map(|w| w.id).collect();
+        for win in wins {
+            self.enter(win);
+            if win == front && self.active() != restored {
+                continue;
+            }
+            let id = self.active().unwrap_or_else(|| {
+                self.tabs
+                    .add(win, NEWTAB.into(), String::new(), false, None)
+            });
             // Остальные вкладки остаются спящими до первого клика.
             self.activate(id);
         }
+        self.enter(front);
     }
 
     fn activate(&mut self, id: TabId) {
+        let Some(win) = self.tabs.win_of(id) else {
+            return;
+        };
+        if win != self.cur {
+            // Вкладка другого окна (диспетчер задач): то окно — вперёд.
+            self.enter(win);
+            self.raise_window();
+        }
         #[cfg(windows)]
         self.close_extension_popup();
         if self.mini.as_ref().is_some_and(|s| s.id == id) {
             self.mini_finish(id);
         }
-        if let Some(prev) = self.tabs.active.filter(|&p| p != id)
+        if let Some(prev) = self.active().filter(|&p| p != id)
             && let Some(tab) = self.tabs.get_mut(prev)
         {
             tab.last_active = Instant::now();
@@ -975,7 +1098,7 @@ impl App {
                 let _ = webview.set_visible(false);
             }
         }
-        self.tabs.active = Some(id);
+        self.tabs.set_active(id);
         self.close_app_link_unless(id);
         // Запросы уснувших страниц устарели: проснувшаяся спросит заново.
         self.prune_permission_asks();
@@ -986,27 +1109,28 @@ impl App {
         }
         let mut internal = false;
         let covered = self.covered();
+        let content = self.win().content;
         if let Some(tab) = self.tabs.get_mut(id) {
             tab.last_active = Instant::now();
             tab.sleep_requested = None;
             tab.keep_alive = false;
             internal = tab.is_internal();
             if let Some(webview) = &tab.webview {
-                if let Some(rect) = self.content {
+                if let Some(rect) = content {
                     tab_webview::set_bounds(webview, rect);
                 }
                 let _ = webview.set_visible(!covered && tab.page_visible());
             }
         }
         if internal {
-            let _ = self.ui.focus();
+            let _ = self.win().ui.focus();
         }
         self.ai_follow_tab();
         // На вкладке настроек панель ИИ спрятана, при уходе с неё — снова на месте.
         self.apply_layout();
         // Вырез под окошком масштаба — только у страницы на экране.
         self.sync_zoom_hole();
-        if self.fullscreen.is_on() {
+        if self.win().fullscreen.is_on() {
             self.sync_fullscreen();
         }
         self.limit_live_tabs();
@@ -1015,9 +1139,10 @@ impl App {
         // Вкладка, на которую перешли, могла ждать ответа на запрос разрешения.
         self.show_permission_ask();
         // Под открытым окном был снимок прежней вкладки.
-        if self.overlay {
+        if self.win().overlay {
             let targets = self.snapshot_targets();
-            let step = self.snapshot.retake(targets, &self.events);
+            let events = self.events.clone();
+            let step = self.win_mut().snapshot.retake(targets, &events);
             self.snapshot_step(step);
         }
     }
@@ -1033,21 +1158,31 @@ impl App {
         let (url, ai, muted) = (tab.url.clone(), tab.ai, tab.engine_muted());
         // Масштаб сайта мог поменяться в другой вкладке, пока эта спала.
         let zoom = self.zoom.for_url(&url).unwrap_or(tab.zoom);
-        let shown = self.tabs.active == Some(id);
+        let shown = self.tabs.is_active(id);
         // Уснувшую страницу показываем, когда она нарисуется, а пока — заглушку
         // (см. `app/waking.rs`). Новую ссылку грузим на виду, как обычно.
         let waking = shown && tab.loaded;
+        // Страница — в окне своей вкладки.
+        let Some(at) = self
+            .wins
+            .iter()
+            .position(|w| Some(w.id) == self.tabs.win_of(id))
+        else {
+            return Ok(());
+        };
+        let covered = self.wins[at].covered();
         let spec = TabSpec {
             id,
             url: &url,
-            bounds: self.content.unwrap_or_default(),
-            visible: shown && !self.covered() && !waking,
+            bounds: self.wins[at].content.unwrap_or_default(),
+            visible: shown && !covered && !waking,
             look: self.look(),
             ai,
             muted,
             zoom,
         };
-        let webview = tab_webview::build_tab(&self.window, &mut self.context, &self.events, spec)?;
+        let webview =
+            tab_webview::build_tab(&self.wins[at].window, &mut self.context, &self.events, spec)?;
         if let Some(tab) = self.tabs.get_mut(id) {
             tab.webview = Some(webview);
             tab.loading = true;
@@ -1074,7 +1209,7 @@ impl App {
         let Some(target) = omnibox::resolve_typed(input) else {
             return Ok(());
         };
-        let Some(id) = self.tabs.active else {
+        let Some(id) = self.active() else {
             return Ok(());
         };
         let prev = self.tabs.get(id).map(|t| t.url.clone()).unwrap_or_default();
@@ -1149,7 +1284,7 @@ impl App {
             display_title(&url)
         };
         let typed_data = url.starts_with("data:");
-        let id = self.tabs.add(url, title, false, None);
+        let id = self.tabs.add(self.cur, url, title, false, None);
         if typed_data {
             omnibox::allow_typed(id);
         }
@@ -1167,10 +1302,13 @@ impl App {
 
     /// `prefer` — какую вкладку открыть вместо закрытой, если она ещё есть.
     fn close_tab_then(&mut self, id: TabId, remember: bool, prefer: Option<TabId>) {
-        let Some(index) = self.tabs.index_of(id) else {
+        let (Some(index), Some(win)) = (self.tabs.index_of(id), self.tabs.win_of(id)) else {
             return;
         };
-        let was_active = self.tabs.active == Some(id);
+        // Закрывают и вкладку другого окна (диспетчер задач): дальше — в её окне.
+        let back = self.cur;
+        self.enter(win);
+        let was_active = self.tabs.is_active(id);
         self.permissions_tab_gone(id);
         crate::adblock::forget(id);
         // Закрытые настройки, история, диспетчер задач и загрузки возвращают туда,
@@ -1188,15 +1326,15 @@ impl App {
         self.ai_tab_closed(closed.as_ref().and_then(|t| t.ai_query.as_deref()));
         drop(closed);
         self.session_dirty = true;
-        if self.tabs.len() == 0 {
-            // Как в Chrome: последняя вкладка закрывает окно. Выход идёт тем же
-            // путём, что и по кнопке ×: `shutdown` сохранит пустую сессию (следующий
-            // запуск начнётся с новой вкладки) и список загрузок.
-            self.quit = true;
+        if self.tabs.count(win) == 0 {
+            // Как в Chrome: последняя вкладка закрывает окно. Последнее окно закрывается
+            // тем же путём, что и по кнопке ×: `shutdown` сохранит пустую сессию
+            // (следующий запуск начнётся с новой вкладки) и список загрузок.
+            self.close_window_now(win, false);
         } else if was_active {
             let next = prefer
-                .filter(|&p| self.tabs.get(p).is_some())
-                .or_else(|| self.tabs.successor_for(index));
+                .filter(|&p| self.tabs.win_of(p) == Some(win))
+                .or_else(|| self.tabs.successor_for(win, index));
             if let Some(next) = next {
                 self.activate(next);
                 // Фокус был у закрытой страницы и пропал вместе с ней.
@@ -1205,19 +1343,26 @@ impl App {
         } else {
             self.push_state();
         }
+        if !self.quit {
+            self.enter(back);
+        }
     }
 
     /// Кнопка настроек и Ctrl+,: вкладка настроек одна — есть, так переходим на неё,
     /// нет — открываем рядом с активной.
     fn open_settings(&mut self) {
         if let Some(id) = self.tabs.settings() {
-            self.activate(id);
+            self.bring_tab(id);
             return;
         }
-        let from = self.tabs.active;
-        let id = self
-            .tabs
-            .add(SETTINGS.into(), SETTINGS_TITLE.into(), false, None);
+        let from = self.active();
+        let id = self.tabs.add(
+            self.cur,
+            SETTINGS.into(),
+            SETTINGS_TITLE.into(),
+            false,
+            None,
+        );
         if let Some(tab) = self.tabs.get_mut(id) {
             tab.opener = from;
         }
@@ -1227,7 +1372,7 @@ impl App {
     /// Активные настройки закрываются: интерфейс плавно уберёт их лист, а webview
     /// под ним появятся после `settings_left` (или через [`SETTINGS_LEAVE_LIMIT`]).
     fn leave_settings(&mut self) {
-        self.settings_leaving = Some(Instant::now());
+        self.win_mut().settings_leaving = Some(Instant::now());
         self.send(&ToUi::SettingsLeave);
         let events = self.events.clone();
         std::thread::spawn(move || {
@@ -1237,26 +1382,43 @@ impl App {
     }
 
     fn settings_left(&mut self) {
-        if self.settings_leaving.take().is_some() {
+        if self.win_mut().settings_leaving.take().is_some() {
             self.apply_layout();
         }
     }
 
     fn on_settings(&self) -> bool {
-        self.tabs.active_tab().is_some_and(|t| t.is_settings())
+        self.active_tab().is_some_and(|t| t.is_settings())
     }
 
     /// Место панели ИИ. На вкладке настроек её нет: лист настроек занимает и её место.
     fn ai_bounds(&self) -> Option<Rect> {
-        self.ai_rect.filter(|_| !self.on_settings())
+        self.win().ai_rect.filter(|_| !self.on_settings())
+    }
+
+    /// Настройки, история и диспетчер задач — по одной на все окна: открывают их
+    /// в другом окне — вкладка переезжает сюда.
+    fn bring_tab(&mut self, id: TabId) {
+        let win = self.cur;
+        if self.tabs.win_of(id) == Some(win) {
+            self.activate(id);
+        } else {
+            self.move_tab(id, win, None);
+        }
     }
 
     fn restore_tab(&mut self) {
         match self.tabs.pop_closed() {
             Some(closed) => {
-                let id = self
-                    .tabs
-                    .add(closed.url, closed.title, closed.ai, Some(closed.index));
+                // В своё окно, если оно ещё открыто, иначе — в это.
+                let win = if self.win_by(closed.win).is_some() {
+                    closed.win
+                } else {
+                    self.cur
+                };
+                let id =
+                    self.tabs
+                        .add(win, closed.url, closed.title, closed.ai, Some(closed.index));
                 if let Some(tab) = self.tabs.get_mut(id) {
                     tab.no_sleep = closed.no_sleep;
                     tab.volume = closed.volume;
@@ -1347,7 +1509,7 @@ impl App {
     /// тот же запрос уходит в AI Mode. `prev` — адрес вкладки до перехода:
     /// пробуждение и перезагрузка той же выдачи ИИ заново не спрашивают.
     fn mirror_search(&mut self, id: TabId, prev: &str) {
-        if !self.settings.double_search || self.tabs.active != Some(id) {
+        if !self.settings.double_search || !self.tabs.is_active(id) {
             return;
         }
         let Some(query) = self.tabs.get(id).and_then(|t| self.settings.query(&t.url)) else {
@@ -1364,8 +1526,18 @@ impl App {
     fn open_ai(&mut self, query: Option<&str>) -> Result<()> {
         let look = self.look();
         let bounds = self.ai_bounds();
+        // Панель одна: открывают в другом окне — она переезжает туда вместе с разговором.
+        let at = self.wins.iter().position(|w| w.id == self.cur).unwrap_or(0);
+        if self.ai_win != self.cur {
+            if let Some(webview) = &self.ai.webview
+                && tab_webview::reparent(webview, &self.wins[at].window).is_err()
+            {
+                self.ai.webview = None;
+            }
+            self.ai_win = self.cur;
+        }
         self.ai.show(
-            &self.window,
+            &self.wins[at].window,
             &mut self.context,
             &self.events,
             query,
@@ -1387,7 +1559,7 @@ impl App {
         self.ai.hide();
         self.ai.webview = None;
         self.ai.mode = crate::ai_panel::follow::Mode::Closed;
-        let id = self.tabs.add(url, "AI Mode".into(), true, None);
+        let id = self.tabs.add(self.cur, url, "AI Mode".into(), true, None);
         self.activate(id);
     }
 
@@ -1468,7 +1640,11 @@ impl App {
         if !blank {
             return;
         }
-        if self.tabs.len() > 1 {
+        if self
+            .tabs
+            .win_of(id)
+            .is_some_and(|win| self.tabs.count(win) > 1)
+        {
             // Возвращаемся туда, где кликнули по ссылке, а не на соседнюю справа.
             let opener = self.tabs.get(id).and_then(|t| t.opener);
             self.close_tab_then(id, false, opener);
@@ -1528,7 +1704,7 @@ impl App {
     // ---------- закладки, импорт, ссылки извне ----------
 
     fn toggle_bookmark(&mut self) {
-        let Some(tab) = self.tabs.active_tab() else {
+        let Some(tab) = self.active_tab() else {
             return;
         };
         if tab.is_internal() {
@@ -1604,7 +1780,7 @@ impl App {
     fn open_external(&mut self, args: &[String]) {
         // Ссылка может оказаться файлом: тогда её пустая вкладка закроется
         // и вернёт туда, где был пользователь (при запуске — на вкладку из сессии).
-        let from = self.tabs.active;
+        let from = self.active();
         for arg in args {
             let path = std::path::Path::new(arg);
             let file = path.is_absolute() && path.exists();
@@ -1621,7 +1797,9 @@ impl App {
                 omnibox::resolve(arg).map(|t| self.untracked(t.into_url(self.settings.search())))
             };
             if let Some(url) = url.filter(|u| u != NEWTAB) {
-                let id = self.tabs.add(url.clone(), display_title(&url), false, None);
+                let id = self
+                    .tabs
+                    .add(self.cur, url.clone(), display_title(&url), false, None);
                 if let Some(tab) = self.tabs.get_mut(id) {
                     tab.opener = from;
                 }
@@ -1727,6 +1905,7 @@ impl App {
             self.push_state();
         }
         self.persist_settings();
+        self.settings_to_other_windows();
         if let Some(text) = rejected {
             // Интерфейс держит отклонённый адрес у себя и слал бы его с каждым
             // сохранением — возвращаем ему настоящие настройки.
@@ -1863,6 +2042,19 @@ impl App {
         self.send(&ToUi::Proxy(self.net.view()));
     }
 
+    /// Настройки поменяли в этом окне: интерфейсы остальных окон — по ним же (вид,
+    /// раскладка, обои). Своему не шлём: он и так их знает, а ввод в поле не собьётся.
+    fn settings_to_other_windows(&self) {
+        for win in self.wins.iter().filter(|w| w.id != self.cur) {
+            windows::send_ui(
+                &win.ui,
+                &ToUi::Settings {
+                    settings: &self.settings,
+                },
+            );
+        }
+    }
+
     fn persist_settings(&self) {
         if let Err(err) = self.settings.save(&self.paths) {
             eprintln!("настройки не сохранены: {err:#}");
@@ -1874,14 +2066,14 @@ impl App {
     /// Страница развернула элемент на весь экран или свернула его (в том числе по Esc).
     fn on_page_fullscreen(&mut self, owner: Owner, on: bool) {
         if !on {
-            if self.fullscreen.page == Some(owner) {
-                self.fullscreen.page = None;
+            if self.win().fullscreen.page == Some(owner) {
+                self.win_mut().fullscreen.page = None;
                 self.sync_fullscreen();
             }
             return;
         }
         let shown = match owner {
-            Owner::Tab(id) => self.tabs.active == Some(id),
+            Owner::Tab(id) => self.tabs.is_active(id),
             Owner::Ai => self.ai.open,
         };
         if !shown {
@@ -1889,21 +2081,21 @@ impl App {
             self.exit_page(owner);
             return;
         }
-        if let Some(old) = self.fullscreen.page.filter(|&o| o != owner) {
+        if let Some(old) = self.win().fullscreen.page.filter(|&o| o != owner) {
             self.exit_page(old);
         }
-        self.fullscreen.page = Some(owner);
+        self.win_mut().fullscreen.page = Some(owner);
         self.sync_fullscreen();
     }
 
     /// F11: включает режим или выходит из любого полного экрана.
     fn toggle_fullscreen(&mut self) {
-        if self.fullscreen.is_on() {
+        if self.win().fullscreen.is_on() {
             self.leave_fullscreen();
             return;
         }
-        if self.tabs.active_tab().is_some_and(|t| t.webview.is_some()) {
-            self.fullscreen.browser = true;
+        if self.active_tab().is_some_and(|t| t.webview.is_some()) {
+            self.win_mut().fullscreen.browser = true;
             self.sync_fullscreen();
         } else {
             self.send(&ToUi::Toast {
@@ -1913,10 +2105,10 @@ impl App {
     }
 
     fn leave_fullscreen(&mut self) {
-        if let Some(owner) = self.fullscreen.page.take() {
+        if let Some(owner) = self.win_mut().fullscreen.page.take() {
             self.exit_page(owner);
         }
-        self.fullscreen.browser = false;
+        self.win_mut().fullscreen.browser = false;
         self.sync_fullscreen();
     }
 
@@ -1930,36 +2122,41 @@ impl App {
         }
     }
 
-    /// Приводит окно и раскладку к `self.fullscreen`. Страница, которую больше
+    /// Приводит окно и раскладку к `fullscreen` окна. Страница, которую больше
     /// не видно (переключили или закрыли вкладку, спрятали панель ИИ), выходит
     /// из полного экрана: окно не должно остаться без рамки и без интерфейса.
     fn sync_fullscreen(&mut self) {
-        let visible = match self.fullscreen.page {
+        let visible = match self.win().fullscreen.page {
             Some(Owner::Tab(id)) => {
-                self.tabs.active == Some(id)
-                    && self.tabs.get(id).is_some_and(|t| t.webview.is_some())
+                self.active() == Some(id) && self.tabs.get(id).is_some_and(|t| t.webview.is_some())
             }
-            Some(Owner::Ai) => self.ai.open && self.ai.webview.is_some() && !self.on_settings(),
+            Some(Owner::Ai) => {
+                self.ai.open
+                    && self.ai.webview.is_some()
+                    && self.ai_win == self.cur
+                    && !self.on_settings()
+            }
             None => true,
         };
-        if !visible && let Some(owner) = self.fullscreen.page.take() {
+        if !visible && let Some(owner) = self.win_mut().fullscreen.page.take() {
             self.exit_page(owner);
         }
         // F11 растягивает страницу, а новая вкладка — это сам интерфейс.
-        if self.fullscreen.browser && !self.tabs.active_tab().is_some_and(|t| t.webview.is_some()) {
-            self.fullscreen.browser = false;
+        if self.win().fullscreen.browser && !self.active_tab().is_some_and(|t| t.webview.is_some())
+        {
+            self.win_mut().fullscreen.browser = false;
         }
-        let on = self.fullscreen.is_on();
-        let entering = on && self.window.fullscreen().is_none();
-        self.window
-            .set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
+        let on = self.win().fullscreen.is_on();
+        let window = &self.win().window;
+        let entering = on && window.fullscreen().is_none();
+        window.set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
         self.apply_layout();
         if entering {
             // Фокус мог остаться в спрятанном интерфейсе — тогда Esc и клавиши
             // уходили бы туда, а не странице.
-            let webview = match self.fullscreen.page {
+            let webview = match self.win().fullscreen.page {
                 Some(Owner::Ai) => self.ai.webview.as_ref(),
-                _ => self.tabs.active_tab().and_then(|t| t.webview.as_ref()),
+                _ => self.active_tab().and_then(|t| t.webview.as_ref()),
             };
             if let Some(webview) = webview {
                 let _ = webview.focus();
@@ -1971,22 +2168,26 @@ impl App {
     // ---------- раскладка и окно ----------
 
     fn apply_layout(&self) {
+        let win = self.win();
         // На весь экран: страница на всё окно поверх интерфейса, остальное спрятано.
-        let full = self.fullscreen.is_on().then(|| full_bounds(&self.window));
-        let ai_full = self.fullscreen.page == Some(Owner::Ai);
+        let full = win.fullscreen.is_on().then(|| full_bounds(&win.window));
+        let ai_full = win.fullscreen.page == Some(Owner::Ai);
         let covered = self.covered();
-        if let Some(tab) = self.tabs.active_tab()
+        if let Some(tab) = self.active_tab()
             && let Some(webview) = &tab.webview
         {
-            if let Some(rect) = full.or(self.content) {
+            if let Some(rect) = full.or(win.content) {
                 tab_webview::set_bounds(webview, rect);
             }
             let visible = if full.is_some() { !ai_full } else { !covered };
             let _ = webview.set_visible(visible && tab.page_visible());
         }
-        match full {
-            Some(rect) => self.ai.place(ai_full.then_some(rect), false),
-            None => self.ai.place(self.ai_bounds(), covered),
+        // Панель ИИ — только в своём окне.
+        if self.ai_win == win.id {
+            match full {
+                Some(rect) => self.ai.place(ai_full.then_some(rect), false),
+                None => self.ai.place(self.ai_bounds(), covered),
+            }
         }
         // Остров с видео — выше показанной вкладки.
         self.raise_mini();
@@ -1995,7 +2196,7 @@ impl App {
     /// Webview спрятаны под окном интерфейса: окно открыто, и снимок уже
     /// на их месте (или его не будет). Или уходит лист закрытых настроек.
     fn covered(&self) -> bool {
-        (self.overlay && !self.snapshot.holding()) || self.settings_leaving.is_some()
+        self.win().covered()
     }
 
     /// Окно интерфейса поверх контента открылось или закрылось.
@@ -2004,18 +2205,22 @@ impl App {
         if open {
             self.close_extension_popup();
         }
-        self.overlay = open;
-        if open && let Some(show) = &self.mini {
+        self.win_mut().overlay = open;
+        if open
+            && let Some(show) = &self.mini
+            && self.tabs.win_of(show.id) == Some(self.cur)
+        {
             show.stop();
         }
+        let events = self.events.clone();
         if open {
             // Webview прячутся, когда интерфейс положит на их место снимок.
             let targets = self.snapshot_targets();
-            let step = self.snapshot.begin(targets, &self.events);
+            let step = self.win_mut().snapshot.begin(targets, &events);
             self.snapshot_step(step);
         } else {
             // Сначала webview снова на экране, потом интерфейс убирает снимок.
-            let view = self.snapshot.end();
+            let view = self.win_mut().snapshot.end();
             self.apply_layout();
             self.send(&ToUi::Snapshot(view));
         }
@@ -2037,7 +2242,6 @@ impl App {
     /// Нативные webview, которые сейчас на экране: страница активной вкладки и панель ИИ.
     fn snapshot_targets(&self) -> Vec<snapshot::Target> {
         let page = self
-            .tabs
             .active_tab()
             .filter(|t| !t.is_waking())
             .and_then(|t| snapshot::target(t.webview.as_ref()?, Part::Page, Some(t.id)));
@@ -2045,21 +2249,25 @@ impl App {
             .ai
             .webview
             .as_ref()
-            .filter(|_| self.ai.open && self.ai_bounds().is_some())
+            .filter(|_| self.ai.open && self.ai_win == self.cur && self.ai_bounds().is_some())
             .and_then(|w| snapshot::target(w, Part::Ai, None));
         page.into_iter().chain(ai).collect()
     }
 
-    pub fn on_resize(&mut self) {
+    fn on_resize(&mut self) {
         #[cfg(windows)]
-        self.close_extension_popup();
-        tab_webview::fill_window(&self.ui, full_bounds(&self.window));
+        if self.extension_popup_win == self.cur {
+            self.close_extension_popup();
+        }
+        let win = self.win();
+        tab_webview::fill_window(&win.ui, full_bounds(&win.window));
         // Окно разворачивается на монитор не сразу, а размер монитора может смениться.
-        if self.fullscreen.is_on() {
+        if win.fullscreen.is_on() {
             self.apply_layout();
         }
         // Resized приходит на каждый шаг перетаскивания рамки — шлём только перемену.
-        if self.maximized != Some(self.window.is_maximized()) {
+        let win = self.win();
+        if win.maximized != Some(win.window.is_maximized()) {
             self.push_window_state();
         }
         self.redock_mini();
@@ -2067,7 +2275,7 @@ impl App {
 
     /// Окно переехало: остров с видео — дочернее окно и едет сам, но мышь мы
     /// отслеживаем в координатах экрана.
-    pub fn on_moved(&mut self) {
+    fn on_moved(&mut self) {
         self.redock_mini();
     }
 
@@ -2076,11 +2284,11 @@ impl App {
     /// фокус пропадал вместе с закрытой страницей, и следующее Ctrl+W никто
     /// не получал; после Ctrl+Tab клавиши шли спрятанной странице.
     fn focus_switched(&self) {
-        let page = self.tabs.active_tab().is_some_and(|t| !t.is_internal());
+        let page = self.active_tab().is_some_and(|t| !t.is_internal());
         if page && !self.covered() {
             self.focus_active_page();
         } else {
-            let _ = self.ui.focus();
+            let _ = self.win().ui.focus();
         }
     }
 
@@ -2089,7 +2297,7 @@ impl App {
         if self.covered() || crate::tabs::webview::test_mode() {
             return;
         }
-        if let Some(tab) = self.tabs.active_tab()
+        if let Some(tab) = self.active_tab()
             && !tab.is_internal()
             && tab.page_visible()
             && let Some(webview) = &tab.webview
@@ -2099,25 +2307,27 @@ impl App {
     }
 
     fn show_window(&mut self) {
-        if !self.shown {
-            self.shown = true;
+        let win = self.win_mut();
+        if !win.shown {
+            win.shown = true;
             if crate::tabs::webview::test_mode() {
-                show_inactive(&self.window);
+                show_inactive(&win.window);
             } else {
-                self.window.set_visible(true);
-                self.window.set_focus();
+                win.window.set_visible(true);
+                win.window.set_focus();
             }
         }
     }
 
     fn push_window_state(&mut self) {
-        let maximized = self.window.is_maximized();
-        self.maximized = Some(maximized);
+        let win = self.win_mut();
+        let maximized = win.window.is_maximized();
+        win.maximized = Some(maximized);
         self.send(&ToUi::Window { maximized });
     }
 
     fn find(&self, query: &str, backwards: bool) {
-        let Some(webview) = self.tabs.active_tab().and_then(|t| t.webview.as_ref()) else {
+        let Some(webview) = self.active_tab().and_then(|t| t.webview.as_ref()) else {
             return;
         };
         if query.is_empty() {
@@ -2144,7 +2354,14 @@ impl App {
         }
         crate::reports::tick();
         // Страховка: webview страницы на весь экран мог пропасть без нашего ведома.
-        if self.fullscreen.is_on() {
+        let full: Vec<WinId> = self
+            .wins
+            .iter()
+            .filter(|w| w.fullscreen.is_on())
+            .map(|w| w.id)
+            .collect();
+        for win in full {
+            self.enter(win);
             self.sync_fullscreen();
         }
         self.drop_unanswered();
@@ -2213,11 +2430,13 @@ impl App {
         let candidates = self.sleep_candidates();
         // Вкладки, которые усыплять нельзя (черновик, звук, загрузка, «не усыплять»), всё
         // равно живые и занимают место в лимите: вместо них засыпают следующие по давности.
-        let active = self.tabs.active;
+        // Активные вкладки окон — на экране, они не в счёт.
         let live = self
             .tabs
             .iter()
-            .filter(|t| Some(t.id) != active && t.webview.is_some() && t.sleep_requested.is_none())
+            .filter(|t| {
+                !self.tabs.is_active(t.id) && t.webview.is_some() && t.sleep_requested.is_none()
+            })
             .count();
         let keep = sleep::room(keep, live, candidates.len());
         for id in sleep::excess(candidates, keep) {
@@ -2229,11 +2448,10 @@ impl App {
     /// текста, без идущих загрузок, без «не усыплять» (у вкладки или её сайта)
     /// и без уже отправленного запроса.
     fn sleep_candidates(&self) -> Vec<(Instant, TabId)> {
-        let active = self.tabs.active;
         let sites = &self.settings.no_sleep_sites;
         self.tabs
             .iter()
-            .filter(|t| Some(t.id) != active && t.may_sleep(sites))
+            .filter(|t| !self.tabs.is_active(t.id) && t.may_sleep(sites))
             .filter(|t| !self.downloads.is_busy(t.id))
             .filter(|t| {
                 t.webview
@@ -2289,11 +2507,11 @@ impl App {
     fn finish_sleep(&mut self, id: TabId, page: PageState) {
         // Усыпил человек (диспетчер задач): «не усыплять» его не держит.
         let manual = self.tasks.manual_sleep.remove(&id);
-        let active = self.tabs.active;
+        let active = self.tabs.is_active(id);
         let Some(tab) = self.tabs.get_mut(id) else {
             return;
         };
-        if Some(id) == active || tab.sleep_requested.is_none() {
+        if active || tab.sleep_requested.is_none() {
             return;
         }
         tab.sleep_requested = None;
@@ -2397,25 +2615,31 @@ impl App {
     // ---------- сохранение ----------
 
     fn save_session(&mut self) {
-        let active = self
-            .tabs
-            .active
-            .and_then(|id| self.tabs.index_of(id))
-            .unwrap_or(0);
-        let session = Session {
-            tabs: self
-                .tabs
-                .iter()
-                .map(|t| SavedTab {
+        let mut session = Session::default();
+        for (win, tabs) in self.session_windows() {
+            let start = session.tabs.len();
+            let mut active = 0;
+            for (i, t) in tabs.iter().enumerate() {
+                if self.tabs.is_active(t.id) {
+                    active = i;
+                }
+                session.tabs.push(SavedTab {
                     url: t.url.clone(),
                     title: t.title.clone(),
                     ai: t.ai,
                     no_sleep: t.no_sleep,
                     volume: t.volume,
-                })
-                .collect(),
-            active,
-        };
+                });
+            }
+            // Версии с одним окном откроют все вкладки и эту активной — окна, что было впереди.
+            session.active = start + active;
+            session.windows.push(SavedWindow {
+                tabs: tabs.len(),
+                active,
+                place: win.place,
+                maximized: win.window.is_maximized(),
+            });
+        }
         match session.save(&self.paths) {
             Ok(()) => self.session_dirty = false,
             Err(err) => eprintln!("сессия не сохранена: {err:#}"),
@@ -2481,49 +2705,59 @@ impl App {
 
     // ---------- связь с интерфейсом ----------
 
+    /// Полоса вкладок и активная вкладка — интерфейсу каждого окна, своя.
     fn push_state(&self) {
-        let tabs = self
-            .tabs
-            .iter()
-            .map(|t| TabView {
-                id: t.id,
-                title: &t.title,
-                url: &t.url,
-                loading: t.loading,
-                sleeping: t.is_sleeping(),
-                waking: t.is_waking(),
-                ai: t.ai,
-                bookmarked: self.bookmarks.contains(&t.url),
-                no_sleep: t.no_sleep,
-                site_no_sleep: sleep::site_kept(&self.settings.no_sleep_sites, &t.url),
-                // У спящей вкладки звука нет, но выключенный звук она помнит.
-                audible: t.audible && t.webview.is_some(),
-                muted: t.muted,
-                volume: t.volume,
-                zoom: crate::tabs::zoom::percent(t.zoom),
-                blocked: crate::adblock::blocked(t.id),
-                ads_blocked: !crate::adblock::site_allowed(&t.url),
-            })
-            .collect();
-        let on_newtab = self.tabs.active_tab().is_some_and(|t| t.is_newtab());
-        self.send(&ToUi::State {
-            tabs,
-            active: self.tabs.active,
-            ai_open: self.ai.open,
-            can_restore: self.tabs.can_restore(),
-            top_sites: on_newtab.then(|| self.newtab_tiles()),
-        });
+        let mut tiles = None;
+        for win in &self.wins {
+            let tabs = self
+                .tabs
+                .in_window(win.id)
+                .map(|t| TabView {
+                    id: t.id,
+                    title: &t.title,
+                    url: &t.url,
+                    loading: t.loading,
+                    sleeping: t.is_sleeping(),
+                    waking: t.is_waking(),
+                    ai: t.ai,
+                    bookmarked: self.bookmarks.contains(&t.url),
+                    no_sleep: t.no_sleep,
+                    site_no_sleep: sleep::site_kept(&self.settings.no_sleep_sites, &t.url),
+                    // У спящей вкладки звука нет, но выключенный звук она помнит.
+                    audible: t.audible && t.webview.is_some(),
+                    muted: t.muted,
+                    volume: t.volume,
+                    zoom: crate::tabs::zoom::percent(t.zoom),
+                    blocked: crate::adblock::blocked(t.id),
+                    ads_blocked: !crate::adblock::site_allowed(&t.url),
+                })
+                .collect();
+            let active = self.tabs.active(win.id);
+            let on_newtab = self.tabs.active_tab(win.id).is_some_and(|t| t.is_newtab());
+            let top_sites =
+                on_newtab.then(|| tiles.get_or_insert_with(|| self.newtab_tiles()).clone());
+            windows::send_ui(
+                &win.ui,
+                &ToUi::State {
+                    tabs,
+                    active,
+                    ai_open: self.ai.open && self.ai_win == win.id,
+                    can_restore: self.tabs.can_restore(),
+                    top_sites,
+                },
+            );
+        }
     }
 
+    /// Сообщение интерфейсу: общее (настройки, закладки, загрузки…) — всем окнам,
+    /// остальное — окну, ради которого идёт обработка.
     fn send(&self, message: &ToUi<'_>) {
-        match serde_json::to_string(message) {
-            Ok(json) => {
-                let js = format!("window.axiom&&window.axiom.recv({json})");
-                if let Err(err) = self.ui.evaluate_script(&js) {
-                    eprintln!("интерфейс недоступен: {err}");
-                }
+        if message.is_global() && self.only.is_none() {
+            for win in &self.wins {
+                windows::send_ui(&win.ui, message);
             }
-            Err(err) => eprintln!("не удалось сериализовать сообщение: {err}"),
+        } else {
+            windows::send_ui(&self.win().ui, message);
         }
     }
 
@@ -2540,7 +2774,9 @@ impl App {
         let theme = self.settings.colors.theme();
         #[cfg(windows)]
         {
-            tab_webview::set_theme(&self.ui, theme);
+            for win in &self.wins {
+                tab_webview::set_theme(&win.ui, theme);
+            }
             for webview in self.tabs.iter().filter_map(|t| t.webview.as_ref()) {
                 tab_webview::set_theme(webview, theme);
             }
@@ -2576,14 +2812,35 @@ fn show_inactive(window: &Window) {
     window.set_visible(true);
 }
 
-fn build_window(event_loop: &EventLoop<UserEvent>) -> Result<Window> {
+impl Win {
+    /// Webview спрятаны под окном интерфейса: окно открыто, и снимок уже
+    /// на их месте (или его не будет). Или уходит лист закрытых настроек.
+    fn covered(&self) -> bool {
+        (self.overlay && !self.snapshot.holding()) || self.settings_leaving.is_some()
+    }
+}
+
+/// Окно браузера. `place` — где оно было (сессия) или где его просят (вкладку вытянули
+/// под курсор); место за пределами экранов (монитор отключили) не берём.
+fn build_window(
+    target: &EventLoopWindowTarget<UserEvent>,
+    place: Option<Place>,
+    maximized: bool,
+) -> Result<Window> {
     let builder = WindowBuilder::new()
         .with_title("Axiom")
         .with_inner_size(LogicalSize::new(1280.0, 820.0))
         .with_min_inner_size(LogicalSize::new(560.0, 380.0))
         .with_decorations(false)
         .with_visible(false)
+        .with_maximized(maximized)
         .with_focused(!crate::tabs::webview::test_mode());
+    let builder = match place.and_then(|p| windows::fit_on_screen(p, &monitors(target))) {
+        Some(p) => builder
+            .with_position(PhysicalPosition::new(p.x, p.y))
+            .with_inner_size(PhysicalSize::new(p.w, p.h)),
+        None => builder,
+    };
     #[cfg(windows)]
     let builder = {
         use tao::platform::windows::{IconExtWindows, WindowBuilderExtWindows};
@@ -2596,7 +2853,23 @@ fn build_window(event_loop: &EventLoop<UserEvent>) -> Result<Window> {
             .with_window_icon(icon())
             .with_taskbar_icon(icon())
     };
-    builder.build(event_loop).context("не удалось создать окно")
+    builder.build(target).context("не удалось создать окно")
+}
+
+/// Мониторы: левый верхний угол и размер (физические px).
+fn monitors(target: &EventLoopWindowTarget<UserEvent>) -> Vec<windows::Screen> {
+    target
+        .available_monitors()
+        .map(|m| {
+            let (at, size) = (m.position(), m.size());
+            windows::Screen {
+                x: at.x,
+                y: at.y,
+                w: size.width,
+                h: size.height,
+            }
+        })
+        .collect()
 }
 
 fn build_ui(
@@ -2604,10 +2877,19 @@ fn build_ui(
     context: &mut WebContext,
     events: &EventLoopProxy<UserEvent>,
     look: Look,
+    win: WinId,
 ) -> Result<WebView> {
     let ipc_events = events.clone();
-    let builder = WebViewBuilder::new_with_web_context(context)
-        .with_custom_protocol("axiom".into(), |_id, request| ui::serve(&request))
+    // Linux: интерфейсы всех окон — в одном окружении WebKitGTK, а протокол
+    // регистрируется на окружение один раз.
+    let registered = cfg!(target_os = "linux") && context.is_custom_protocol_registered("axiom");
+    let builder = WebViewBuilder::new_with_web_context(context);
+    let builder = if registered {
+        builder
+    } else {
+        builder.with_custom_protocol("axiom".into(), |_id, request| ui::serve(&request))
+    };
+    let builder = builder
         .with_url(ui::url())
         .with_bounds(full_bounds(window))
         .with_devtools(cfg!(debug_assertions))
@@ -2617,7 +2899,7 @@ fn build_ui(
         .with_ipc_handler(move |request| {
             // Принимаем сообщения только со страницы интерфейса.
             if ui::is_ui_origin(&request.uri().to_string()) {
-                let _ = ipc_events.send_event(UserEvent::Ui(request.into_body()));
+                let _ = ipc_events.send_event(UserEvent::Ui(win, request.into_body()));
             }
         });
     #[cfg(windows)]

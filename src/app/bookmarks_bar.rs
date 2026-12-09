@@ -25,7 +25,7 @@ impl App {
             return Ok(());
         }
         let url = self.untracked(url);
-        let from = self.tabs.active;
+        let from = self.active();
         match (how, from) {
             (OpenHow::Here, Some(id)) => self.load_in_tab(id, url)?,
             (OpenHow::Background, _) => self.add_page_tab(url, false, from, true),

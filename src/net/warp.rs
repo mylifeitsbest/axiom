@@ -215,6 +215,8 @@ struct Strategy {
 /// Cloudflare после ~16 КБ; одного split хватает лишь против блокировки по SNI.
 /// Порядок и сами наборы — из README ByeDPI: на Linux fake надёжнее всего с TTL
 /// или md5sig, на Windows — вместе с disorder (fake там бывает нестабилен).
+/// На Windows fake нередко ломает и само рукопожатие с endpoint WARP (сервер
+/// отвечает 7-байтным TLS-alert), поэтому там сначала идут стратегии без него.
 #[cfg(not(windows))]
 const STRATEGIES: &[Strategy] = &[
     Strategy {
@@ -248,6 +250,32 @@ const STRATEGIES: &[Strategy] = &[
 
 #[cfg(windows)]
 const STRATEGIES: &[Strategy] = &[
+    // Без `--fake`: на Windows он чаще всего и ломал TLS к endpoint WARP. Сначала
+    // пробуем нарезку ClientHello и TLS-записей, fake — только резервом.
+    Strategy {
+        name: "tlsrec-split",
+        args: &["--tlsrec", "1+s", "--split", "1+s", "--disorder", "3+s"],
+    },
+    Strategy {
+        name: "split-disorder",
+        args: &["--split", "1+s", "--disorder", "3+s"],
+    },
+    Strategy {
+        name: "split-only",
+        args: &["--split", "1+s"],
+    },
+    Strategy {
+        name: "tlsrec",
+        args: &["--tlsrec", "1+s"],
+    },
+    Strategy {
+        name: "disorder",
+        args: &["--disorder", "3+s"],
+    },
+    Strategy {
+        name: "split-disorder-tlsrec",
+        args: &["--split", "1+s", "--disorder", "3+s", "--tlsrec", "3+s"],
+    },
     Strategy {
         name: "disorder-fake",
         args: &[
@@ -278,26 +306,17 @@ const STRATEGIES: &[Strategy] = &[
         name: "fake-ttl8",
         args: &["--fake", "-1", "--ttl", "8", "--fake-sni", "www.google.com"],
     },
-    Strategy {
-        name: "split-disorder-tlsrec",
-        args: &["--split", "1+s", "--disorder", "3+s", "--tlsrec", "3+s"],
-    },
 ];
 
 /// Стратегии только для регистрации: туннелю они не помогают (oob ломает TLS к
-/// endpoint WARP), а `api.cloudflareclient.com` пропускают. Проверка 01.12.2026,
+/// endpoint WARP), а `api.cloudflareclient.com` пропускает. Проверка 01.12.2026,
 /// Windows, провайдер в РФ: прямой TLS с этим SNI висит, нарезка на TLS-записи и
-/// fake не помогают, проходят только `split-disorder-tlsrec`, `oob` и `tlsrec-split`.
-const REGISTER_EXTRA: &[Strategy] = &[
-    Strategy {
-        name: "oob",
-        args: &["--oob", "1+s"],
-    },
-    Strategy {
-        name: "tlsrec-split",
-        args: &["--tlsrec", "1+s", "--split", "1+s", "--disorder", "3+s"],
-    },
-];
+/// fake не помогают, проходят `split-disorder-tlsrec`, `tlsrec-split` (она уже в
+/// туннельном списке) и `oob`.
+const REGISTER_EXTRA: &[Strategy] = &[Strategy {
+    name: "oob",
+    args: &["--oob", "1+s"],
+}];
 
 /// Где помним стратегию, с которой туннель прошёл проверку.
 fn saved_strategy(root: &Path) -> PathBuf {
@@ -2765,6 +2784,41 @@ b",
             assert_eq!(asset.sha256.len(), 64);
             assert!(asset.member.starts_with("ciadpi"));
         }
+    }
+
+    /// Windows: fake на этой системе чаще ломает рукопожатие, чем помогает,
+    /// поэтому сперва перебираем стратегии без него. Имена не должны повторяться:
+    /// по имени стратегия запоминается и ищется в списке.
+    #[cfg(windows)]
+    #[test]
+    fn windows_strategies_try_fake_free_first() {
+        let fake = |s: &Strategy| s.args.contains(&"--fake");
+        assert!(
+            STRATEGIES.iter().any(|s| !fake(s)),
+            "нет ни одной стратегии без fake"
+        );
+        let mut fake_seen = false;
+        for strategy in STRATEGIES {
+            if fake(strategy) {
+                fake_seen = true;
+            } else {
+                assert!(
+                    !fake_seen,
+                    "стратегия без fake стоит после fake: {}",
+                    strategy.name
+                );
+            }
+        }
+
+        let mut names: Vec<&str> = STRATEGIES
+            .iter()
+            .chain(REGISTER_EXTRA)
+            .map(|s| s.name)
+            .collect();
+        let all = names.len();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), all, "имена стратегий повторяются");
     }
 
     #[test]

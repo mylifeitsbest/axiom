@@ -230,6 +230,8 @@ fn tab_builder<'a>(
         .with_initialization_script_for_main_only(super::volume::PAGE_SCRIPT, false)
         // Что играет и кнопки для островка — только главный фрейм (см. `media`).
         .with_initialization_script_for_main_only(super::media::PAGE_SCRIPT, true)
+        // Отправленная форма входа — только главный фрейм и только в одну сторону.
+        .with_initialization_script_for_main_only(super::passwords::PAGE_SCRIPT, true)
         // Скрытие рекламы — во всех фреймах (Windows; на Linux скрипт пустой).
         .with_initialization_script_for_main_only(crate::adblock::PAGE_SCRIPT, false)
         .with_navigation_handler(move |url| {
@@ -292,6 +294,7 @@ fn finish_tab(webview: &WebView, events: &EventLoopProxy<UserEvent>, spec: TabSp
     super::external::install(webview, id, events.clone());
     super::permissions::install(webview, id, events.clone());
     super::page_menu::install(webview, id, events.clone());
+    super::passwords::install(webview, id, events);
     super::tracking::install(webview, id, events.clone());
     super::fullscreen::install(webview, super::fullscreen::Owner::Tab(id), events.clone());
     downloads::install(webview, Some(id), events.clone());
@@ -313,8 +316,9 @@ fn finish_tab(webview: &WebView, events: &EventLoopProxy<UserEvent>, spec: TabSp
     super::tools::watch_navigation(webview, id, events.clone());
 }
 
-/// Сохранение паролей и автозаполнение форм (хранятся зашифрованными в профиле WebView2).
-/// В окне инкогнито — выключены: там ничего не сохраняется.
+/// Обычное автозаполнение адресов оставляем движку, а пароли — только своему
+/// зашифрованному менеджеру: иначе появились бы два независимых хранилища.
+/// В окне инкогнито автозаполнение адресов тоже выключено: там ничего не сохраняется.
 #[cfg(windows)]
 pub fn enable_autofill(webview: &WebView, on: bool) {
     use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings4;
@@ -325,7 +329,7 @@ pub fn enable_autofill(webview: &WebView, on: bool) {
         if let Ok(settings) = webview.webview().Settings()
             && let Ok(settings) = settings.cast::<ICoreWebView2Settings4>()
         {
-            let _ = settings.SetIsPasswordAutosaveEnabled(on);
+            let _ = settings.SetIsPasswordAutosaveEnabled(false);
             let _ = settings.SetIsGeneralAutofillEnabled(on);
         }
     }

@@ -11,6 +11,7 @@ pub mod media;
 pub mod mini;
 pub mod omnibox;
 pub mod page_menu;
+pub mod passwords;
 pub mod permissions;
 pub mod popups;
 pub mod script;

@@ -154,6 +154,16 @@ const ASSETS: &[Asset] = &[
         bytes: include_bytes!("../../ui/applink.js"),
     },
     Asset {
+        path: "/passwords.js",
+        mime: "text/javascript; charset=utf-8",
+        bytes: include_bytes!("../../ui/passwords.js"),
+    },
+    Asset {
+        path: "/passwords.css",
+        mime: "text/css; charset=utf-8",
+        bytes: include_bytes!("../../ui/passwords.css"),
+    },
+    Asset {
         path: "/permissions.js",
         mime: "text/javascript; charset=utf-8",
         bytes: include_bytes!("../../ui/permissions.js"),

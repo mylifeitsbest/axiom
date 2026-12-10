@@ -213,6 +213,21 @@ impl App {
             #[cfg(windows)]
             UserEvent::TabNavigating(id) => Some(*id),
             UserEvent::OpenTab { from, .. } | UserEvent::PageTab { from, .. } => *from,
+            UserEvent::PasswordSubmit(submission) => Some(submission.tab),
+            UserEvent::PasswordField { tab, .. } => Some(*tab),
+            UserEvent::Passwords(event) => {
+                use crate::app::passwords::Event as Password;
+                match event {
+                    Password::State { win, .. } | Password::Record { win, .. } => {
+                        return self.known(*win);
+                    }
+                    Password::FillList { tab, .. }
+                    | Password::Fill { tab, .. }
+                    | Password::FillResult { tab, .. } => Some(*tab),
+                    Password::Offer { offer, .. } => Some(offer.tab),
+                    Password::AutoLock { .. } => return self.front(),
+                }
+            }
             UserEvent::Permission(request) => Some(request.tab),
             UserEvent::AppLink(Link::Request(request) | Link::Checked { request, .. }) => {
                 Some(request.tab)

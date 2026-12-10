@@ -1,6 +1,6 @@
 # Политика конфиденциальности Axiom
 
-Коротко: страницы, история, закладки, пароли и куки хранятся только на вашем компьютере. Сам Axiom отправляет совсем немного, и всё это можно выключить в настройках («Система», подсказки поиска — «Поиск и ИИ», списки фильтров рекламы — «Безопасность»). Об этом же говорит приветствие при первом запуске.
+Коротко: страницы, история, закладки, пароли и куки хранятся только на вашем компьютере. Менеджер паролей не использует аккаунт, сервер или синхронизацию: записи лежат в зашифрованных контейнерах внутри локального профиля и открываются только мастер-паролем. Сам Axiom отправляет совсем немного, и всё это можно выключить в настройках («Система», подсказки поиска — «Поиск и ИИ», списки фильтров рекламы — «Безопасность»). Об этом же говорит приветствие при первом запуске.
 
 _English version below._
 
@@ -87,7 +87,7 @@ Chrome Web Store открывается по вашей кнопке в наст
 
 # Axiom privacy policy (English)
 
-Pages, history, bookmarks, passwords and cookies stay on your computer. Axiom itself sends very little, and every item below can be turned off in Settings (System; search suggestions in Search and AI; ad filter lists in Security). The first-run welcome screen shows the same list with the switches.
+Pages, history, bookmarks, passwords and cookies stay on your computer. The password manager has no account, server or sync: records live in encrypted containers inside the local profile and are unlocked only by your master password. Axiom itself sends very little, and every item below can be turned off in Settings (System; search suggestions in Search and AI; ad filter lists in Security). The first-run welcome screen shows the same list with the switches.
 
 **Sent automatically:**
 - **Usage statistics** to the developer's server (`179-254-172-240.sslip.io`), hourly while Axiom is open and at start: Axiom version, OS (Windows or Linux) and a few yes/no flags (new install; first run today, this week, this month; just updated; first run of this version today; data imported from another browser, once, without the browser's name or the data; an "hourly" flag used to count open browsers; with beta versions on: beta tester's first run today, this week, this month, "joined the beta" and, once beta is turned off, "left the beta", used to count beta testers). No identifier, URLs, history or user name. Switch: «Статистика использования» (usage statistics). When it is off, nothing goes to the developer's server in the background except checks for replies to messages you sent yourself.

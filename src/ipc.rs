@@ -271,6 +271,91 @@ pub enum UiCmd {
     },
     /// Кнопка настроек, Ctrl+,: открыть вкладку настроек (или перейти на неё).
     OpenSettings,
+    /// Локальный менеджер паролей. Все операции с хранилищем выполняет фоновый поток.
+    PasswordList {
+        request: u64,
+        #[serde(default)]
+        container: Option<String>,
+        #[serde(default)]
+        q: String,
+    },
+    PasswordUnlock {
+        request: u64,
+        master: String,
+        #[serde(default)]
+        confirmation: String,
+    },
+    PasswordLock {
+        request: u64,
+    },
+    PasswordCsv {
+        request: u64,
+        container: String,
+        path: String,
+        export: bool,
+    },
+    PasswordContainerCreate {
+        request: u64,
+        name: String,
+    },
+    PasswordContainerRename {
+        request: u64,
+        id: String,
+        name: String,
+    },
+    PasswordContainerDelete {
+        request: u64,
+        id: String,
+    },
+    PasswordSave {
+        request: u64,
+        draft: crate::storage::passwords::EntryDraft,
+    },
+    PasswordDelete {
+        request: u64,
+        container: String,
+        id: String,
+    },
+    PasswordReveal {
+        request: u64,
+        container: String,
+        id: String,
+    },
+    PasswordGenerate {
+        request: u64,
+        length: usize,
+        uppercase: bool,
+        numbers: bool,
+        symbols: bool,
+    },
+    /// Ответ на предложение сохранить отправленную форму. Сам пароль формы остаётся в Rust.
+    PasswordOfferSave {
+        id: u64,
+        #[serde(default)]
+        container: Option<String>,
+        #[serde(default)]
+        master: Option<String>,
+        #[serde(default)]
+        confirmation: Option<String>,
+    },
+    PasswordOfferDismiss {
+        id: u64,
+    },
+    /// Список для текущего сайта, разблокировка из панели и явная вставка выбранной записи.
+    PasswordFill {
+        id: u64,
+    },
+    PasswordFillUnlock {
+        id: u64,
+        master: String,
+        #[serde(default)]
+        confirmation: String,
+    },
+    PasswordFillApply {
+        id: u64,
+        container: String,
+        entry: String,
+    },
     #[cfg(windows)]
     ExtensionsList,
     #[cfg(windows)]
@@ -814,6 +899,100 @@ fn validate(cmd: &UiCmd) -> Result<(), IpcError> {
                 short(referer, 2 * crate::tabs::identity::MAX_REFERER, "referer")?;
             }
         }
+        UiCmd::PasswordList {
+            request,
+            container,
+            q,
+        } => {
+            if *request == 0 {
+                return Err(IpcError::Invalid("password_request"));
+            }
+            if let Some(container) = container {
+                short(container, 32, "password_id")?;
+            }
+            short(q, 256, "query")?;
+        }
+        UiCmd::PasswordUnlock {
+            request,
+            master,
+            confirmation,
+        }
+        | UiCmd::PasswordFillUnlock {
+            id: request,
+            master,
+            confirmation,
+        } => {
+            if *request == 0 {
+                return Err(IpcError::Invalid("password_request"));
+            }
+            short(master, 1024, "master")?;
+            short(confirmation, 1024, "master")?;
+        }
+        UiCmd::PasswordLock { request }
+        | UiCmd::PasswordCsv { request, .. }
+        | UiCmd::PasswordContainerDelete { request, .. }
+        | UiCmd::PasswordContainerCreate { request, .. }
+        | UiCmd::PasswordContainerRename { request, .. }
+        | UiCmd::PasswordSave { request, .. }
+        | UiCmd::PasswordDelete { request, .. }
+        | UiCmd::PasswordReveal { request, .. }
+        | UiCmd::PasswordGenerate { request, .. }
+            if *request == 0 =>
+        {
+            return Err(IpcError::Invalid("password_request"));
+        }
+        UiCmd::PasswordContainerCreate { name, .. } => short(name, 80, "container_name")?,
+        UiCmd::PasswordContainerRename { id, name, .. } => {
+            short(id, 32, "password_id")?;
+            short(name, 80, "container_name")?;
+        }
+        UiCmd::PasswordContainerDelete { id, .. } => short(id, 32, "password_id")?,
+        UiCmd::PasswordCsv {
+            container, path, ..
+        } => {
+            short(container, 32, "password_id")?;
+            short(path, 4096, "path")?;
+        }
+        UiCmd::PasswordSave { draft, .. } => {
+            short(&draft.container, 32, "password_id")?;
+            short(&draft.origin, 2048, "site")?;
+            short(&draft.username, 1024, "username")?;
+            short(&draft.password, 4096, "password")?;
+            short(&draft.note, 8192, "note")?;
+            if let Some(id) = &draft.id {
+                short(id, 32, "password_id")?;
+            }
+        }
+        UiCmd::PasswordDelete { container, id, .. }
+        | UiCmd::PasswordReveal { container, id, .. } => {
+            short(container, 32, "password_id")?;
+            short(id, 32, "password_id")?;
+        }
+        UiCmd::PasswordGenerate { length, .. } if !(8..=128).contains(length) => {
+            return Err(IpcError::Invalid("password_length"));
+        }
+        UiCmd::PasswordOfferSave {
+            container,
+            master,
+            confirmation,
+            ..
+        } => {
+            if let Some(container) = container {
+                short(container, 32, "password_id")?;
+            }
+            if let Some(master) = master {
+                short(master, 1024, "master")?;
+            }
+            if let Some(confirmation) = confirmation {
+                short(confirmation, 1024, "master")?;
+            }
+        }
+        UiCmd::PasswordFillApply {
+            container, entry, ..
+        } => {
+            short(container, 32, "password_id")?;
+            short(entry, 32, "password_id")?;
+        }
         UiCmd::TranslatePrefs { prefs } if !prefs.is_valid() => {
             return Err(IpcError::Invalid("translate"));
         }
@@ -1176,6 +1355,54 @@ pub enum ToUi<'a> {
         done: bool,
         error: Option<&'a str>,
     },
+    /// Состояние общего локального хранилища паролей. Пароли в нём отсутствуют.
+    PasswordState {
+        request: u64,
+        global: bool,
+        state: Option<crate::app::passwords::Snapshot>,
+        error: Option<String>,
+    },
+    /// Отдельная запись — только по явному запросу «показать/изменить».
+    PasswordRecord {
+        request: u64,
+        entry: Option<crate::storage::passwords::Entry>,
+        error: Option<String>,
+    },
+    PasswordGenerated {
+        request: u64,
+        password: Option<String>,
+        error: Option<String>,
+    },
+    /// Предложение сохранить форму; её пароль в интерфейс не передаётся.
+    PasswordOffer {
+        id: u64,
+        tab: u64,
+        origin: String,
+        username: String,
+        configured: bool,
+        unlocked: bool,
+    },
+    PasswordOfferDone {
+        id: u64,
+        error: Option<String>,
+    },
+    PasswordOffersClear {
+        ids: Vec<u64>,
+    },
+    /// Безопасные метаданные для панели автозаполнения текущей вкладки.
+    PasswordField {
+        id: u64,
+        origin: String,
+        x: f64,
+        y: f64,
+    },
+    PasswordFillPanel {
+        id: u64,
+        origin: String,
+        status: crate::storage::passwords::Status,
+        entries: Vec<crate::storage::passwords::EntrySummary>,
+        error: Option<String>,
+    },
     /// Записи для страницы истории: ответ на `history` с теми же `q` и `offset`.
     History {
         q: &'a str,
@@ -1234,6 +1461,7 @@ impl ToUi<'_> {
             | Self::Translate(_)
             | Self::Permissions { .. }
             | Self::Answers { .. } => true,
+            Self::PasswordState { global, .. } => *global,
             #[cfg(windows)]
             Self::Extensions { .. } | Self::ExtensionInstallState { .. } => true,
             _ => false,

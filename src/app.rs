@@ -10,6 +10,7 @@ mod downloads_page;
 pub(crate) mod extensions;
 mod history_page;
 mod newtab_tiles;
+pub(crate) mod passwords;
 mod permissions;
 mod tab_actions;
 mod task_manager;
@@ -152,6 +153,8 @@ pub struct App {
     paths: Paths,
     settings: Settings,
     history: History,
+    /// Локальные зашифрованные пароли; ключи и чтение записей — в фоновом потоке.
+    passwords: passwords::Manager,
     /// Закреплённые плитки новой вкладки.
     pinned: Pinned,
     bookmarks: Bookmarks,
@@ -237,6 +240,7 @@ impl App {
         );
         crate::stats::set_beta(updater.beta());
         let history = History::load(&paths);
+        let passwords = passwords::Manager::new(&paths.root, events.clone());
         let pinned = Pinned::load(&paths);
         let bookmarks = Bookmarks::load(&paths);
         let downloads = Downloads::load(&paths);
@@ -346,6 +350,7 @@ impl App {
             paths,
             settings,
             history,
+            passwords,
             pinned,
             bookmarks,
             downloads,
@@ -510,6 +515,20 @@ impl App {
             }
             UserEvent::Waking(id, event) => self.on_waking(id, event),
             UserEvent::AppLink(event) => self.on_app_link(event),
+            UserEvent::Passwords(event) => self.password_event(event),
+            UserEvent::PasswordSubmit(submission) => self.password_submit(submission),
+            UserEvent::PasswordField { tab, origin, x, y } => {
+                if self.active() == Some(tab)
+                    && self.live_password_origin(tab).ok().as_deref() == Some(&origin)
+                {
+                    self.send(&ToUi::PasswordField {
+                        id: tab,
+                        origin,
+                        x,
+                        y,
+                    });
+                }
+            }
             UserEvent::Permission(request) => self.on_permission(request),
             UserEvent::PermissionsSaved(saved) => self.on_permissions_saved(saved),
             UserEvent::PermissionPageLeft(tab) => self.permissions_tab_gone(tab),
@@ -578,6 +597,7 @@ impl App {
                 self.push_downloads();
                 self.push_bookmarks();
                 self.push_permissions();
+                self.passwords_refresh();
                 self.push_adblock();
                 self.push_update(false);
                 self.push_answers(false);
@@ -659,6 +679,118 @@ impl App {
             UiCmd::AiPopOut => self.pop_out_ai(),
             UiCmd::Overlay { open } => self.set_overlay(open),
             UiCmd::OpenSettings => self.open_settings(),
+            UiCmd::PasswordList {
+                request,
+                container,
+                q,
+            } => self.passwords.command(passwords::Command::List {
+                win: self.cur,
+                request,
+                container,
+                query: q,
+            }),
+            UiCmd::PasswordUnlock {
+                request,
+                master,
+                confirmation,
+            } => self.passwords.command(passwords::Command::Unlock {
+                win: self.cur,
+                request,
+                master,
+                confirmation,
+            }),
+            UiCmd::PasswordLock { request } => self.passwords.command(passwords::Command::Lock {
+                win: self.cur,
+                request,
+            }),
+            UiCmd::PasswordCsv {
+                request,
+                container,
+                path,
+                export,
+            } => {
+                self.passwords.command(passwords::Command::Csv {
+                    win: self.cur,
+                    request,
+                    container,
+                    path,
+                    export,
+                });
+            }
+            UiCmd::PasswordContainerCreate { request, name } => {
+                self.passwords.command(passwords::Command::ContainerCreate {
+                    win: self.cur,
+                    request,
+                    name,
+                })
+            }
+            UiCmd::PasswordContainerRename { request, id, name } => {
+                self.passwords.command(passwords::Command::ContainerRename {
+                    win: self.cur,
+                    request,
+                    id,
+                    name,
+                })
+            }
+            UiCmd::PasswordContainerDelete { request, id } => {
+                self.passwords.command(passwords::Command::ContainerDelete {
+                    win: self.cur,
+                    request,
+                    id,
+                })
+            }
+            UiCmd::PasswordSave { request, draft } => {
+                self.passwords.command(passwords::Command::Save {
+                    win: self.cur,
+                    request,
+                    draft,
+                })
+            }
+            UiCmd::PasswordDelete {
+                request,
+                container,
+                id,
+            } => self.passwords.command(passwords::Command::Delete {
+                win: self.cur,
+                request,
+                container,
+                id,
+            }),
+            UiCmd::PasswordReveal {
+                request,
+                container,
+                id,
+            } => self.passwords.command(passwords::Command::Reveal {
+                win: self.cur,
+                request,
+                container,
+                id,
+            }),
+            UiCmd::PasswordGenerate {
+                request,
+                length,
+                uppercase,
+                numbers,
+                symbols,
+            } => self.password_generate(request, length, uppercase, numbers, symbols),
+            UiCmd::PasswordOfferSave {
+                id,
+                container,
+                master,
+                confirmation,
+            } => self.password_offer_save(id, container, master, confirmation),
+            UiCmd::PasswordOfferDismiss { id } => self.password_offer_dismiss(id),
+            UiCmd::PasswordFill { id } => self.password_fill_panel(id),
+            UiCmd::PasswordFillUnlock {
+                id,
+                master,
+                confirmation,
+            } => self.password_fill_unlock(id, master, confirmation),
+            UiCmd::PasswordFillApply {
+                id,
+                container,
+                entry,
+            } => self.password_fill_apply(id, container, entry),
             #[cfg(windows)]
             UiCmd::ExtensionsList => self.run_extensions(extensions::Action::List),
             #[cfg(windows)]
@@ -2409,6 +2541,7 @@ impl App {
         self.sleep_idle_tabs(idle);
         self.limit_live_tabs();
         self.prune_permission_asks();
+        self.passwords_tick();
         // Скачивание из панели ИИ прервалось бы вместе с её webview.
         if !self.downloads.busy_untracked() {
             self.ai.sleep_if_idle(idle);
@@ -2696,6 +2829,7 @@ impl App {
         let _ = self.downloads.save_if_dirty(&self.paths);
         self.zoom.save_if_dirty(&self.paths);
         self.adblock.save_if_dirty();
+        self.passwords.shutdown();
         self.persist_settings();
     }
 

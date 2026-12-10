@@ -174,6 +174,8 @@
   // ---------- разрешения сайтов (ui/permissions.js) ----------
   // Функции ниже объявлены через function: к первому вызову они уже есть.
   const pm = createPermissions({ esc, send, setOverlay, isPage, whenVisible: (cb) => snap.whenVisible(cb), toast: (t) => toast(t), activeTab: () => activeTab(), favHtml: (u) => favHtml(u), openSettings: (s) => openSettings(s) });
+  // ---------- локальный менеджер паролей (ui/passwords.js) ----------
+  const pw = createPasswords({ esc, send, setOverlay, copyText: (t) => copyText(t), toast: (t) => toast(t), activeTab: () => activeTab(), isPage, favHtml: (u) => favHtml(u), openSettings: (s) => openSettings(s) });
   // ---------- блокировка рекламы (ui/adblock.js) ----------
   const ab = createAdblock({ esc, send, isPage, activeTab: () => activeTab(), tabs: () => S.tabs, openSettings: (s) => openSettings(s), closeZoom: () => { zm.close(); wp.close(); } });
 
@@ -1502,6 +1504,7 @@
     answers: ans,
     translate: tr,
     perms: pm,
+    passwords: pw,
     adblock: ab,
     openUpdate() { dl.close(); upd.open(); },
     openNotes() { dl.close(); upd.openNotes(); },
@@ -1521,6 +1524,7 @@
   // или открывает рядом с активной, а раздел покажем, когда она станет активной.
   let wantSection = null;
   function openSettings(section) {
+    pw.close();
     if (isSettings(activeTab())) { panels.open(section); return; }
     wantSection = section || null;
     send({ cmd: 'open_settings' });
@@ -1674,6 +1678,7 @@
     zm.render(activeTab());
     renderChromeInstall();
     renderAwake();
+    pw.render(activeTab());
     renderAi();
     renderSettings();
     snap.sync();
@@ -1785,6 +1790,14 @@
     app_link(m) { xap.onRequest(m); },
     permission_ask(m) { pm.onAsk(m); },
     permissions(m) { pm.onList(m); },
+    password_state(m) { pw.onState(m); },
+    password_record(m) { pw.onRecord(m); },
+    password_generated(m) { pw.onGenerated(m); },
+    password_offer(m) { pw.onOffer(m); },
+    password_offer_done(m) { pw.onOfferDone(m); },
+    password_offers_clear(m) { pw.onOffersClear(m); },
+    password_fill_panel(m) { pw.onFillPanel(m); },
+    password_field(m) { pw.onField(m); },
     adblock(m) { ab.onState(m); },
     blocked(m) { ab.onBlocked(m); },
     zoom(m) { zm.onZoom(m); },

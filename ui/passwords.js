@@ -1,0 +1,426 @@
+'use strict';
+// Локальный менеджер паролей: раздел настроек, предложения сохранения и
+// панель автозаполнения. Список никогда не содержит сами пароли.
+
+function createPasswords(ax) {
+  const $ = (s, r = document) => r.querySelector(s);
+  const { esc } = ax;
+  const sheet = $('#sheet');
+  const popup = $('#pwp');
+  const button = $('#pwBtn');
+  let status = { configured: false, unlocked: false, auto_lock_minutes: 15 };
+  let containers = [];
+  let entries = [];
+  let selected = '';
+  let query = '';
+  let editor = null;
+  let editorVersion = 0;
+  let shownEditorVersion = -1;
+  let error = '';
+  let awaiting = 0;
+  let pendingAction = '';
+  let serial = 1;
+  let confirmAction = '';
+  let confirmTimer = 0;
+  let offer = null;
+  let fill = null;
+
+  const request = (cmd, params = {}, action = '') => {
+    awaiting = serial++;
+    pendingAction = action;
+    error = '';
+    ax.send({ cmd, request: awaiting, ...params });
+    return awaiting;
+  };
+  const refresh = () => request('password_list', { container: null, q: '' }, 'refresh');
+  const containerName = id => containers.find(c => c.id === id)?.name || 'Контейнер';
+  const host = origin => { try { return new URL(origin).host; } catch { return origin; } };
+
+  function sectionHtml() {
+    return `
+      <div class="card pw-gate" id="pwGate"></div>
+      <div id="pwManager" hidden>
+        <div class="card pw-tools">
+          <div class="srow" data-kw="блокировать замок мастер пароль"><span class="sl"><b>Хранилище разблокировано</b><small>Автоматическая блокировка через ${status.auto_lock_minutes} минут простоя</small></span>
+            <span class="sc"><button class="btn" data-pw="lock">${icon('lock')}Заблокировать</button><button class="btn primary" data-pw="new">${icon('plus')}Добавить</button></span></div>
+          <div class="srow col" data-kw="контейнеры изолированные личные работа группы"><label class="sl" for="pwContainer"><b>Изолированный контейнер</b><small>У каждого контейнера свой ключ. Это группы паролей, а не контейнеры вкладок Firefox.</small></label>
+            <span class="inline"><select id="pwContainer"></select><input type="text" id="pwContainerName" maxlength="80" placeholder="Название нового контейнера"><button class="btn" data-pw="container-add">Создать</button></span>
+            <span class="inline"><button class="btn" data-pw="container-rename">Переименовать</button><button class="btn ghost danger" data-pw="container-delete">Удалить контейнер</button></span>
+            <small class="pw-confirm" id="pwContainerConfirm" hidden>Нажмите удаление ещё раз: записи этого контейнера будут удалены безвозвратно.</small></div>
+          <div class="srow col"><label class="sl" for="pwCsvPath"><b>Перенос паролей выбранного контейнера</b><small>Укажите полный путь к файлу CSV. При импорте совпадение сайта и логина обновляет запись. Экспорт создаёт новый файл с паролями в открытом виде.</small></label>
+            <span class="inline"><input id="pwCsvPath" placeholder="Полный путь к файлу .csv" spellcheck="false"><button class="btn" data-pw="import">Импортировать</button><button class="btn" data-pw="export">Экспортировать</button></span></div>
+          <div class="srow" data-kw="поиск паролей сайты логины"><label class="sfind pw-find">${icon('search')}<input id="pwSearch" type="text" placeholder="Сайт или логин" spellcheck="false"></label></div>
+        </div>
+        <div class="pw-error" id="pwError" role="alert" hidden></div>
+        <div id="pwEditor"></div>
+        <div class="card pw-list" id="pwList"></div>
+        <div class="note">${icon('shield')}<span>Только локальный профиль Axiom: никакого аккаунта, сервера и синхронизации. Названия контейнеров, сайты, логины, заметки и пароли зашифрованы AES-256-GCM. Мастер-пароль не сохраняется; восстановить записи без него нельзя.</span></div>
+      </div>`;
+  }
+
+  function renderGate() {
+    const gate = $('#pwGate', sheet);
+    if (!gate) return;
+    gate.hidden = status.unlocked;
+    $('#pwManager', sheet).hidden = !status.unlocked;
+    if (status.unlocked) { gate.replaceChildren(); return; }
+    gate.innerHTML = `<form id="pwUnlockForm" class="srow col" data-kw="мастер пароль разблокировать создать хранилище">
+      <span class="sl"><b>${status.configured ? 'Разблокируйте пароли' : 'Создайте локальное хранилище'}</b><small>${status.configured ? 'Ключи и список записей недоступны без мастер-пароля.' : 'Один мастер-пароль открывает все ваши изолированные контейнеры на этом компьютере.'}</small></span>
+      <label class="pw-field">Мастер-пароль<input id="pwMaster" type="password" maxlength="1024" autocomplete="off" required autofocus></label>
+      ${status.configured ? '' : '<label class="pw-field">Ещё раз<input id="pwConfirmation" type="password" maxlength="1024" autocomplete="off" required></label><small>Не меньше 8 символов. Если забудете мастер-пароль, восстановить записи будет невозможно.</small>'}
+      <button class="btn primary" type="submit">${status.configured ? 'Разблокировать' : 'Создать и разблокировать'}</button>
+      <small class="pw-error" id="pwGateError" ${error ? '' : 'hidden'}>${esc(error)}</small></form>`;
+  }
+
+  function renderContainers() {
+    const pick = $('#pwContainer', sheet);
+    if (!pick) return;
+    if (selected && !containers.some(c => c.id === selected)) selected = '';
+    if (!selected && containers.length) selected = containers[0].id;
+    pick.innerHTML = `${containers.map(c => `<option value="${esc(c.id)}" ${c.id === selected ? 'selected' : ''}>${esc(c.name)} · ${c.entries}</option>`).join('')}<option value="" ${selected ? '' : 'selected'}>Все контейнеры</option>`;
+    pick.disabled = !containers.length;
+    $('#pwContainerConfirm', sheet).hidden = confirmAction !== 'container';
+    const del = $('[data-pw="container-delete"]', sheet);
+    if (del) del.textContent = confirmAction === 'container' ? 'Подтвердить удаление' : 'Удалить контейнер';
+  }
+
+  function renderList() {
+    const box = $('#pwList', sheet);
+    if (!box) return;
+    const q = query.trim().toLowerCase();
+    const shown = entries.filter(e => (!selected || e.container === selected) &&
+      (!q || e.origin.toLowerCase().includes(q) || e.username.toLowerCase().includes(q)));
+    box.innerHTML = !entries.length
+      ? '<div class="srow pw-empty"><span class="sl"><b>Паролей пока нет</b><small>Добавьте запись здесь или войдите на сайт — Axiom предложит сохранить пароль.</small></span></div>'
+      : !shown.length ? '<div class="srow pw-empty"><span class="sl"><small>В этом контейнере ничего не найдено.</small></span></div>'
+      : shown.map(e => `<div class="srow pw-row">
+          <span class="pw-site">${icon('key')}<span class="sl"><b>${esc(host(e.origin))}</b><small>${esc(e.username || 'Без логина')} · ${esc(containerName(e.container))}</small></span></span>
+          <span class="sc"><button class="btn" data-pw-edit="${esc(e.id)}" data-container="${esc(e.container)}">Изменить</button>
+          <button class="ib sm danger" data-pw-delete="${esc(e.id)}" data-container="${esc(e.container)}" title="${confirmAction === `entry:${e.id}` ? 'Нажмите ещё раз для удаления' : 'Удалить запись'}">${icon(confirmAction === `entry:${e.id}` ? 'check' : 'trash')}</button></span></div>`).join('');
+  }
+
+  function renderEditor(force = false) {
+    const box = $('#pwEditor', sheet);
+    if (!box) return;
+    if (!editor) { box.innerHTML = ''; shownEditorVersion = -1; return; }
+    if (!force && shownEditorVersion === editorVersion) return;
+    shownEditorVersion = editorVersion;
+    const isNew = !editor.id;
+    box.innerHTML = `<div class="card pw-editor"><div class="srow col" data-kw="редактировать запись пароль генератор">
+      <span class="sl"><b>${isNew ? 'Новая запись' : 'Изменить запись'}</b><small>Пароль запрошен только для этой записи и не появляется в общем списке.</small></span>
+      <label class="pw-field">Сайт<input id="pwOrigin" type="text" maxlength="2048" value="${esc(editor.origin)}" placeholder="https://example.com" spellcheck="false"></label>
+      <label class="pw-field">Логин<input id="pwUsername" type="text" maxlength="1024" value="${esc(editor.username)}" autocomplete="off"></label>
+      <label class="pw-field">Пароль<span class="pw-secret"><input id="pwPassword" type="${editor.show ? 'text' : 'password'}" maxlength="4096" value="${esc(editor.password)}" autocomplete="off"><button class="ib sm" data-pw="show" title="Показать или скрыть">${icon(editor.show ? 'eyeOff' : 'eye')}</button></span></label>
+      <label class="pw-field">Контейнер<select id="pwEditContainer" ${isNew ? '' : 'disabled'}>${containers.map(c => `<option value="${esc(c.id)}" ${c.id === editor.container ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>
+      <label class="pw-field">Заметка<textarea id="pwNote" maxlength="8192">${esc(editor.note || '')}</textarea></label>
+      <div class="pw-generator"><b>Генератор</b><label>Длина <input id="pwGenLength" type="number" min="8" max="128" value="${editor.genLength || 20}"></label>
+        <label><input id="pwGenUpper" type="checkbox" ${editor.genUpper === false ? '' : 'checked'}>A–Z</label><label><input id="pwGenNumbers" type="checkbox" ${editor.genNumbers === false ? '' : 'checked'}>Цифры</label><label><input id="pwGenSymbols" type="checkbox" ${editor.genSymbols === false ? '' : 'checked'}>Символы</label>
+        <button class="btn" data-pw="generate">Сгенерировать</button></div>
+      <div class="pw-actions"><button class="btn primary" data-pw="save">Сохранить</button>
+        ${editor.password ? `<button class="btn" data-pw="copy">${icon('copy')}Копировать пароль</button>` : ''}<button class="btn ghost" data-pw="cancel">Отмена</button></div>
+    </div></div>`;
+  }
+
+  function syncSheet() {
+    if (!$('#pwGate', sheet)) return;
+    renderGate();
+    if (!status.unlocked) {
+      renderEditor();
+      $('#pwList', sheet).replaceChildren();
+      $('#pwContainer', sheet).replaceChildren();
+      return;
+    }
+    renderContainers();
+    renderList();
+    renderEditor();
+    const err = $('#pwError', sheet);
+    if (err) { err.hidden = !error; err.textContent = error; }
+  }
+
+  function arm(key) {
+    clearTimeout(confirmTimer);
+    if (confirmAction === key) { confirmAction = ''; return true; }
+    confirmAction = key;
+    confirmTimer = setTimeout(() => { confirmAction = ''; syncSheet(); }, 5000);
+    syncSheet();
+    return false;
+  }
+
+  function newEditor(password = '') {
+    if (!containers.length) { error = 'Сначала создайте контейнер'; syncSheet(); return; }
+    editor = { id: null, container: selected || containers[0].id, origin: '', username: '', password, note: '', show: !!password };
+    editorVersion++;
+    syncSheet();
+    $('#pwOrigin', sheet)?.focus();
+  }
+
+  function onState(m) {
+    if (m.error) {
+      if (m.request !== awaiting) return;
+      awaiting = 0;
+      error = m.error;
+      syncSheet();
+      return;
+    }
+    if (!m.state) return;
+    if (m.request !== 0 && m.request !== awaiting) return;
+    status = m.state.status || status;
+    containers = Array.isArray(m.state.containers) ? m.state.containers : [];
+    entries = Array.isArray(m.state.entries) ? m.state.entries : [];
+    if (m.request === awaiting) {
+      awaiting = 0;
+      if (['save', 'lock'].includes(pendingAction)) { editor = null; editorVersion++; }
+      if (pendingAction === 'export') ax.toast('Контейнер экспортирован в CSV');
+      if (pendingAction === 'import') ax.toast('Импорт паролей завершён');
+      pendingAction = '';
+      error = '';
+    }
+    if (!status.unlocked) { editor = null; close(); }
+    syncSheet();
+  }
+
+  function onRecord(m) {
+    if (m.request !== awaiting) return;
+    awaiting = 0;
+    if (m.error) { error = m.error; syncSheet(); return; }
+    if (!m.entry) return;
+    editor = { ...m.entry, show: false };
+    editorVersion++;
+    error = '';
+    syncSheet();
+  }
+
+  function onGenerated(m) {
+    if (m.request !== awaiting) return;
+    awaiting = 0;
+    if (m.error) { error = m.error; syncSheet(); return; }
+    if (!m.password) return;
+    if (!editor) newEditor(m.password);
+    else {
+      editor.password = m.password;
+      editor.show = true;
+      editorVersion++;
+      syncSheet();
+    }
+  }
+
+  function updateEditorField(target) {
+    if (!editor) return;
+    const map = { pwOrigin: 'origin', pwUsername: 'username', pwPassword: 'password', pwNote: 'note', pwGenLength: 'genLength' };
+    const key = map[target.id];
+    if (key) editor[key] = target.type === 'number' ? +target.value : target.value;
+    if (target.id === 'pwEditContainer') editor.container = target.value;
+    if (target.id === 'pwGenUpper') editor.genUpper = target.checked;
+    if (target.id === 'pwGenNumbers') editor.genNumbers = target.checked;
+    if (target.id === 'pwGenSymbols') editor.genSymbols = target.checked;
+  }
+
+  sheet.addEventListener('submit', e => {
+    if (e.target.id !== 'pwUnlockForm') return;
+    e.preventDefault();
+    const master = $('#pwMaster', sheet)?.value || '';
+    const confirmation = $('#pwConfirmation', sheet)?.value || '';
+    request('password_unlock', { master, confirmation }, 'unlock');
+    const form = e.target;
+    form.querySelectorAll('input[type=password]').forEach(input => { input.value = ''; });
+    syncSheet();
+  });
+  sheet.addEventListener('input', e => {
+    if (e.target.id === 'pwSearch') { query = e.target.value; renderList(); }
+    updateEditorField(e.target);
+  });
+  sheet.addEventListener('change', e => {
+    if (e.target.id === 'pwContainer') { selected = e.target.value; confirmAction = ''; syncSheet(); }
+    updateEditorField(e.target);
+  });
+  sheet.addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.dataset.pwEdit) {
+      request('password_reveal', { container: b.dataset.container, id: b.dataset.pwEdit }, 'reveal');
+      return;
+    }
+    if (b.dataset.pwDelete) {
+      if (!arm(`entry:${b.dataset.pwDelete}`)) return;
+      request('password_delete', { container: b.dataset.container, id: b.dataset.pwDelete }, 'delete');
+      return;
+    }
+    switch (b.dataset.pw) {
+      case 'import':
+      case 'export': {
+        const path = $('#pwCsvPath', sheet).value.trim();
+        if (!selected || !path) { error = 'Выберите контейнер и укажите полный путь к CSV'; syncSheet(); break; }
+        const action = b.dataset.pw;
+        request('password_csv', { container: selected, path, export: action === 'export' }, action);
+        break;
+      }
+      case 'lock': request('password_lock', {}, 'lock'); break;
+      case 'new': newEditor(); break;
+      case 'show': if (editor) { editor.show = !editor.show; editorVersion++; renderEditor(true); } break;
+      case 'cancel': editor = null; editorVersion++; syncSheet(); break;
+      case 'copy': if (editor?.password) { ax.copyText(editor.password); ax.toast('Пароль скопирован'); } break;
+      case 'generate': {
+        if (!editor) newEditor();
+        request('password_generate', { length: editor?.genLength || 20, uppercase: editor?.genUpper !== false, numbers: editor?.genNumbers !== false, symbols: editor?.genSymbols !== false }, 'generate');
+        break;
+      }
+      case 'save': {
+        if (!editor) break;
+        request('password_save', { draft: { id: editor.id, container: editor.container, origin: editor.origin, username: editor.username, password: editor.password, note: editor.note || '' } }, 'save');
+        break;
+      }
+      case 'container-add': {
+        const name = $('#pwContainerName', sheet)?.value || '';
+        request('password_container_create', { name }, 'container');
+        break;
+      }
+      case 'container-rename': {
+        if (!selected) { error = 'Выберите контейнер'; syncSheet(); break; }
+        const name = $('#pwContainerName', sheet)?.value || '';
+        request('password_container_rename', { id: selected, name }, 'container');
+        break;
+      }
+      case 'container-delete': {
+        if (!selected) break;
+        if (!arm('container')) break;
+        request('password_container_delete', { id: selected }, 'container');
+        break;
+      }
+    }
+  });
+
+  // ---------- popup у адресной строки ----------
+  const isOpen = () => popup.classList.contains('on');
+  function place() {
+    const r = $('#omni').getBoundingClientRect();
+    const w = Math.min(390, innerWidth - 16);
+    popup.style.width = `${w}px`;
+    if (fill?.anchor) {
+      const page = $('#content').getBoundingClientRect();
+      const left = page.left + page.width * fill.anchor.x;
+      const top = page.top + page.height * fill.anchor.y + 4;
+      popup.classList.remove('up');
+      popup.style.left = `${Math.max(8, Math.min(innerWidth - w - 8, left))}px`;
+      popup.style.top = `${Math.max(8, Math.min(innerHeight - popup.offsetHeight - 8, top))}px`;
+      return;
+    }
+    const left = Math.min(Math.max(8, r.right - w), innerWidth - 8 - w);
+    const up = r.top > innerHeight / 2;
+    popup.classList.toggle('up', up);
+    popup.style.left = `${Math.max(8, left)}px`;
+    popup.style.top = `${Math.max(8, up ? r.top - 8 - popup.offsetHeight : r.bottom + 8)}px`;
+  }
+  function open() {
+    if (!isOpen()) { popup.classList.add('on'); ax.setOverlay('pwp', true); }
+    renderPopup();
+    place();
+  }
+  function close() {
+    if (isOpen()) { popup.classList.remove('on'); ax.setOverlay('pwp', false); }
+    offer = null;
+    fill = null;
+    popup.replaceChildren();
+  }
+  function masterFields(configured) {
+    return `<label class="pw-field">Мастер-пароль<input id="pwpMaster" type="password" maxlength="1024" autocomplete="off"></label>
+      ${configured ? '' : '<label class="pw-field">Ещё раз<input id="pwpConfirmation" type="password" maxlength="1024" autocomplete="off"></label><small>Не меньше 8 символов. Без мастер-пароля записи не восстановить.</small>'}`;
+  }
+  function renderPopup() {
+    if (offer) {
+      popup.innerHTML = `<div class="trp-head"><span class="trp-ic">${icon('lock')}</span><span class="trp-t"><b>Сохранить пароль?</b><small>${esc(host(offer.origin))} · ${esc(offer.username || 'Без логина')}</small></span><button class="ib sm" data-pwp="dismiss" title="Не сейчас">${icon('x')}</button></div>
+        <div class="pwp-body">${offer.unlocked ? `<label class="pw-field">Контейнер<select id="pwpContainer">${containers.map(c => `<option value="${esc(c.id)}" ${c.id === selected ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>` : masterFields(offer.configured)}
+        ${offer.error ? `<small class="pw-error">${esc(offer.error)}</small>` : ''}
+        <div class="pw-actions"><button class="btn ghost" data-pwp="dismiss">Не сейчас</button><button class="btn primary" data-pwp="save">${offer.configured ? 'Сохранить' : 'Создать хранилище и сохранить'}</button></div></div>`;
+    } else if (fill) {
+      popup.innerHTML = `<div class="trp-head"><span class="trp-ic">${icon('lock')}</span><span class="trp-t"><b>Пароли для ${esc(host(fill.origin))}</b><small>Автозаполнение только после выбора записи</small></span><button class="ib sm" data-pwp="close" title="Закрыть">${icon('x')}</button></div>
+        <div class="pwp-body">${!fill.status.unlocked ? masterFields(fill.status.configured) : ''}
+        ${fill.error ? `<small class="pw-error">${esc(fill.error)}</small>` : ''}
+        ${fill.status.unlocked ? (fill.entries.length ? fill.entries.map(e => `<button class="pwp-entry" data-pwp-fill="${esc(e.id)}" data-container="${esc(e.container)}">${icon('key')}<span><b>${esc(e.username || 'Без логина')}</b><small>${esc(containerName(e.container))}</small></span>${icon('fwd')}</button>`).join('') : '<div class="pwp-empty">Для этого сайта записей нет</div>') : ''}
+        <div class="pw-actions"><button class="lnk" data-pwp="manage">Управление паролями</button><span class="grow"></span>
+          ${!fill.status.unlocked ? `<button class="btn primary" data-pwp="unlock">${fill.status.configured ? 'Разблокировать' : 'Создать хранилище'}</button>` : ''}</div></div>`;
+    }
+    if (isOpen()) place();
+  }
+  function clearMasterInputs() {
+    ['#pwpMaster', '#pwpConfirmation'].forEach(s => { const input = $(s, popup); if (input) input.value = ''; });
+  }
+  popup.addEventListener('submit', e => { e.preventDefault(); });
+  popup.addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.dataset.pwpFill && fill) {
+      ax.send({ cmd: 'password_fill_apply', id: fill.id, container: b.dataset.container, entry: b.dataset.pwpFill });
+      close();
+      return;
+    }
+    switch (b.dataset.pwp) {
+      case 'close': close(); break;
+      case 'dismiss': if (offer) ax.send({ cmd: 'password_offer_dismiss', id: offer.id }); close(); break;
+      case 'save': if (offer) {
+        const master = $('#pwpMaster', popup)?.value;
+        const confirmation = $('#pwpConfirmation', popup)?.value;
+        ax.send({ cmd: 'password_offer_save', id: offer.id, container: $('#pwpContainer', popup)?.value || null, master: master ?? null, confirmation: confirmation ?? null });
+        clearMasterInputs();
+      } break;
+      case 'unlock': if (fill) {
+        const master = $('#pwpMaster', popup)?.value || '';
+        const confirmation = $('#pwpConfirmation', popup)?.value || '';
+        ax.send({ cmd: 'password_fill_unlock', id: fill.id, master, confirmation });
+        clearMasterInputs();
+      } break;
+      case 'manage': close(); refresh(); ax.openSettings('passwords'); break;
+    }
+  });
+  document.addEventListener('mousedown', e => {
+    if (isOpen() && !e.target.closest('#pwp') && !e.target.closest('#pwBtn')) close();
+  }, true);
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && isOpen()) { e.preventDefault(); e.stopImmediatePropagation(); close(); }
+  }, true);
+  button.addEventListener('click', () => {
+    if (isOpen()) { close(); return; }
+    const t = ax.activeTab();
+    if (t) ax.send({ cmd: 'password_fill', id: t.id });
+  });
+  addEventListener('resize', () => { if (isOpen()) place(); });
+
+  function onOffer(m) {
+    offer = { id: m.id, tab: m.tab, origin: m.origin, username: m.username, configured: !!m.configured, unlocked: !!m.unlocked, error: '' };
+    fill = null;
+    open();
+  }
+  function onOfferDone(m) {
+    if (!offer || offer.id !== m.id) return;
+    if (m.error) { offer.error = m.error; renderPopup(); }
+    else close();
+  }
+  function onOffersClear(m) {
+    if (offer && Array.isArray(m.ids) && m.ids.includes(offer.id)) close();
+  }
+  function onField(m) {
+    if (ax.activeTab()?.id !== m.id || isOpen()) return;
+    if (!status.configured) {
+      ax.toast('Сохраните или импортируйте логин в Настройки → Пароли');
+      return;
+    }
+    const matches = entries.filter(e => e.origin === m.origin);
+    if (status.unlocked && !matches.length) {
+      ax.toast(`Нет сохранённых логинов для ${host(m.origin)}`);
+      return;
+    }
+    fill = { id: m.id, origin: m.origin, status, entries: matches, anchor: m };
+    open();
+  }
+  function onFillPanel(m) {
+    const anchor = fill?.id === m.id && fill.origin === m.origin ? fill.anchor : null;
+    fill = { id: m.id, origin: m.origin, status: m.status, entries: Array.isArray(m.entries) ? m.entries : [], error: m.error || '', anchor };
+    offer = null;
+    open();
+  }
+  function render(t) {
+    button.hidden = !ax.isPage(t) || !!t.sleeping;
+    if (isOpen() && ((fill && fill.id !== t?.id) || (offer && offer.tab !== t?.id))) close();
+  }
+
+  return { sectionHtml, syncSheet, onState, onRecord, onGenerated, onOffer, onOfferDone, onOffersClear, onFillPanel, onField, render, close, refresh };
+}

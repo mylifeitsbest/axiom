@@ -135,6 +135,7 @@ function createPanels(ax) {
     { id: 'search', icon: 'sparkles', title: 'Поиск и ИИ', desc: 'Поисковая система и Google AI Mode.' },
     { id: 'translate', icon: 'translate', title: 'Перевод', desc: 'Страницы на других языках — в пару кликов.' },
     { id: 'memory', icon: 'cpu', title: 'Память', desc: 'Спящие вкладки не занимают ни мегабайта.' },
+    { id: 'passwords', icon: 'key', title: 'Пароли', desc: 'Локальные зашифрованные контейнеры, мастер-пароль и автозаполнение без сервера.' },
     { id: 'data', icon: 'database', title: 'Данные', desc: 'Закладки и история из Chrome, Edge, Firefox и других браузеров.' },
     { id: 'proxy', icon: 'net', title: 'WARP и прокси', desc: 'Вкладки и панель ИИ — через Cloudflare WARP или свой прокси. Включается здесь или щитом на панели.' },
     { id: 'extensions', icon: 'puzzle', title: 'Расширения', desc: 'Установка и управление расширениями Chrome и Firefox.' },
@@ -347,6 +348,7 @@ function createPanels(ax) {
           ${row('ИИ в помощнике', 'Помощник понимает просьбы обычными словами и делает сам: открывает сайты, переключает и закрывает вкладки, меняет настройки. Для этого вопрос и несколько подходящих настроек — а когда нужно, названия и сайты вкладок этого окна — уходят модели Groq или Cloudflare через сервер помощника. Адреса страниц, история и содержимое страниц не отправляются. Выключено — помощник отвечает сам, без сети, и только про настройки', toggle('data-bkey', 'helper_ai'), 'data-kw="ии помощник агент нейросеть groq cloudflare чат управлять браузером"')}
         </div>`,
       translate: ax.translate.sectionHtml(),
+      passwords: ax.passwords.sectionHtml(),
       security: ax.adblock.sectionHtml() + ax.perms.sectionHtml(),
       extensions: `
         <div class="card" id="extUnavailable" hidden><div class="srow">Магазин расширений доступен в Axiom для Windows.</div></div>
@@ -575,6 +577,7 @@ function createPanels(ax) {
       ax.translate.syncSheet();
       ax.adblock.syncSheet();
       ax.perms.syncSheet();
+      ax.passwords.syncSheet();
       helper.mirror();
     }
   }

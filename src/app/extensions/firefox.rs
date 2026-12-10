@@ -217,6 +217,7 @@ fn key_and_id(guid: &str) -> (String, String) {
 
 fn fetch(url: &Url, output: Option<&Path>, limit: u64) -> Result<Vec<u8>> {
     let mut command = crate::update::curl();
+    crate::net::route_curl(&mut command);
     command
         .args([
             "--fail",

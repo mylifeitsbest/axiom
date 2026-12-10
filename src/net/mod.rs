@@ -51,6 +51,19 @@ pub fn engine_proxy() -> Option<SocketAddr> {
     ENGINE.get().copied().flatten()
 }
 
+/// Загрузки Axiom (расширения из магазинов) идут той же дорогой, что и вкладки:
+/// через релей движка, а он — напрямую или в WARP/свой прокси, как сейчас стоит
+/// кнопка. Иначе страница магазина открывается через WARP, а сам пакет curl
+/// пытается взять напрямую — и там, где магазин доступен только через прокси,
+/// «Установить в Axiom» не работает. `socks5h`: имя сайта разрешает релей, как
+/// у вкладок. Релея нет — curl идёт напрямую, как раньше.
+#[cfg(windows)]
+pub fn route_curl(cmd: &mut std::process::Command) {
+    if let Some(relay) = engine_proxy() {
+        cmd.arg("--proxy").arg(format!("socks5h://{relay}"));
+    }
+}
+
 /// Мимо прокси: сам компьютер и локальные сети (как в WARP), включая CGNAT
 /// (Tailscale). Chromium и GLib понимают одинаковую запись.
 const BYPASS: &[&str] = &[

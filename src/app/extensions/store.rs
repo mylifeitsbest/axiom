@@ -103,7 +103,9 @@ pub(super) fn prepare(root: &Path, id: String, chromium: u64) -> Result<Package>
         .append_pair("acceptformat", "crx3")
         .append_pair("x", &format!("id={id}&installsource=ondemand&uc"));
 
-    let output = crate::update::curl()
+    let mut command = crate::update::curl();
+    crate::net::route_curl(&mut command);
+    let output = command
         .args([
             "--fail",
             "--location",
@@ -123,10 +125,14 @@ pub(super) fn prepare(root: &Path, id: String, chromium: u64) -> Result<Package>
         .arg(url.as_str())
         .output()
         .context("Не удалось запустить загрузку")?;
-    ensure!(
-        output.status.success(),
-        "Chrome Web Store не выдал пакет. Проверьте подключение и доступность расширения."
-    );
+    if !output.status.success() {
+        // 22 — ответ 4xx/5xx: расширение убрали, оно платное или закрыто для этой версии.
+        anyhow::bail!(if output.status.code() == Some(22) {
+            "Chrome Web Store не выдал пакет: расширение недоступно для установки."
+        } else {
+            "Нет связи с Chrome Web Store. Проверьте подключение или включите прокси."
+        });
+    }
     let bytes = read_bounded(&downloaded, MAX_DOWNLOAD)?;
     let (archive, developer) = super::crx::verified_archive(&bytes, &id)?;
     let extracted = stage.path().join("extension");

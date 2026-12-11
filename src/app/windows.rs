@@ -163,8 +163,14 @@ impl App {
     /// Окно, где человек сейчас: на переднем плане, иначе то, где он последним что-то
     /// делал в интерфейсе.
     pub(super) fn front(&self) -> WinId {
+        self.foreground()
+            .unwrap_or_else(|| self.known(self.last_win))
+    }
+
+    /// Окно Axiom на переднем плане; `None` — человек в другой программе.
+    pub(super) fn foreground(&self) -> Option<WinId> {
         #[cfg(windows)]
-        {
+        let is_front = {
             use tao::platform::windows::WindowExtWindows;
             #[link(name = "user32")]
             unsafe extern "system" {
@@ -172,15 +178,11 @@ impl App {
             }
             // SAFETY: без аргументов, только читает, какое окно на переднем плане.
             let front = unsafe { GetForegroundWindow() };
-            if let Some(w) = self.wins.iter().find(|w| w.window.hwnd() == front) {
-                return w.id;
-            }
-        }
+            move |w: &Win| w.window.hwnd() == front
+        };
         #[cfg(not(windows))]
-        if let Some(w) = self.wins.iter().find(|w| w.window.is_focused()) {
-            return w.id;
-        }
-        self.known(self.last_win)
+        let is_front = |w: &Win| w.window.is_focused();
+        self.wins.iter().find(|w| is_front(w)).map(|w| w.id)
     }
 
     /// Ради какого окна событие: команда интерфейса — его окна, событие вкладки — окна
@@ -224,7 +226,9 @@ impl App {
                     Password::FillList { tab, .. }
                     | Password::Fill { tab, .. }
                     | Password::FillResult { tab, .. } => Some(*tab),
-                    Password::Offer { offer, .. } => Some(offer.tab),
+                    Password::Offer { offer, .. } | Password::OfferChecked { offer, .. } => {
+                        Some(offer.tab)
+                    }
                     Password::AutoLock { .. } => return self.front(),
                 }
             }
@@ -739,6 +743,7 @@ impl App {
         let ids: Vec<TabId> = self.tabs.in_window(win).map(|t| t.id).collect();
         for id in ids.into_iter().rev() {
             self.permissions_tab_gone(id);
+            self.passwords_tab_gone(id);
             crate::adblock::forget(id);
             self.clear_holes(id);
             self.park_if_busy(id);

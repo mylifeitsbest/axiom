@@ -388,6 +388,10 @@ pub enum UiCmd {
         container: String,
         entry: String,
     },
+    /// «Копировать пароль»: в буфер обмена кладёт Rust — мимо журнала буфера и на 30 с.
+    PasswordCopy {
+        text: String,
+    },
     #[cfg(windows)]
     ExtensionsList,
     #[cfg(windows)]
@@ -1081,6 +1085,7 @@ fn validate(cmd: &UiCmd) -> Result<(), IpcError> {
             short(container, 32, "password_id")?;
             short(entry, 32, "password_id")?;
         }
+        UiCmd::PasswordCopy { text } => short(text, 4096, "password")?,
         UiCmd::TranslatePrefs { prefs } if !prefs.is_valid() => {
             return Err(IpcError::Invalid("translate"));
         }
@@ -1493,7 +1498,8 @@ pub enum ToUi<'a> {
         password: Option<String>,
         error: Option<String>,
     },
-    /// Предложение сохранить форму; её пароль в интерфейс не передаётся.
+    /// Предложение сохранить форму; её пароль в интерфейс не передаётся. Логин —
+    /// без управляющих символов и укороченный для показа.
     PasswordOffer {
         id: u64,
         tab: u64,
@@ -1501,6 +1507,9 @@ pub enum ToUi<'a> {
         username: String,
         configured: bool,
         unlocked: bool,
+        /// `true` — такой логин уже сохранён с другим паролем («Обновить»), `false` —
+        /// его нет, `None` — хранилище заблокировано, и это неизвестно.
+        update: Option<bool>,
     },
     PasswordOfferDone {
         id: u64,

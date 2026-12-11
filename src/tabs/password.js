@@ -1,30 +1,36 @@
-/* Только захват отправленной формы. Канал односторонний: ответов и записей
-   менеджера страница через него не получает. */
+/* Только захват отправленной формы и щелчка по полю входа. Канал односторонний:
+   ответов и записей менеджера страница через него не получает.
+
+   Windows: WebView2 ставит скрипт во все фреймы и в мир самой страницы — во фреймах
+   скрипт сразу выходит, а всё, что он шлёт, Rust всё равно проверяет. Linux: скрипт
+   живёт в изолированном мире главного фрейма, сайт его канала не видит. */
 (() => {
   'use strict';
+  // До любых обработчиков: во фреймах (реклама, чужие виджеты) менеджер молчит.
+  if (window !== window.top) return;
   if (window.__axiomPasswordCapture) return;
   Object.defineProperty(window, '__axiomPasswordCapture', { value: true });
 
-  const send = body => {
-    // WebKitGTK и WebView2 имеют разные нативные транспорты, но оба принимают
-    // только строку и не предоставляют странице ответного API менеджера.
-    if (window.webkit?.messageHandlers?.axiomPassword) {
-      window.webkit.messageHandlers.axiomPassword.postMessage(body);
-    } else if (window.chrome?.webview?.postMessage) {
-      window.chrome.webview.postMessage(body);
-    }
-  };
+  // Транспорт берём сразу, пока скрипты сайта ещё не начали работать.
+  const webkit = window.webkit?.messageHandlers?.axiomPassword;
+  const webview = window.chrome?.webview;
+  const post = webkit ? body => webkit.postMessage(body)
+    : webview?.postMessage ? webview.postMessage.bind(webview) : null;
+  if (!post) return;
+  const stringify = JSON.stringify;
+  // Сайт документа, прочитанный здесь: Rust сверяет его со своим адресом вкладки.
+  const send = message => post(stringify({ ...message, origin: location.origin }));
 
   document.addEventListener('click', event => {
     const input = event.target;
-    if (!event.isTrusted || window !== window.top || !(input instanceof HTMLInputElement) ||
+    if (!event.isTrusted || !(input instanceof HTMLInputElement) ||
         input.disabled || input.readOnly || /(?:new-password|one-time-code)/.test(input.autocomplete)) return;
     const login = ['text', 'email', 'tel'].includes(input.type) &&
       (/\busername\b/.test(input.autocomplete) || !!input.form?.querySelector('input[type="password"]:not([autocomplete~="new-password"])'));
     if (!login && input.type !== 'password') return;
     const rect = input.getBoundingClientRect();
-    send(JSON.stringify({ axiomPasswordField: true, x: Math.max(0, Math.min(1, rect.left / innerWidth)),
-      y: Math.max(0, Math.min(1, rect.bottom / innerHeight)) }));
+    send({ axiomPasswordField: true, x: Math.max(0, Math.min(1, rect.left / innerWidth)),
+      y: Math.max(0, Math.min(1, rect.bottom / innerHeight)) });
   }, true);
 
   document.addEventListener('submit', event => {
@@ -48,7 +54,7 @@
       const username = user ? user.value : '';
       const password = fields[0].value;
       if (!password || password.length > 4096 || username.length > 1024) return;
-      send(JSON.stringify({ axiomPassword: 1, username, password }));
+      send({ axiomPassword: 1, username, password });
     } catch {
       // Страница может заменить DOM-API; менеджер при этом просто молчит.
     }

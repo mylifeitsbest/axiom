@@ -236,7 +236,7 @@
   // Функции ниже объявлены через function: к первому вызову они уже есть.
   const pm = createPermissions({ esc, send, setOverlay, isPage, whenVisible: (cb) => snap.whenVisible(cb), toast: (t) => toast(t), activeTab: () => activeTab(), favHtml: (u) => favHtml(u), openSettings: (s) => openSettings(s) });
   // ---------- локальный менеджер паролей (ui/passwords.js) ----------
-  const pw = createPasswords({ esc, send, setOverlay, copyText: (t) => copyText(t), toast: (t) => toast(t), activeTab: () => activeTab(), isPage, favHtml: (u) => favHtml(u), openSettings: (s) => openSettings(s) });
+  const pw = createPasswords({ esc, send, setOverlay, whenVisible: (cb) => snap.whenVisible(cb), overlayOpen: () => overlayReasons.size > 0, copyText: (t) => copyText(t), toast: (t) => toast(t), activeTab: () => activeTab(), isPage, favHtml: (u) => favHtml(u), openSettings: (s) => openSettings(s) });
   // ---------- блокировка рекламы (ui/adblock.js) ----------
   const ab = createAdblock({ esc, send, isPage, activeTab: () => activeTab(), tabs: () => S.tabs, openSettings: (s) => openSettings(s), closeZoom: () => { zm.close(); wp.close(); } });
 

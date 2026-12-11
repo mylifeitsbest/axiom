@@ -3,6 +3,15 @@
 //! Argon2 и расшифровка списка не блокируют главный цикл. Каждая операция
 //! последовательно выполняется одним потоком; интерфейс получает пароль только
 //! для явного просмотра, а webview вкладки — только для подтверждённой вставки.
+//!
+//! Страница сама может прислать и «отправленную форму», и «щелчок по полю» (на
+//! Windows скрипт живёт в её мире), поэтому:
+//! - предложение сохранить — только от открытой вкладки обычного окна, не чаще
+//!   [`OFFER_GAP`], одно на вкладку; то, что на экране, новое не заменяет;
+//! - тот же логин с тем же паролем не предлагается вовсе, с другим — «Обновить»;
+//!   это проверяет фоновый поток по самому хранилищу;
+//! - окошко выбора записи — только для открытой вкладки окна, где человек сейчас, не
+//!   чаще [`FIELD_GAP`] и не поверх предложения сохранить.
 
 use std::{
     collections::HashMap,
@@ -29,6 +38,10 @@ use crate::{
 
 const OFFER_TTL: Duration = Duration::from_secs(2 * 60);
 const MAX_OFFERS: usize = 8;
+/// Не чаще одного предложения сохранить с вкладки за это время.
+const OFFER_GAP: Duration = Duration::from_secs(2);
+/// Не чаще одного окошка выбора записи с вкладки за это время.
+const FIELD_GAP: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct Snapshot {
@@ -37,11 +50,54 @@ pub(crate) struct Snapshot {
     pub entries: Vec<EntrySummary>,
 }
 
+/// Предложение сохранить форму. Пока оно в списке менеджера — оно на экране.
 pub(crate) struct PendingOffer {
     pub id: u64,
     pub tab: TabId,
     draft: EntryDraft,
     at: Instant,
+    existing: Existing,
+}
+
+/// Что уже есть в хранилище для сайта и логина предложения.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Existing {
+    /// Хранилище заблокировано или не создано: не знаем.
+    Unknown,
+    /// Такого логина на этом сайте нет.
+    Absent,
+    /// Логин есть, пароль другой — предложение обновит эту запись.
+    Update { container: String, id: String },
+    /// Тот же логин с тем же паролем уже сохранён: предлагать нечего.
+    Same,
+}
+
+/// Чем кончилось сохранение из предложения.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Saved {
+    New,
+    Updated,
+    Same,
+}
+
+impl PendingOffer {
+    /// Копия для фонового потока: само предложение остаётся на экране до ответа.
+    fn copy(&self) -> Self {
+        Self {
+            id: self.id,
+            tab: self.tab,
+            draft: EntryDraft {
+                id: self.draft.id.clone(),
+                container: self.draft.container.clone(),
+                origin: self.draft.origin.clone(),
+                username: self.draft.username.clone(),
+                password: self.draft.password.clone(),
+                note: self.draft.note.clone(),
+            },
+            at: self.at,
+            existing: self.existing.clone(),
+        }
+    }
 }
 
 impl std::fmt::Debug for PendingOffer {
@@ -51,6 +107,7 @@ impl std::fmt::Debug for PendingOffer {
             .field("id", &self.id)
             .field("tab", &self.tab)
             .field("draft", &"[redacted]")
+            .field("existing", &self.existing)
             .finish()
     }
 }
@@ -124,6 +181,10 @@ pub(super) enum Command {
         container: String,
         id: String,
     },
+    /// Есть ли уже такой логин на сайте предложения (и с тем же ли паролем).
+    OfferCheck {
+        offer: PendingOffer,
+    },
     OfferSave {
         offer: PendingOffer,
         master: Option<String>,
@@ -160,9 +221,13 @@ pub(crate) enum Event {
         tab: TabId,
         ok: bool,
     },
+    OfferChecked {
+        offer: PendingOffer,
+        existing: Existing,
+    },
     Offer {
         offer: PendingOffer,
-        result: Result<Snapshot, String>,
+        result: Result<(Snapshot, Saved), String>,
     },
     AutoLock {
         result: Result<Snapshot, String>,
@@ -173,8 +238,12 @@ pub(super) struct Manager {
     tx: Sender<Command>,
     worker: Option<JoinHandle<()>>,
     status: Status,
+    /// Предложения на экране: не больше одного на вкладку.
     offers: HashMap<u64, PendingOffer>,
     next_offer: u64,
+    /// Когда вкладка в последний раз прислала форму и щелчок по полю.
+    last_offer: HashMap<TabId, Instant>,
+    last_field: HashMap<TabId, Instant>,
 }
 
 impl Manager {
@@ -192,6 +261,8 @@ impl Manager {
             status,
             offers: HashMap::new(),
             next_offer: 1,
+            last_offer: HashMap::new(),
+            last_field: HashMap::new(),
         }
     }
 
@@ -201,7 +272,57 @@ impl Manager {
         }
     }
 
-    fn submit(&mut self, submission: &Submission) -> u64 {
+    /// Форма с вкладки: предложение для проверки фоновым потоком или `None` — молчим.
+    fn submit(&mut self, submission: &Submission) -> Option<PendingOffer> {
+        let now = Instant::now();
+        if self
+            .last_offer
+            .get(&submission.tab)
+            .is_some_and(|at| now.duration_since(*at) < OFFER_GAP)
+        {
+            return None;
+        }
+        // На экране уже предложение этой вкладки: другое его не заменит. Тот же сайт и
+        // логин — повторный вход (скажем, после неверного пароля): на экране всё то же,
+        // меняется только пароль, который сохранит кнопка.
+        let id = match self.shown_for(submission.tab) {
+            Some(shown)
+                if shown.draft.origin == submission.origin
+                    && shown.draft.username == submission.username =>
+            {
+                shown.id
+            }
+            Some(_) => return None,
+            None => {
+                let id = self.next_offer;
+                self.next_offer = self.next_offer.wrapping_add(1).max(1);
+                id
+            }
+        };
+        self.last_offer.insert(submission.tab, now);
+        Some(PendingOffer {
+            id,
+            tab: submission.tab,
+            draft: EntryDraft {
+                id: None,
+                container: String::new(),
+                origin: submission.origin.clone(),
+                username: submission.username.clone(),
+                password: submission.password.clone(),
+                note: String::new(),
+            },
+            at: now,
+            existing: Existing::Unknown,
+        })
+    }
+
+    /// Предложение вкладки, которое сейчас на экране.
+    fn shown_for(&self, tab: TabId) -> Option<&PendingOffer> {
+        self.offers.values().find(|offer| offer.tab == tab)
+    }
+
+    /// Проверенное предложение — на экран.
+    fn show(&mut self, offer: PendingOffer) {
         self.prune_offers();
         if self.offers.len() >= MAX_OFFERS
             && let Some(oldest) = self
@@ -212,29 +333,37 @@ impl Manager {
         {
             self.offers.remove(&oldest);
         }
-        let id = self.next_offer;
-        self.next_offer = self.next_offer.wrapping_add(1).max(1);
-        self.offers.insert(
-            id,
-            PendingOffer {
-                id,
-                tab: submission.tab,
-                draft: EntryDraft {
-                    id: None,
-                    container: String::new(),
-                    origin: submission.origin.clone(),
-                    username: submission.username.clone(),
-                    password: submission.password.clone(),
-                    note: String::new(),
-                },
-                at: Instant::now(),
-            },
-        );
-        id
+        self.offers.insert(offer.id, offer);
     }
 
-    fn restore(&mut self, offer: PendingOffer) {
-        self.offers.insert(offer.id, offer);
+    /// Щелчок по полю с вкладки: не чаще [`FIELD_GAP`].
+    fn field_allowed(&mut self, tab: TabId) -> bool {
+        let now = Instant::now();
+        if self
+            .last_field
+            .get(&tab)
+            .is_some_and(|at| now.duration_since(*at) < FIELD_GAP)
+        {
+            return false;
+        }
+        self.last_field.insert(tab, now);
+        true
+    }
+
+    /// Вкладка закрылась: её предложение больше не нужно.
+    fn forget_tab(&mut self, tab: TabId) -> Vec<u64> {
+        self.last_offer.remove(&tab);
+        self.last_field.remove(&tab);
+        let ids: Vec<u64> = self
+            .offers
+            .values()
+            .filter(|offer| offer.tab == tab)
+            .map(|offer| offer.id)
+            .collect();
+        for id in &ids {
+            self.offers.remove(id);
+        }
+        ids
     }
 
     fn clear_offers(&mut self) -> Vec<u64> {
@@ -262,6 +391,7 @@ impl Manager {
             let _ = worker.join();
         }
         self.offers.clear();
+        crate::system::clipboard::clear_now();
     }
 }
 
@@ -388,6 +518,10 @@ fn run(store: PasswordStore, rx: mpsc::Receiver<Command>, events: EventLoopProxy
                     }
                 });
                 emit(&events, Event::Fill { tab, result });
+            }
+            Command::OfferCheck { offer } => {
+                let existing = find_existing(&mut store, &offer.draft);
+                emit(&events, Event::OfferChecked { offer, existing });
             }
             Command::OfferSave {
                 offer,
@@ -541,10 +675,38 @@ fn fill_list(
     );
 }
 
+/// Запись с сайтом и логином черновика: с тем же паролем, с другим или такой нет.
+/// Хранилище заблокировано или не читается — не знаем.
+fn find_existing(store: &mut PasswordStore, draft: &EntryDraft) -> Existing {
+    if !store.is_unlocked() {
+        return Existing::Unknown;
+    }
+    let Ok(entries) = store.list_for_origin(&draft.origin) else {
+        return Existing::Unknown;
+    };
+    let mut found = Existing::Absent;
+    for summary in entries
+        .iter()
+        .filter(|entry| entry.username == draft.username)
+    {
+        match store.get(&summary.container, &summary.id) {
+            Ok(entry) if entry.password == draft.password => return Existing::Same,
+            Ok(_) if found == Existing::Absent => {
+                found = Existing::Update {
+                    container: summary.container.clone(),
+                    id: summary.id.clone(),
+                };
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
 fn save_offer(
     store: &mut PasswordStore,
     events: &EventLoopProxy<UserEvent>,
-    mut offer: PendingOffer,
+    offer: PendingOffer,
     master: Option<String>,
     confirmation: Option<String>,
 ) {
@@ -554,24 +716,48 @@ fn save_offer(
         } else if !store.is_unlocked() {
             return Err("Введите мастер-пароль".into());
         }
-        if offer.draft.container.is_empty() {
-            let mut containers = store.containers().map_err(error)?;
-            if containers.is_empty() {
-                containers.push(store.create_container("Личные").map_err(error)?);
+        // Проверяем заново: хранилище могли только что открыть или поменять.
+        let saved = match find_existing(store, &offer.draft) {
+            Existing::Same => Saved::Same,
+            Existing::Update { container, id } => {
+                // Заметка и всё остальное в записи остаются, меняется только пароль.
+                let current = store.get(&container, &id).map_err(error)?;
+                store
+                    .save(EntryDraft {
+                        id: Some(id),
+                        container,
+                        origin: current.origin.clone(),
+                        username: current.username.clone(),
+                        password: offer.draft.password.clone(),
+                        note: current.note.clone(),
+                    })
+                    .map_err(error)?;
+                Saved::Updated
             }
-            offer.draft.container = containers[0].id.clone();
-        }
-        store
-            .save(EntryDraft {
-                id: offer.draft.id.clone(),
-                container: offer.draft.container.clone(),
-                origin: offer.draft.origin.clone(),
-                username: offer.draft.username.clone(),
-                password: offer.draft.password.clone(),
-                note: offer.draft.note.clone(),
-            })
-            .map_err(error)?;
-        snapshot(store, None, "")
+            Existing::Absent | Existing::Unknown => {
+                let container = if offer.draft.container.is_empty() {
+                    let mut containers = store.containers().map_err(error)?;
+                    if containers.is_empty() {
+                        containers.push(store.create_container("Личные").map_err(error)?);
+                    }
+                    containers[0].id.clone()
+                } else {
+                    offer.draft.container.clone()
+                };
+                store
+                    .save(EntryDraft {
+                        id: None,
+                        container,
+                        origin: offer.draft.origin.clone(),
+                        username: offer.draft.username.clone(),
+                        password: offer.draft.password.clone(),
+                        note: String::new(),
+                    })
+                    .map_err(error)?;
+                Saved::New
+            }
+        };
+        Ok((snapshot(store, None, "")?, saved))
     })();
     if let Some(mut master) = master {
         master.zeroize();
@@ -584,19 +770,122 @@ fn save_offer(
 
 impl App {
     pub(super) fn password_submit(&mut self, submission: Submission) {
-        if self.live_password_origin(submission.tab).ok().as_deref()
-            != Some(submission.origin.as_str())
+        // Инкогнито не сохраняет форм: на диске остался бы след такого входа.
+        if self.tabs.is_private(submission.tab)
+            || !self.password_tab_open(submission.tab)
+            || self.live_password_origin(submission.tab).ok().as_deref()
+                != Some(submission.origin.as_str())
         {
             return;
         }
-        let id = self.passwords.submit(&submission);
+        if let Some(offer) = self.passwords.submit(&submission) {
+            self.passwords.command(Command::OfferCheck { offer });
+        }
+    }
+
+    /// Фоновый поток проверил хранилище: предложение — на экран, обновлённое — на
+    /// место прежнего с тем же логином, а уже сохранённое — никуда.
+    fn password_offer_checked(&mut self, mut offer: PendingOffer, existing: Existing) {
+        let (id, tab) = (offer.id, offer.tab);
+        // Пока шла проверка, вкладку могли закрыть, сменить или увести на другой сайт.
+        if self.tabs.is_private(tab)
+            || !self.password_tab_open(tab)
+            || self.live_password_origin(tab).ok().as_deref() != Some(offer.draft.origin.as_str())
+        {
+            return;
+        }
+        if let Some(shown) = self.passwords.offers.get_mut(&id) {
+            if existing == Existing::Same {
+                self.passwords.offers.remove(&id);
+                self.send(&ToUi::PasswordOffersClear { ids: vec![id] });
+                return;
+            }
+            std::mem::swap(&mut shown.draft.password, &mut offer.draft.password);
+            shown.existing = existing;
+            shown.at = Instant::now();
+        } else {
+            // Другое предложение этой вкладки успело выйти на экран — его не трогаем.
+            if existing == Existing::Same || self.passwords.shown_for(tab).is_some() {
+                return;
+            }
+            offer.existing = existing;
+            offer.at = Instant::now();
+            self.passwords.show(offer);
+        }
+        self.password_offer_send(id);
+    }
+
+    fn password_offer_send(&self, id: u64) {
+        let Some(offer) = self.passwords.offers.get(&id) else {
+            return;
+        };
         self.send(&ToUi::PasswordOffer {
             id,
-            tab: submission.tab,
-            origin: submission.origin.clone(),
-            username: submission.username.clone(),
+            tab: offer.tab,
+            origin: offer.draft.origin.clone(),
+            username: crate::tabs::passwords::shown_username(&offer.draft.username),
             configured: self.passwords.status.configured,
             unlocked: self.passwords.status.unlocked,
+            update: match offer.existing {
+                Existing::Unknown => None,
+                Existing::Update { .. } => Some(true),
+                Existing::Absent | Existing::Same => Some(false),
+            },
+        });
+    }
+
+    /// Вкладка открыта в своём окне и жива (не спит).
+    fn password_tab_open(&self, tab: TabId) -> bool {
+        self.tabs.get(tab).is_some_and(|t| t.webview.is_some())
+            && self
+                .tabs
+                .win_of(tab)
+                .is_some_and(|win| self.tabs.active(win) == Some(tab))
+    }
+
+    /// Щелчок по полю входа: окошко выбора записи у поля. Сайт может прислать такой
+    /// «щелчок» и сам, поэтому — только для открытой вкладки окна, где человек сейчас,
+    /// не чаще раза в секунду и не поверх предложения сохранить пароль.
+    pub(super) fn password_field(&mut self, tab: TabId, origin: String, x: f64, y: f64) {
+        let in_front = self
+            .tabs
+            .win_of(tab)
+            .is_some_and(|win| crate::tabs::webview::test_mode() || self.foreground() == Some(win));
+        if !in_front
+            || !self.password_tab_open(tab)
+            || self.passwords.shown_for(tab).is_some()
+            || self.live_password_origin(tab).ok().as_deref() != Some(origin.as_str())
+            || !self.passwords.field_allowed(tab)
+        {
+            return;
+        }
+        self.send(&ToUi::PasswordField {
+            id: tab,
+            origin,
+            x,
+            y,
+        });
+    }
+
+    /// Вкладка закрыта (или закрыто её окно): её предложение пропадает с экрана.
+    pub(super) fn passwords_tab_gone(&mut self, tab: TabId) {
+        let ids = self.passwords.forget_tab(tab);
+        if !ids.is_empty() {
+            self.send(&ToUi::PasswordOffersClear { ids });
+        }
+    }
+
+    /// «Копировать пароль»: в буфер мимо его журнала и только на 30 секунд
+    /// (`system::clipboard`).
+    pub(super) fn password_copy(&self, mut text: String) {
+        let copied = crate::system::clipboard::copy_secret(&self.win().window, &text);
+        text.zeroize();
+        self.send(&ToUi::Toast {
+            text: if copied {
+                "Пароль скопирован — очистится через 30 с"
+            } else {
+                "Не удалось скопировать пароль"
+            },
         });
     }
 
@@ -666,10 +955,14 @@ impl App {
                 };
                 self.send(&ToUi::Toast { text });
             }
+            Event::OfferChecked { offer, existing } => {
+                self.password_offer_checked(offer, existing);
+            }
             Event::Offer { offer, result } => {
                 let id = offer.id;
                 match result {
-                    Ok(state) => {
+                    Ok((state, saved)) => {
+                        self.passwords.offers.remove(&id);
                         self.passwords.status = state.status.clone();
                         self.send(&ToUi::PasswordOfferDone { id, error: None });
                         self.send(&ToUi::PasswordState {
@@ -679,16 +972,18 @@ impl App {
                             error: None,
                         });
                         self.send(&ToUi::Toast {
-                            text: "Пароль сохранён локально",
+                            text: match saved {
+                                Saved::New => "Пароль сохранён локально",
+                                Saved::Updated => "Пароль обновлён",
+                                Saved::Same => "Этот пароль уже сохранён",
+                            },
                         });
                     }
-                    Err(error) => {
-                        self.passwords.restore(offer);
-                        self.send(&ToUi::PasswordOfferDone {
-                            id,
-                            error: Some(error),
-                        });
-                    }
+                    // Предложение осталось на экране: с ошибкой можно попробовать ещё раз.
+                    Err(error) => self.send(&ToUi::PasswordOfferDone {
+                        id,
+                        error: Some(error),
+                    }),
                 }
             }
             Event::AutoLock { result } => {
@@ -731,7 +1026,8 @@ impl App {
         mut master: Option<String>,
         mut confirmation: Option<String>,
     ) {
-        if let Some(mut offer) = self.passwords.offers.remove(&id) {
+        if let Some(offer) = self.passwords.offers.get(&id) {
+            let mut offer = offer.copy();
             offer.draft.container = container.unwrap_or_default();
             self.passwords.command(Command::OfferSave {
                 offer,
@@ -858,5 +1154,136 @@ impl App {
             password,
             error,
         });
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn manager() -> Manager {
+        let (tx, _rx) = mpsc::channel();
+        Manager {
+            tx,
+            worker: None,
+            status: Status {
+                configured: true,
+                unlocked: true,
+                auto_lock_minutes: 15,
+            },
+            offers: HashMap::new(),
+            next_offer: 1,
+            last_offer: HashMap::new(),
+            last_field: HashMap::new(),
+        }
+    }
+
+    fn form(tab: TabId, username: &str, password: &str) -> Submission {
+        Submission {
+            tab,
+            origin: "https://example.com".into(),
+            username: username.into(),
+            password: password.into(),
+        }
+    }
+
+    fn draft(origin: &str, username: &str, password: &str) -> EntryDraft {
+        EntryDraft {
+            id: None,
+            container: String::new(),
+            origin: origin.into(),
+            username: username.into(),
+            password: password.into(),
+            note: String::new(),
+        }
+    }
+
+    #[test]
+    fn offers_are_rate_limited_per_tab() {
+        let mut m = manager();
+        let first = m.submit(&form(1, "alice", "a"));
+        assert!(first.is_some());
+        // Та же вкладка сразу же — молчим; другая вкладка — своё предложение.
+        assert!(m.submit(&form(1, "bob", "b")).is_none());
+        assert!(m.submit(&form(2, "bob", "b")).is_some());
+        m.last_offer.insert(1, Instant::now() - OFFER_GAP);
+        assert!(m.submit(&form(1, "bob", "b")).is_some());
+    }
+
+    #[test]
+    fn offer_on_screen_is_never_replaced_by_another() {
+        let mut m = manager();
+        let shown = m.submit(&form(1, "alice", "first")).unwrap();
+        let id = shown.id;
+        m.show(shown);
+        m.last_offer.clear();
+        // Другой логин с той же вкладки, пока первое на экране, — не показываем.
+        assert!(m.submit(&form(1, "mallory", "x")).is_none());
+        m.last_offer.clear();
+        // Тот же логин (повторный вход) — то же предложение, с новым паролем.
+        let again = m.submit(&form(1, "alice", "second")).unwrap();
+        assert_eq!(again.id, id);
+        assert_eq!(again.draft.password, "second");
+        assert_eq!(m.offers.len(), 1);
+        // Закрыли вкладку — предложения больше нет.
+        assert_eq!(m.forget_tab(1), vec![id]);
+        assert!(m.offers.is_empty() && m.last_offer.is_empty());
+    }
+
+    #[test]
+    fn field_popups_are_rate_limited() {
+        let mut m = manager();
+        assert!(m.field_allowed(4));
+        assert!(!m.field_allowed(4));
+        assert!(m.field_allowed(5));
+        m.last_field.insert(4, Instant::now() - FIELD_GAP);
+        assert!(m.field_allowed(4));
+    }
+
+    #[test]
+    fn existing_logins_are_found_by_site_and_username() {
+        let root = std::env::temp_dir().join(format!(
+            "axiom-password-offers-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut store = PasswordStore::new(&root);
+        let site = "https://example.com";
+        assert_eq!(
+            find_existing(&mut store, &draft(site, "alice", "x")),
+            Existing::Unknown
+        );
+        store.create("correct horse battery").unwrap();
+        let container = store.create_container("Личные").unwrap().id;
+        let mut saved = draft(site, "alice", "old");
+        saved.container = container.clone();
+        let saved = store.save(saved).unwrap();
+        assert_eq!(
+            find_existing(&mut store, &draft(site, "alice", "old")),
+            Existing::Same
+        );
+        assert_eq!(
+            find_existing(&mut store, &draft(site, "alice", "new")),
+            Existing::Update {
+                container,
+                id: saved.id
+            }
+        );
+        assert_eq!(
+            find_existing(&mut store, &draft(site, "bob", "old")),
+            Existing::Absent
+        );
+        assert_eq!(
+            find_existing(&mut store, &draft("https://example.org", "alice", "old")),
+            Existing::Absent
+        );
+        store.lock();
+        assert_eq!(
+            find_existing(&mut store, &draft(site, "alice", "old")),
+            Existing::Unknown
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

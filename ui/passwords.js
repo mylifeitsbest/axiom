@@ -258,7 +258,7 @@ function createPasswords(ax) {
       case 'new': newEditor(); break;
       case 'show': if (editor) { editor.show = !editor.show; editorVersion++; renderEditor(true); } break;
       case 'cancel': editor = null; editorVersion++; syncSheet(); break;
-      case 'copy': if (editor?.password) { ax.copyText(editor.password); ax.toast('Пароль скопирован'); } break;
+      case 'copy': if (editor?.password) ax.send({ cmd: 'password_copy', text: editor.password }); break;
       case 'generate': {
         if (!editor) newEditor();
         request('password_generate', { length: editor?.genLength || 20, uppercase: editor?.genUpper !== false, numbers: editor?.genNumbers !== false, symbols: editor?.genSymbols !== false }, 'generate');
@@ -289,55 +289,119 @@ function createPasswords(ax) {
     }
   });
 
-  // ---------- popup у адресной строки ----------
+  // ---------- окошко у адресной строки и у поля входа ----------
+  // Его может вызвать и сама страница: на Windows «щелчок по полю» и «отправленная
+  // форма» приходят из её мира, и сайт способен прислать их без человека — в любую
+  // минуту и с любыми координатами. Поэтому кнопки окошка, вызванного страницей,
+  // оживают только через ARM_MS после того, как оно стало видно (пока под ним снимается
+  // страница, оно ею закрыто), и снова — если оно сдвинулось: щелчок, начатый ради
+  // страницы, не попадёт в запись или «Сохранить». Мастер-пароль у поля страницы не
+  // спрашиваем никогда: там только подсказка, а форма открывается у кнопки паролей
+  // на панели браузера.
+  const ARM_MS = 500;
+  let armedAt = 0;
+  let armTimer = 0;
+  // Где окошко сейчас (left,top): сдвинулось — кнопки снова ждут.
+  let spot = '';
   const isOpen = () => popup.classList.contains('on');
+  const armed = () => performance.now() >= armedAt;
+  // Окошко вызвала страница, а не кнопка на панели.
+  const fromPage = () => !!offer || !!fill?.anchor;
+
+  function arm() {
+    armedAt = Infinity;
+    clearTimeout(armTimer);
+    popup.classList.add('arm');
+    ax.whenVisible(() => {
+      armedAt = performance.now() + ARM_MS;
+      clearTimeout(armTimer);
+      armTimer = setTimeout(() => popup.classList.remove('arm'), ARM_MS);
+    });
+  }
+  function disarm() {
+    armedAt = 0;
+    clearTimeout(armTimer);
+    popup.classList.remove('arm');
+  }
+
   function place() {
     const r = $('#omni').getBoundingClientRect();
     const w = Math.min(390, innerWidth - 16);
     popup.style.width = `${w}px`;
+    let left, top;
     if (fill?.anchor) {
       const page = $('#content').getBoundingClientRect();
-      const left = page.left + page.width * fill.anchor.x;
-      const top = page.top + page.height * fill.anchor.y + 4;
+      left = Math.max(8, Math.min(innerWidth - w - 8, page.left + page.width * fill.anchor.x));
+      top = Math.max(8, Math.min(innerHeight - popup.offsetHeight - 8, page.top + page.height * fill.anchor.y + 4));
       popup.classList.remove('up');
-      popup.style.left = `${Math.max(8, Math.min(innerWidth - w - 8, left))}px`;
-      popup.style.top = `${Math.max(8, Math.min(innerHeight - popup.offsetHeight - 8, top))}px`;
-      return;
+    } else {
+      const up = r.top > innerHeight / 2;
+      popup.classList.toggle('up', up);
+      left = Math.max(8, Math.min(Math.max(8, r.right - w), innerWidth - 8 - w));
+      top = Math.max(8, up ? r.top - 8 - popup.offsetHeight : r.bottom + 8);
     }
-    const left = Math.min(Math.max(8, r.right - w), innerWidth - 8 - w);
-    const up = r.top > innerHeight / 2;
-    popup.classList.toggle('up', up);
-    popup.style.left = `${Math.max(8, left)}px`;
-    popup.style.top = `${Math.max(8, up ? r.top - 8 - popup.offsetHeight : r.bottom + 8)}px`;
+    popup.style.left = `${left}px`;
+    popup.style.top = `${top}px`;
+    const now = `${Math.round(left)},${Math.round(top)}`;
+    if (spot && now !== spot && fromPage()) arm();
+    spot = now;
   }
-  function open() {
-    if (!isOpen()) { popup.classList.add('on'); ax.setOverlay('pwp', true); }
+  // `wait` — окошко вызвала страница (или его содержимое сменилось по её сообщению).
+  function open(wait) {
+    const first = !isOpen();
+    if (first) { popup.classList.add('on'); ax.setOverlay('pwp', true); spot = ''; }
     renderPopup();
     place();
+    if (wait) arm();
+    else if (first) disarm();
   }
   function close() {
+    // Предложение закрыли не сохранением — Rust забывает его вместе с паролем формы.
+    if (offer) ax.send({ cmd: 'password_offer_dismiss', id: offer.id });
     if (isOpen()) { popup.classList.remove('on'); ax.setOverlay('pwp', false); }
     offer = null;
     fill = null;
+    spot = '';
+    disarm();
     popup.replaceChildren();
   }
   function masterFields(configured) {
     return `<label class="pw-field">Мастер-пароль<input id="pwpMaster" type="password" maxlength="1024" autocomplete="off"></label>
       ${configured ? '' : '<label class="pw-field">Ещё раз<input id="pwpConfirmation" type="password" maxlength="1024" autocomplete="off"></label><small>Не меньше 8 символов. Без мастер-пароля записи не восстановить.</small>'}`;
   }
+  // Что написано в предложении: меняется — окошко рисуется заново и снова ждёт.
+  function offerLook(o) {
+    const who = o.username || 'Без логина';
+    if (!o.configured) return { title: 'Сохранить пароль?', sub: `${host(o.origin)} · ${who}`, button: 'Создать хранилище и сохранить' };
+    if (o.update === true) return { title: `Обновить пароль для ${who}?`, sub: host(o.origin), button: 'Обновить' };
+    if (o.update === false) return { title: 'Сохранить пароль?', sub: `${host(o.origin)} · ${who}`, button: 'Сохранить' };
+    // Хранилище заблокировано: есть ли там этот логин, не знаем.
+    return { title: 'Сохранить или обновить пароль?', sub: `${host(o.origin)} · ${who}`, button: 'Сохранить' };
+  }
+  const offerKey = o => JSON.stringify([offerLook(o), o.unlocked]);
   function renderPopup() {
     if (offer) {
-      popup.innerHTML = `<div class="trp-head"><span class="trp-ic">${icon('lock')}</span><span class="trp-t"><b>Сохранить пароль?</b><small>${esc(host(offer.origin))} · ${esc(offer.username || 'Без логина')}</small></span><button class="ib sm" data-pwp="dismiss" title="Не сейчас">${icon('x')}</button></div>
-        <div class="pwp-body">${offer.unlocked ? `<label class="pw-field">Контейнер<select id="pwpContainer">${containers.map(c => `<option value="${esc(c.id)}" ${c.id === selected ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>` : masterFields(offer.configured)}
+      const look = offerLook(offer);
+      // Обновление меняет найденную запись в её контейнере — выбирать нечего.
+      const body = !offer.unlocked ? masterFields(offer.configured)
+        : offer.update === true ? ''
+        : `<label class="pw-field">Контейнер<select id="pwpContainer">${containers.map(c => `<option value="${esc(c.id)}" ${c.id === selected ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>`;
+      popup.innerHTML = `<div class="trp-head"><span class="trp-ic">${icon('lock')}</span><span class="trp-t"><b>${esc(look.title)}</b><small>${esc(look.sub)}</small></span><button class="ib sm" data-pwp="dismiss" title="Не сейчас">${icon('x')}</button></div>
+        <div class="pwp-body">${body}
         ${offer.error ? `<small class="pw-error">${esc(offer.error)}</small>` : ''}
-        <div class="pw-actions"><button class="btn ghost" data-pwp="dismiss">Не сейчас</button><button class="btn primary" data-pwp="save">${offer.configured ? 'Сохранить' : 'Создать хранилище и сохранить'}</button></div></div>`;
+        <div class="pw-actions"><button class="btn ghost" data-pwp="dismiss">Не сейчас</button><button class="btn primary" data-pwp="save">${esc(look.button)}</button></div></div>`;
+    } else if (fill && fill.anchor && !fill.status.unlocked) {
+      // У поля страницы — только подсказка без полей ввода.
+      popup.innerHTML = `<div class="trp-head"><span class="trp-ic">${icon('lock')}</span><span class="trp-t"><b>Хранилище паролей заблокировано</b><small>Пароли для ${esc(host(fill.origin))} появятся после разблокировки</small></span><button class="ib sm" data-pwp="close" title="Закрыть">${icon('x')}</button></div>
+        <div class="pwp-body"><div class="pw-actions"><span class="grow"></span><button class="btn primary" data-pwp="to-bar">Разблокировать</button></div></div>`;
     } else if (fill) {
+      const locked = !fill.status.unlocked;
       popup.innerHTML = `<div class="trp-head"><span class="trp-ic">${icon('lock')}</span><span class="trp-t"><b>Пароли для ${esc(host(fill.origin))}</b><small>Автозаполнение только после выбора записи</small></span><button class="ib sm" data-pwp="close" title="Закрыть">${icon('x')}</button></div>
-        <div class="pwp-body">${!fill.status.unlocked ? masterFields(fill.status.configured) : ''}
+        <div class="pwp-body">${locked ? masterFields(fill.status.configured) : ''}
         ${fill.error ? `<small class="pw-error">${esc(fill.error)}</small>` : ''}
-        ${fill.status.unlocked ? (fill.entries.length ? fill.entries.map(e => `<button class="pwp-entry" data-pwp-fill="${esc(e.id)}" data-container="${esc(e.container)}">${icon('key')}<span><b>${esc(e.username || 'Без логина')}</b><small>${esc(containerName(e.container))}</small></span>${icon('fwd')}</button>`).join('') : '<div class="pwp-empty">Для этого сайта записей нет</div>') : ''}
+        ${!locked ? (fill.entries.length ? fill.entries.map(e => `<button class="pwp-entry" data-pwp-fill="${esc(e.id)}" data-container="${esc(e.container)}">${icon('key')}<span><b>${esc(e.username || 'Без логина')}</b><small>${esc(containerName(e.container))}</small></span>${icon('fwd')}</button>`).join('') : '<div class="pwp-empty">Для этого сайта записей нет</div>') : ''}
         <div class="pw-actions"><button class="lnk" data-pwp="manage">Управление паролями</button><span class="grow"></span>
-          ${!fill.status.unlocked ? `<button class="btn primary" data-pwp="unlock">${fill.status.configured ? 'Разблокировать' : 'Создать хранилище'}</button>` : ''}</div></div>`;
+          ${locked ? `<button class="btn primary" data-pwp="unlock">${fill.status.configured ? 'Разблокировать' : 'Создать хранилище'}</button>` : ''}</div></div>`;
     }
     if (isOpen()) place();
   }
@@ -347,7 +411,8 @@ function createPasswords(ax) {
   popup.addEventListener('submit', e => { e.preventDefault(); });
   popup.addEventListener('click', e => {
     const b = e.target.closest('button');
-    if (!b) return;
+    // Кнопки окошка, которое вызвала страница, ещё не ожили (см. ARM_MS).
+    if (!b || !armed()) return;
     if (b.dataset.pwpFill && fill) {
       ax.send({ cmd: 'password_fill_apply', id: fill.id, container: b.dataset.container, entry: b.dataset.pwpFill });
       close();
@@ -355,14 +420,21 @@ function createPasswords(ax) {
     }
     switch (b.dataset.pwp) {
       case 'close': close(); break;
-      case 'dismiss': if (offer) ax.send({ cmd: 'password_offer_dismiss', id: offer.id }); close(); break;
+      case 'dismiss': close(); break;
       case 'save': if (offer) {
         const master = $('#pwpMaster', popup)?.value;
         const confirmation = $('#pwpConfirmation', popup)?.value;
         ax.send({ cmd: 'password_offer_save', id: offer.id, container: $('#pwpContainer', popup)?.value || null, master: master ?? null, confirmation: confirmation ?? null });
         clearMasterInputs();
       } break;
-      case 'unlock': if (fill) {
+      case 'to-bar': if (fill) {
+        // Форма мастер-пароля — у кнопки паролей на панели, а не там, куда указала страница.
+        fill.anchor = null;
+        renderPopup();
+        disarm();
+        $('#pwpMaster', popup)?.focus();
+      } break;
+      case 'unlock': if (fill && !fill.anchor) {
         const master = $('#pwpMaster', popup)?.value || '';
         const confirmation = $('#pwpConfirmation', popup)?.value || '';
         ax.send({ cmd: 'password_fill_unlock', id: fill.id, master, confirmation });
@@ -372,10 +444,17 @@ function createPasswords(ax) {
     }
   });
   document.addEventListener('mousedown', e => {
-    if (isOpen() && !e.target.closest('#pwp') && !e.target.closest('#pwBtn')) close();
+    if (!isOpen() || e.target.closest('#pwp') || e.target.closest('#pwBtn')) return;
+    // Предложение сохранить щелчок мимо закрывает, только когда оно уже ожило: щелчок,
+    // начатый ради страницы, не должен его отклонить.
+    if (offer && !armed()) return;
+    close();
   }, true);
   document.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && isOpen()) { e.preventDefault(); e.stopImmediatePropagation(); close(); }
+    if (e.key !== 'Escape' || !isOpen()) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (!offer || armed()) close();
   }, true);
   button.addEventListener('click', () => {
     if (isOpen()) { close(); return; }
@@ -385,20 +464,41 @@ function createPasswords(ax) {
   addEventListener('resize', () => { if (isOpen()) place(); });
 
   function onOffer(m) {
-    offer = { id: m.id, tab: m.tab, origin: m.origin, username: m.username, configured: !!m.configured, unlocked: !!m.unlocked, error: '' };
+    // Только для открытой вкладки и только одно на экране: новое не заменяет то, что
+    // человек уже видит (Rust такого и не шлёт — это на всякий случай).
+    if (ax.activeTab()?.id !== m.tab || (offer && offer.id !== m.id)) {
+      ax.send({ cmd: 'password_offer_dismiss', id: m.id });
+      return;
+    }
+    const next = { id: m.id, tab: m.tab, origin: String(m.origin || ''), username: String(m.username || ''), configured: !!m.configured, unlocked: !!m.unlocked, update: typeof m.update === 'boolean' ? m.update : null, error: '' };
+    if (offer) {
+      // Повторный вход с тем же логином: на экране меняется разве что надпись.
+      next.error = offer.error;
+      const changed = offerKey(next) !== offerKey(offer);
+      offer = next;
+      if (changed) {
+        const kept = ['#pwpMaster', '#pwpConfirmation', '#pwpContainer'].map(s => [s, $(s, popup)?.value]);
+        renderPopup();
+        kept.forEach(([s, v]) => { const input = $(s, popup); if (input && v != null) input.value = v; });
+        arm();
+      }
+      return;
+    }
+    offer = next;
     fill = null;
-    open();
+    open(true);
   }
   function onOfferDone(m) {
     if (!offer || offer.id !== m.id) return;
     if (m.error) { offer.error = m.error; renderPopup(); }
-    else close();
+    else { offer = null; close(); }
   }
   function onOffersClear(m) {
-    if (offer && Array.isArray(m.ids) && m.ids.includes(offer.id)) close();
+    if (offer && Array.isArray(m.ids) && m.ids.includes(offer.id)) { offer = null; close(); }
   }
   function onField(m) {
-    if (ax.activeTab()?.id !== m.id || isOpen()) return;
+    // Не поверх другого окошка браузера: иначе страница могла бы подменить его своим.
+    if (ax.activeTab()?.id !== m.id || isOpen() || ax.overlayOpen()) return;
     if (!status.configured) {
       ax.toast('Сохраните или импортируйте логин в Настройки → Пароли');
       return;
@@ -408,14 +508,16 @@ function createPasswords(ax) {
       ax.toast(`Нет сохранённых логинов для ${host(m.origin)}`);
       return;
     }
-    fill = { id: m.id, origin: m.origin, status, entries: matches, anchor: m };
-    open();
+    const x = Number(m.x), y = Number(m.y);
+    if (!(x >= 0 && x <= 1 && y >= 0 && y <= 1)) return;
+    fill = { id: m.id, origin: m.origin, status: { ...status }, entries: matches, error: '', anchor: { x, y } };
+    open(true);
   }
   function onFillPanel(m) {
-    const anchor = fill?.id === m.id && fill.origin === m.origin ? fill.anchor : null;
-    fill = { id: m.id, origin: m.origin, status: m.status, entries: Array.isArray(m.entries) ? m.entries : [], error: m.error || '', anchor };
-    offer = null;
-    open();
+    // Ответ на кнопку паролей или на разблокировку в её окошке — у кнопки на панели.
+    if (offer) return;
+    fill = { id: m.id, origin: m.origin, status: m.status, entries: Array.isArray(m.entries) ? m.entries : [], error: m.error || '', anchor: null };
+    open(false);
   }
   function render(t) {
     button.hidden = !ax.isPage(t) || !!t.sleeping;

@@ -230,8 +230,6 @@ fn tab_builder<'a>(
         .with_initialization_script_for_main_only(super::volume::PAGE_SCRIPT, false)
         // Что играет и кнопки для островка — только главный фрейм (см. `media`).
         .with_initialization_script_for_main_only(super::media::PAGE_SCRIPT, true)
-        // Отправленная форма входа — только главный фрейм и только в одну сторону.
-        .with_initialization_script_for_main_only(super::passwords::PAGE_SCRIPT, true)
         // Скрытие рекламы — во всех фреймах (Windows; на Linux скрипт пустой).
         .with_initialization_script_for_main_only(crate::adblock::PAGE_SCRIPT, false)
         .with_navigation_handler(move |url| {
@@ -280,6 +278,13 @@ fn tab_builder<'a>(
             }
             NewWindowResponse::Deny
         });
+    // Отправленная форма входа и щелчок по полю — в одну сторону. WebView2 ставит
+    // скрипты во все фреймы, сколько ни проси «только главный»: во фрейме password.js
+    // выходит сам, а сообщения фреймов до менеджера паролей и не доходят (см.
+    // `passwords`). На Linux скрипт ставит `passwords::install` в изолированный мир.
+    #[cfg(windows)]
+    let builder =
+        builder.with_initialization_script_for_main_only(super::passwords::PAGE_SCRIPT, true);
     let builder = styled(builder, spec.look);
     downloads::attach(builder, events, spec.private)
 }
@@ -294,7 +299,7 @@ fn finish_tab(webview: &WebView, events: &EventLoopProxy<UserEvent>, spec: TabSp
     super::external::install(webview, id, events.clone());
     super::permissions::install(webview, id, events.clone());
     super::page_menu::install(webview, id, events.clone());
-    super::passwords::install(webview, id, events);
+    super::passwords::install(webview, id, spec.private, events);
     super::tracking::install(webview, id, events.clone());
     super::fullscreen::install(webview, super::fullscreen::Owner::Tab(id), events.clone());
     downloads::install(webview, Some(id), events.clone());
@@ -317,8 +322,9 @@ fn finish_tab(webview: &WebView, events: &EventLoopProxy<UserEvent>, spec: TabSp
 }
 
 /// Обычное автозаполнение адресов оставляем движку, а пароли — только своему
-/// зашифрованному менеджеру: иначе появились бы два независимых хранилища.
-/// В окне инкогнито автозаполнение адресов тоже выключено: там ничего не сохраняется.
+/// зашифрованному менеджеру: иначе появились бы два независимых хранилища. Сохранение
+/// паролей WebView2 выключено везде, в том числе во вкладках инкогнито; там же
+/// выключено и автозаполнение адресов: в инкогнито ничего не сохраняется.
 #[cfg(windows)]
 pub fn enable_autofill(webview: &WebView, on: bool) {
     use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings4;

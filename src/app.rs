@@ -552,16 +552,7 @@ impl App {
             UserEvent::Passwords(event) => self.password_event(event),
             UserEvent::PasswordSubmit(submission) => self.password_submit(submission),
             UserEvent::PasswordField { tab, origin, x, y } => {
-                if self.active() == Some(tab)
-                    && self.live_password_origin(tab).ok().as_deref() == Some(&origin)
-                {
-                    self.send(&ToUi::PasswordField {
-                        id: tab,
-                        origin,
-                        x,
-                        y,
-                    });
-                }
+                self.password_field(tab, origin, x, y)
             }
             UserEvent::Permission(request) => self.on_permission(request),
             UserEvent::PermissionsSaved(saved) => self.on_permissions_saved(saved),
@@ -825,6 +816,7 @@ impl App {
                 container,
                 entry,
             } => self.password_fill_apply(id, container, entry),
+            UiCmd::PasswordCopy { text } => self.password_copy(text),
             #[cfg(windows)]
             UiCmd::ExtensionsList => self.run_extensions(extensions::Action::List),
             #[cfg(windows)]
@@ -1548,6 +1540,7 @@ impl App {
         self.enter(win);
         let was_active = self.tabs.is_active(id);
         self.permissions_tab_gone(id);
+        self.passwords_tab_gone(id);
         crate::adblock::forget(id);
         // Закрытые настройки, история, диспетчер задач и загрузки возвращают туда,
         // откуда их открыли.

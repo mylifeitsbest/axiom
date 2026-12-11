@@ -736,6 +736,18 @@ impl PasswordStore {
         self.last_used = Some((Instant::now(), SystemTime::now()));
     }
 
+    /// Чтение, которое не продлевает автоблокировку. Так проверяется, сохранён ли
+    /// уже логин из формы страницы: иначе сайт, отправляя форму раз за разом,
+    /// держал бы хранилище открытым.
+    pub fn without_touch<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> T {
+        let last_used = self.last_used;
+        let result = read(self);
+        if self.root_key.is_some() {
+            self.last_used = last_used;
+        }
+        result
+    }
+
     fn container_index(&self, id: &str) -> Result<usize> {
         self.containers
             .iter()
@@ -1614,6 +1626,32 @@ mod tests {
         assert_eq!(entry.note, "\u{1}".repeat(MAX_NOTE));
         assert_eq!(store.list(None, "").unwrap().len(), 1);
         assert_eq!(store.status().damaged, 0);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn page_checks_do_not_extend_auto_lock() {
+        let root = root("untouched");
+        let mut store = PasswordStore::new(&root.join("profile"));
+        store.create("correct horse").unwrap();
+        let container = store.containers().unwrap()[0].id.clone();
+        let saved = store
+            .save(draft(&container, "https://example.com", "alice", "secret"))
+            .unwrap();
+        let long_ago = Some((
+            Instant::now() - Duration::from_secs(60),
+            SystemTime::now() - Duration::from_secs(60),
+        ));
+        store.last_used = long_ago;
+        store.without_touch(|store| {
+            let found = store.list_for_origin("https://example.com").unwrap();
+            assert_eq!(found.len(), 1);
+            store.get(&container, &saved.id).unwrap();
+        });
+        assert_eq!(store.last_used, long_ago);
+        // Обычное чтение по просьбе человека автоблокировку откладывает.
+        store.get(&container, &saved.id).unwrap();
+        assert_ne!(store.last_used, long_ago);
         let _ = fs::remove_dir_all(root);
     }
 

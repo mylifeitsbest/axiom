@@ -554,7 +554,7 @@ fn run(store: PasswordStore, rx: mpsc::Receiver<Command>, events: EventLoopProxy
                 emit(&events, Event::Fill { tab, result });
             }
             Command::OfferCheck { offer } => {
-                let existing = find_existing(&mut store, &offer.draft);
+                let existing = store.without_touch(|store| find_existing(store, &offer.draft));
                 emit(&events, Event::OfferChecked { offer, existing });
             }
             Command::OfferSave {
@@ -1220,6 +1220,8 @@ mod tests {
                 configured: true,
                 unlocked: true,
                 auto_lock_minutes: 15,
+                damaged: 0,
+                unreadable: 0,
             },
             offers: HashMap::new(),
             next_offer: 1,

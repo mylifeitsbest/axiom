@@ -1624,18 +1624,220 @@ fn tie_to_axiom(_child: &Child) {}
 
 /// Сколько журнала читать, чтобы найти строки WARP.
 const LOG_READ: u64 = 1024 * 1024;
-/// Больше строк в буфер обмена не кладём: в чат влезет, и последние запуски видны.
-const LOG_LINES: usize = 400;
+/// Больше в буфер обмена не кладём: в чат влезет, и последние запуски видны.
+const COPY_BUDGET: usize = 40 * 1024;
+/// Журнал WARP в «Сообщить о проблеме»: отчёт целиком — до 64 КБ, остальное — общий журнал.
+const REPORT_BUDGET: usize = 16 * 1024;
+/// В «Сообщить о проблеме» журнал WARP идёт, если WARP включали за эти дни
+/// (или он включён сейчас, или не поставился).
+const REPORT_RECENT: u64 = 3 * 24 * 60 * 60;
+/// Строки usque, которые ничего не говорят о том, почему WARP не подключается.
+const NOISE: &[&str] = &[
+    "warp: Hint: l4-socks",
+    "warp: HTTP/2 mode enabled",
+    "warp: SOCKS proxy listening on",
+    "Martian packet dropped",
+];
 
-/// Строки журнала, относящиеся к WARP, — для кнопки «Скопировать журнал WARP».
-/// В начале — сводка: система, версии, настройки, что лежит в `warp/`.
-pub fn log_text(root: &Path, ipv6: bool, state: &str) -> String {
+/// Строки WARP из журнала, без шума usque.
+#[derive(Debug, Default)]
+struct Journal {
+    lines: Vec<String>,
+    /// Где в `lines` началось последнее включение или установка WARP.
+    start: Option<usize>,
+    /// Когда начался запуск Axiom с последней строкой WARP (секунды Unix).
+    run: Option<u64>,
+    /// Последняя строка WARP — в текущем запуске Axiom.
+    current: bool,
+}
+
+impl Journal {
+    /// Строки WARP (`warp:`, `dpi:`, `прокси:`) из журнала. Перед строками каждого
+    /// запуска Axiom — строка «— запуск … —» с его версией и временем (не в виде
+    /// заголовка журнала: это не новый запуск). Неудачные соединения сайтов через
+    /// туннель — одной строкой с числом каждой ошибки, без имён сайтов.
+    fn read(journal: &str) -> Self {
+        let mut out = Self::default();
+        let mut head: Option<&str> = None;
+        let mut run = None;
+        let mut failures: Vec<(String, usize)> = Vec::new();
+        for line in journal.lines().map(str::trim_end) {
+            if let Some(h) = line
+                .strip_prefix("=== Axiom ")
+                .and_then(|l| l.strip_suffix(" ==="))
+            {
+                out.flush(&mut failures);
+                head = Some(h);
+                run = h
+                    .rsplit(" · ")
+                    .next()
+                    .and_then(crate::reports::answers::parse_utc);
+                out.current = false;
+                continue;
+            }
+            let warp = line.starts_with("warp:")
+                || line.starts_with("dpi:")
+                || line.starts_with("прокси:");
+            if !warp || NOISE.iter().any(|n| line.contains(n)) {
+                continue;
+            }
+            let mark = out.lines.len();
+            if let Some(h) = head.take() {
+                out.flush(&mut failures);
+                out.lines.push(format!("— запуск Axiom {h} —"));
+            }
+            out.current = true;
+            out.run = run;
+            if let Some(err) = tunnel_failure(line) {
+                match failures.iter_mut().find(|(e, _)| *e == err) {
+                    Some((_, n)) => *n += 1,
+                    None => failures.push((err, 1)),
+                }
+                continue;
+            }
+            out.flush(&mut failures);
+            // Включение начинается строкой о DPI-релее, следом — «включаю»: это одно включение.
+            let begins = line.starts_with("warp: DPI-релей")
+                || line.starts_with("warp: установка")
+                || (line.starts_with("warp: включаю")
+                    && !out
+                        .lines
+                        .last()
+                        .is_some_and(|l| l.starts_with("warp: DPI-релей")));
+            if begins {
+                out.start = Some(mark);
+            }
+            out.lines.push(line.to_string());
+        }
+        out.flush(&mut failures);
+        out
+    }
+
+    fn flush(&mut self, failures: &mut Vec<(String, usize)>) {
+        if failures.is_empty() {
+            return;
+        }
+        let total: usize = failures.iter().map(|(_, n)| n).sum();
+        let mut kinds: Vec<String> = failures
+            .iter()
+            .take(3)
+            .map(|(err, n)| format!("{n} × {err}"))
+            .collect();
+        if failures.len() > 3 {
+            kinds.push(format!("и ещё {} видов", failures.len() - 3));
+        }
+        self.lines.push(format!(
+            "warp: соединения сайтов через туннель не открылись ({total}): {}",
+            kinds.join("; ")
+        ));
+        failures.clear();
+    }
+
+    /// WARP включали недавно: в этом запуске Axiom или за [`REPORT_RECENT`].
+    fn recent(&self, now: u64) -> bool {
+        self.current
+            || self
+                .run
+                .is_some_and(|at| now.saturating_sub(at) < REPORT_RECENT)
+    }
+
+    /// Строки не длиннее `budget` байт. Не влезают — начало последнего включения
+    /// WARP (какие имена ответили, каким путём пошёл) и сколько влезет с конца;
+    /// пропущенное — строкой «… пропущено N строк …».
+    fn fit(&self, budget: usize) -> Vec<String> {
+        let size = |lines: &[String]| lines.iter().map(|l| l.len() + 1).sum::<usize>();
+        let lines = &self.lines;
+        if size(lines) <= budget {
+            return lines.clone();
+        }
+        let skipped = |n: usize| format!("… пропущено строк: {n} …");
+        // Сколько строк с конца влезет в `room`, не заходя раньше `floor`.
+        let tail_from = |room: usize, floor: usize| {
+            let mut from = lines.len();
+            let mut used = 0;
+            while from > floor && used + lines[from - 1].len() < room {
+                used += lines[from - 1].len() + 1;
+                from -= 1;
+            }
+            from
+        };
+        let room = budget.saturating_sub(64);
+        let mut out = Vec::new();
+        match self.start {
+            // Последнее включение не влезает целиком — его начало и конец.
+            Some(start) if size(&lines[start..]) > room => {
+                let mut head = start;
+                let mut used = 0;
+                while head < lines.len() && used + lines[head].len() < room / 3 {
+                    used += lines[head].len() + 1;
+                    head += 1;
+                }
+                let from = tail_from(room.saturating_sub(used + 64), head);
+                if start > 0 {
+                    out.push(skipped(start));
+                }
+                out.extend_from_slice(&lines[start..head]);
+                if from > head {
+                    out.push(skipped(from - head));
+                }
+                out.extend_from_slice(&lines[from..]);
+            }
+            _ => {
+                let from = tail_from(room, 0);
+                if from > 0 {
+                    out.push(skipped(from));
+                }
+                out.extend_from_slice(&lines[from..]);
+            }
+        }
+        out
+    }
+}
+
+/// Сайт не открылся через туннель: `warp: SOCKS TCP handle from 127.0.0.1:62327 failed:
+/// dial: lookup x.example on 9.9.9.9:53: no such host` → `dial: lookup <сайт> on
+/// 9.9.9.9:53: no such host`. Имя сайта и его адрес убраны: одинаковые ошибки
+/// складываются, а какие сайты открывали, в журнал WARP не попадает.
+fn tunnel_failure(line: &str) -> Option<String> {
+    let rest = line.strip_prefix("warp: SOCKS ")?;
+    let (_, err) = rest.split_once(" failed: ")?;
+    let mut words = Vec::new();
+    let mut prev = "";
+    for word in err.split(' ') {
+        let (core, colon) = word
+            .strip_suffix(':')
+            .map_or((word, ""), |core| (core, ":"));
+        let shown = if prev == "lookup" {
+            format!("<сайт>{colon}")
+        } else if prev != "on" && is_address(core) {
+            // Адрес DNS-сервера (после «on») оставляем: видно, IPv4 это или IPv6.
+            format!("<адрес>{colon}")
+        } else {
+            word.to_string()
+        };
+        words.push(shown);
+        prev = word;
+    }
+    Some(words.join(" "))
+}
+
+/// `1.2.3.4:443`, `[2606:4700::1]:443`, `172.16.0.2:53212->9.9.9.9:53`.
+fn is_address(word: &str) -> bool {
+    word.bytes().any(|b| b.is_ascii_digit())
+        && word.bytes().any(|b| b == b'.' || b == b':')
+        && word
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() || b".:[]->".contains(&b))
+}
+
+/// Сводка для журнала WARP: система, версии, настройки, что лежит в `warp/`.
+fn summary(root: &Path, ipv6: bool, state: &str) -> String {
     let saved = fs::read_to_string(saved_strategy(root)).unwrap_or_default();
     let path = read_path(root).map_or_else(
         || "—".to_string(),
         |(way, name)| format!("{} {name}", way.key()),
     );
-    let mut out = format!(
+    format!(
         "Журнал WARP · Axiom {} · {} {}\n\
          состояние: {state} · IPv6 через WARP: {} · AXIOM_DPI: {}\n\
          usque {VERSION}: {} · config.json: {} · ciadpi {CIADPI_VERSION}: {} · стратегия: {} · путь: {path}\n\n",
@@ -1666,25 +1868,53 @@ pub fn log_text(root: &Path, ipv6: bool, state: &str) -> String {
         } else {
             saved.trim()
         },
-    );
-    let journal = crate::reports::clean_tail(LOG_READ);
-    let lines: Vec<&str> = journal
-        .lines()
-        .filter(|l| {
-            l.starts_with("warp:")
-                || l.starts_with("dpi:")
-                || l.starts_with("прокси:")
-                || l.starts_with("=== Axiom")
-        })
-        .collect();
+    )
+}
+
+/// Сводка и строки WARP из журнала (очищенные от личного, как в отчёте) не длиннее
+/// `budget`. `None` — `wanted` отказался от них, посмотрев, когда был WARP.
+fn journal_text(
+    root: &Path,
+    ipv6: bool,
+    state: &str,
+    budget: usize,
+    wanted: impl FnOnce(&Journal) -> bool,
+) -> Option<String> {
+    let mut keep = false;
+    // Из мегабайта журнала чистим только отобранные строки.
+    let lines = crate::reports::pick_from_tail(LOG_READ, |raw| {
+        let journal = Journal::read(raw);
+        keep = wanted(&journal);
+        if keep {
+            journal.fit(budget).join("\n")
+        } else {
+            String::new()
+        }
+    });
+    if !keep {
+        return None;
+    }
+    let mut out = summary(root, ipv6, state);
     if lines.is_empty() {
-        out.push_str("(в журнале пока нет строк WARP)\n");
+        out.push_str("(в журнале пока нет строк WARP)");
     }
-    for line in &lines[lines.len().saturating_sub(LOG_LINES)..] {
-        out.push_str(line);
-        out.push('\n');
-    }
-    out
+    out.push_str(&lines);
+    out.push('\n');
+    Some(out)
+}
+
+/// «Скопировать журнал WARP»: сводка и строки WARP из журнала.
+pub fn log_text(root: &Path, ipv6: bool, state: &str) -> String {
+    journal_text(root, ipv6, state, COPY_BUDGET, |_| true).unwrap_or_default()
+}
+
+/// Журнал WARP для «Сообщить о проблеме» (к концу общего журнала): `None`, если WARP
+/// давно не включали. `now` — WARP включён сейчас или не поставился в этом запуске.
+pub fn report_text(root: &Path, ipv6: bool, state: &str, now: bool) -> Option<String> {
+    let at = crate::storage::now_secs();
+    journal_text(root, ipv6, state, REPORT_BUDGET, |journal| {
+        now || journal.recent(at)
+    })
 }
 
 // ---------- работа ----------
@@ -2796,6 +3026,131 @@ b",
         assert!(!cert_error(
             "curl код 35 за 10 с (напрямую): curl: (35) Recv failure: Connection reset by peer"
         ));
+    }
+
+    /// Журнал тестера с 0.7.5 (сокращён): WARP через ciadpi, рукопожатие ушло, ответа нет.
+    const JOURNAL: &str = "\
+=== Axiom 0.7.5 · windows · 2026-12-10 18:21:33 UTC ===
+система: Windows 10 (сборка 19045, 22H2) · WebView2 158.0.4370.61
+блокировка рекламы: списки готовы за 590 мс
+warp: DPI-релей 127.0.0.1:58024 (HTTP/2)
+warp: включаю · Axiom 0.7.5 · windows x86_64 · usque 4.2.1 · IPv6 выкл · обход DPI: ciadpi 0.17.3, стратегия disorder-fake
+warp: запускаю usque: HTTP/2 через ciadpi (disorder-fake), IPv6 выкл
+warp: Hint: l4-socks is faster for TCP-only SOCKS use cases.
+warp: HTTP/2 mode enabled. See github.com
+warp: SOCKS proxy listening on 127.0.0.1:59128
+warp: Establishing MASQUE connection to 162.159.198.2:443
+dpi: cloudflareaccess.com → 127.0.0.1:58025 (ciadpi, ClientHello 1546 Б)
+warp: SOCKS TCP handle from 127.0.0.1:62327 failed: dial: lookup a.example on 9.9.9.9:53: no such host
+warp: SOCKS TCP handle from 127.0.0.1:62328 failed: dial: lookup b.example on 9.9.9.9:53: no such host
+warp: SOCKS TCP handle from 127.0.0.1:62329 failed: connect tcp 1.2.3.4:443: operation timed out
+dpi: cloudflareaccess.com (ciadpi) закрыто через 17.9 с: ↑1.5 КБ ↓0 Б
+warp: выключен
+=== Axiom 0.7.5 · windows · 2026-12-10 19:00:00 UTC ===
+система: Windows 10 (сборка 19045, 22H2) · WebView2 158.0.4370.61
+ссылка без клика: tg:
+";
+
+    #[test]
+    fn journal_keeps_warp_lines_without_noise_and_sites() {
+        let journal = Journal::read(JOURNAL);
+        let text = journal.lines.join("\n");
+        assert_eq!(
+            journal.lines.first().map(String::as_str),
+            Some("— запуск Axiom 0.7.5 · windows · 2026-12-10 18:21:33 UTC —")
+        );
+        assert!(text.contains("warp: включаю · Axiom 0.7.5"));
+        assert!(text.contains("dpi: cloudflareaccess.com (ciadpi) закрыто через 17.9 с"));
+        for gone in [
+            "Hint:",
+            "mode enabled",
+            "listening on",
+            "a.example",
+            "b.example",
+            "1.2.3.4",
+            "блокировка рекламы",
+            "система:",
+            "=== Axiom",
+            "ссылка",
+        ] {
+            assert!(!text.contains(gone), "{gone}: {text}");
+        }
+        assert!(text.contains(
+            "warp: соединения сайтов через туннель не открылись (3): \
+             2 × dial: lookup <сайт> on 9.9.9.9:53: no such host; \
+             1 × connect tcp <адрес>: operation timed out"
+        ));
+        // Сводка — на своём месте, до строки, которая шла после неудач.
+        let summary = text.find("не открылись").unwrap();
+        assert!(summary < text.find("закрыто через").unwrap());
+        // Включение начинается с заголовка запуска; в последнем запуске WARP не было.
+        assert_eq!(journal.start, Some(0));
+        assert!(!journal.current);
+        let at = crate::reports::answers::parse_utc("2026-12-10 18:21:33 UTC").unwrap();
+        assert_eq!(journal.run, Some(at));
+        assert!(journal.recent(at + 3600));
+        assert!(!journal.recent(at + REPORT_RECENT + 1));
+        // WARP в последнем запуске — всегда «недавно».
+        let now = Journal::read(&format!("{JOURNAL}warp: включаю · Axiom 0.7.5\n"));
+        assert!(now.current);
+        assert!(now.recent(at + 30 * 24 * 3600));
+        assert!(
+            Journal::read("=== Axiom 0.7.5 · windows · 2026-12-10 19:00:00 UTC ===\n")
+                .lines
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn tunnel_failures_lose_sites_but_keep_dns() {
+        assert_eq!(
+            tunnel_failure(
+                "warp: SOCKS TCP handle from 127.0.0.1:1 failed: dial: lookup x.example on 2620:fe::9: read udp [2606:4700:110::1]:5353->[2620:fe::9]:53: i/o timeout"
+            )
+            .as_deref(),
+            Some("dial: lookup <сайт> on 2620:fe::9: read udp <адрес>: i/o timeout")
+        );
+        assert_eq!(tunnel_failure("warp: Connected to MASQUE server"), None);
+        assert!(is_address("172.16.0.2:53212->9.9.9.9:53"));
+        assert!(!is_address("timeout"));
+        assert!(!is_address("dead.beef"));
+    }
+
+    #[test]
+    fn long_journal_keeps_start_of_last_run_and_its_end() {
+        let mut raw = String::from("=== Axiom 0.7.6 · windows · 2026-12-11 08:00:00 UTC ===\n");
+        for i in 0..300 {
+            raw.push_str(&format!("warp: старое включение, строка {i}\n"));
+        }
+        raw.push_str("warp: включаю · Axiom 0.7.6 · windows x86_64\n");
+        raw.push_str("warp: имя www.google.com: ответ за 0.12 с\n");
+        for i in 0..2000 {
+            raw.push_str(&format!(
+                "warp: Failed to connect tunnel: попытка {i:04}, Connect \"cloudflareaccess.com\": EOF\n"
+            ));
+        }
+        raw.push_str("warp: последняя строка\n");
+        let journal = Journal::read(&raw);
+        for budget in [REPORT_BUDGET, COPY_BUDGET, 2048] {
+            let lines = journal.fit(budget);
+            let text = lines.join("\n");
+            assert!(text.len() < budget, "{} > {budget}", text.len());
+            assert!(text.contains("warp: имя www.google.com: ответ"), "{budget}");
+            assert!(text.ends_with("warp: последняя строка"));
+            assert!(lines[0].starts_with("… пропущено строк: "), "{}", lines[0]);
+            assert!(text.contains("попытка 1999"));
+            assert!(!text.contains("попытка 0500,"));
+            assert!(
+                lines
+                    .iter()
+                    .filter(|l| l.starts_with("… пропущено"))
+                    .count()
+                    == 2
+            );
+        }
+        // Влезает целиком — как есть.
+        let short = Journal::read(JOURNAL);
+        assert_eq!(short.fit(REPORT_BUDGET), short.lines);
     }
 }
 

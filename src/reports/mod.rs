@@ -348,23 +348,36 @@ pub fn set_auto(on: bool) {
     }
 }
 
-/// Конец журнала, очищенный от личного (как в отчёте), — для «Скопировать
-/// журнал WARP». Пусто, пока отчёты не запущены.
-pub fn clean_tail(max: u64) -> String {
-    STATE.get().map_or_else(String::new, |state| {
-        state.private.scrub(&journal::tail(&state.root, max))
-    })
+/// Конец журнала (`max` байт) отдаёт `pick`, а то, что тот из него отобрал, очищается
+/// от личного, как в отчёте, — для журнала WARP: чистить сотню строк дешевле, чем
+/// мегабайт. Отчёты не запущены — `pick` получает пустой журнал.
+pub fn pick_from_tail(max: u64, pick: impl FnOnce(&str) -> String) -> String {
+    match STATE.get() {
+        Some(state) => state.private.scrub(&pick(&journal::tail(&state.root, max))),
+        None => pick(""),
+    }
 }
 
-/// Сколько байт журнала уйдёт с «Сообщить о проблеме» (после очистки).
-pub fn log_size() -> usize {
+/// Журнал для «Сообщить о проблеме»: конец общего, а `extra` (журнал WARP) — после
+/// него. Не влезет в отчёт — отрезается начало общего журнала, а `extra` остаётся.
+fn user_log(root: &Path, extra: Option<&str>) -> String {
+    let mut log = journal::tail(root, READ_LOG);
+    if let Some(extra) = extra.filter(|e| !e.trim().is_empty()) {
+        log.push_str("\n\n");
+        log.push_str(extra);
+    }
+    log
+}
+
+/// Сколько байт журнала уйдёт с «Сообщить о проблеме» (после очистки), вместе с `extra`.
+pub fn log_size(extra: Option<&str>) -> usize {
     STATE.get().map_or(0, |state| {
         let mut report = Report {
             kind: Kind::User,
             version: crate::update::current_string().into(),
             os: os_name().into(),
             text: state.about.clone(),
-            log: journal::tail(&state.root, READ_LOG),
+            log: user_log(&state.root, extra),
             token: None,
             files: Vec::new(),
         };
@@ -391,11 +404,13 @@ pub fn detach(slot: usize) {
 }
 
 /// «Сообщить о проблеме»: отправить сейчас в фоне; без связи — сохранить на потом.
+/// `extra` — что приложить к журналу в конце (журнал WARP); без журнала не уходит.
 /// `files` — места выбранных файлов и их имена. Итог приходит событием
 /// `UserEvent::Reported`.
 pub fn send_user(
     text: &str,
     with_log: bool,
+    extra: Option<&str>,
     files: &[(usize, String)],
     events: EventLoopProxy<UserEvent>,
 ) {
@@ -417,7 +432,7 @@ pub fn send_user(
         os: os_name().into(),
         text: format!("{}\n\n{}", state.about, text.trim()),
         log: if with_log {
-            journal::tail(&state.root, READ_LOG)
+            user_log(&state.root, extra)
         } else {
             String::new()
         },

@@ -22,6 +22,7 @@ function createWarp(ax) {
 
   // ---------- кнопка ----------
   function renderBtn() {
+    track();
     const s = V.state;
     const on = V.ready && V.on && s !== 'restart';
     btn.hidden = !custom() && !V.on && !ax.btnKept();
@@ -104,7 +105,30 @@ function createWarp(ax) {
     down: ['Прокси не подключается', 'Страницы не откроются, пока он не подключится — или выключите его'],
     // У WARP: Cloudflare молчит. Чаще всего его режет провайдер или другая VPN-программа.
     downWarp: ['WARP не подключается', 'Cloudflare не отвечает: WARP может блокировать провайдер или другая VPN-программа (Clash и т. п.). Пока он не подключится, страницы не откроются — или выключите его'],
+    // Первая попытка не вышла: Axiom сам перебирает имена и обходы DPI, на это уходит
+    // до минуты-двух. По отчётам тестеров WARP выключали через несколько секунд, не дождавшись.
+    searchWarp: ['Ищу путь к WARP', 'Прямой путь к Cloudflare не сработал — пробую другие имена и обходы блокировки по очереди, обычно хватает минуты-двух. Пока ищу, страницы не откроются'],
   };
+  // Столько ищет путь — пора сказать, что делать.
+  const STUCK = 150000;
+  const stuckWarp = (min) => ['WARP не подключается', `Пробую уже ${min} мин. Нажмите «Сообщить о проблеме» — журнал WARP приложится к сообщению сам. Мешать может и другая VPN-программа (Clash и т. п.). Чтобы страницы открывались, выключите WARP`];
+  // С какого момента включённый WARP не подключается и была ли уже неудача.
+  let tryingSince = 0;
+  let failedOnce = false;
+  function track() {
+    const trying = V.ready && V.on && !custom() && (V.state === 'connecting' || V.state === 'down');
+    if (!trying) { tryingSince = 0; failedOnce = false; return; }
+    if (!tryingSince) tryingSince = performance.now();
+    if (V.state === 'down') failedOnce = true;
+  }
+  function warpHead(s) {
+    if (custom()) return null;
+    const trying = tryingSince && (s === 'connecting' || s === 'down');
+    const ms = performance.now() - tryingSince;
+    if (trying && ms >= STUCK) return stuckWarp(Math.floor(ms / 60000));
+    if (trying && failedOnce) return HEAD.searchWarp;
+    return s === 'down' ? HEAD.downWarp : null;
+  }
   // Шаги установки: что видно в списке и что сейчас происходит (подзаголовок).
   const STEPS = [
     ['download', 'Скачать клиент WARP', 'Скачиваю клиент WARP с GitHub — 5 МБ'],
@@ -152,7 +176,7 @@ function createWarp(ax) {
     const now = curStep();
     if (now && now !== 'cancel' && now !== stepKey) { stepKey = now; stepAt = performance.now(); }
     if (!now) stepKey = '';
-    const [title, sub] = (s === 'down' && !custom() ? HEAD.downWarp : HEAD[s]) || HEAD.off;
+    const [title, sub] = warpHead(s) || HEAD[s] || HEAD.off;
     const busy = s === 'installing' || s === 'restarting';
     const subText = now === 'cancel' ? 'Останавливаю установку…'
       : busy ? (STEPS.find(([k]) => k === now) || STEPS[0])[2]

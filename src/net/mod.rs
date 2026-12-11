@@ -460,6 +460,14 @@ impl TabProxy {
         warp::log_text(&self.root, self.ipv6, self.view().state)
     }
 
+    /// Журнал WARP для «Сообщить о проблеме»: если WARP включён сейчас, не поставился
+    /// в этом запуске или его включали за последние дни. Иначе — `None`.
+    pub fn warp_report(&self) -> Option<String> {
+        let now = (matches!(self.source, Source::Warp) && self.on)
+            || matches!(self.setup, Setup::Failed(_));
+        warp::report_text(&self.root, self.ipv6, self.view().state, now)
+    }
+
     /// Окошко кнопки: «Включить» — поставить WARP.
     pub fn begin_setup(&mut self) {
         if !matches!(self.source, Source::Absent)

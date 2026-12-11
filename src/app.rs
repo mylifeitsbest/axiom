@@ -900,14 +900,20 @@ impl App {
             UiCmd::Zoom { step } => self.zoom_from_bubble(step),
             UiCmd::ZoomBubble { rect, radius } => self.set_zoom_bubble(rect, radius),
             UiCmd::PopupHoles { holes } => self.set_popup_holes(holes),
-            UiCmd::ReportInfo => self.send(&ToUi::ReportInfo {
-                log: crate::reports::log_size(),
-            }),
+            UiCmd::ReportInfo => {
+                let warp = self.net.warp_report();
+                self.send(&ToUi::ReportInfo {
+                    log: crate::reports::log_size(warp.as_deref()),
+                    warp: warp.is_some(),
+                });
+            }
             // Человек сам нажал «Отправить»: уходит и при выключенных автоматических отчётах.
+            // Журнал WARP — к журналу, если WARP включали недавно.
             UiCmd::Report { text, log, files } => {
                 let files: Vec<(usize, String)> =
                     files.into_iter().map(|f| (f.slot, f.name)).collect();
-                crate::reports::send_user(&text, log, &files, self.events.clone());
+                let warp = if log { self.net.warp_report() } else { None };
+                crate::reports::send_user(&text, log, warp.as_deref(), &files, self.events.clone());
             }
             UiCmd::AnswersSeen { ids } => crate::reports::answers::seen(&ids),
             UiCmd::ReportFile { slot, offset, data } => {

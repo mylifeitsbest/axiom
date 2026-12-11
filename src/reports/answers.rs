@@ -529,7 +529,7 @@ fn fp_hash(salt: &str, preimage: &str) -> String {
 }
 
 /// `2026-11-26 18:39:13 UTC` или `2026-11-26T18:39:13Z` → секунды Unix.
-fn parse_utc(s: &str) -> Option<u64> {
+pub(crate) fn parse_utc(s: &str) -> Option<u64> {
     let n: Vec<u64> = s
         .split(|c: char| !c.is_ascii_digit())
         .filter(|p| !p.is_empty())

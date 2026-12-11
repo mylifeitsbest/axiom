@@ -75,6 +75,9 @@ pub enum UserEvent {
         id: TabId,
         playing: bool,
     },
+    /// Вкладка замолчала [`crate::tabs::sound::HOLD`] назад: погасить значок звука,
+    /// если звук так и не вернулся.
+    TabQuiet(TabId),
     /// Страница ответила, что играет (`tabs::media::QUERY`), — для островка.
     TabMedia {
         id: TabId,

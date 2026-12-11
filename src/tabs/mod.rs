@@ -16,6 +16,7 @@ pub mod popups;
 pub mod script;
 pub mod sleep;
 pub mod snapshot;
+pub mod sound;
 pub mod tools;
 pub mod tracking;
 pub mod volume;
@@ -78,8 +79,8 @@ pub struct Tab {
     pub waking: Option<Instant>,
     /// Звук вкладки выключен. Переживает усыпление: новый webview получает его снова.
     pub muted: bool,
-    /// Страница сейчас играет звук (по событию движка).
-    pub audible: bool,
+    /// Страница играет звук: значок динамика на вкладке (с выдержкой на паузы, см. `sound`).
+    pub sound: sound::Sound,
     /// Громкость вкладки, 0–100 % (см. `volume`). Переживает усыпление, перезапуск
     /// и Ctrl+Shift+T; новая страница во вкладке получает её снова.
     pub volume: u8,
@@ -321,7 +322,7 @@ impl TabStore {
             loaded: false,
             waking: None,
             muted: false,
-            audible: false,
+            sound: sound::Sound::default(),
             volume: volume::FULL,
             zoom: 1.0,
         };

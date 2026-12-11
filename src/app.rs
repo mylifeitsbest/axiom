@@ -438,6 +438,7 @@ impl App {
                 self.add_page_tab(url, ai, from, background);
             }
             UserEvent::TabAudio { id, playing } => self.on_tab_audio(id, playing),
+            UserEvent::TabQuiet(id) => self.on_tab_quiet(id),
             UserEvent::TabZoom(id, event) => self.on_tab_zoom(id, event),
             UserEvent::TabMedia { id, raw } => self.send(&ToUi::Media {
                 id,
@@ -1210,7 +1211,7 @@ impl App {
             tab.waking = None;
             tab.zoom = zoom;
             // Звук прежней страницы до усыпления к новой не относится.
-            tab.audible = false;
+            tab.sound = Default::default();
         }
         if waking {
             self.begin_waking(id);
@@ -2502,6 +2503,9 @@ impl App {
                 t.webview
                     .as_ref()
                     .is_some_and(|w| !tab_webview::is_playing_audio(w))
+                    // Движок «молчит» и в паузе между фразами: вкладку, у которой горит
+                    // значок звука, тоже не усыпляем (см. `tabs::sound`).
+                    && !(tab_webview::AUDIO_KEEPS_AWAKE && t.sound.on())
             })
             .map(|t| (t.last_active, t.id))
             .collect()
@@ -2769,7 +2773,7 @@ impl App {
                     no_sleep: t.no_sleep,
                     site_no_sleep: sleep::site_kept(&self.settings.no_sleep_sites, &t.url),
                     // У спящей вкладки звука нет, но выключенный звук она помнит.
-                    audible: t.audible && t.webview.is_some(),
+                    audible: t.sound.on() && t.webview.is_some(),
                     muted: t.muted,
                     volume: t.volume,
                     zoom: crate::tabs::zoom::percent(t.zoom),

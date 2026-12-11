@@ -13,7 +13,9 @@ use crate::{
     events::UserEvent,
     ipc::ToUi,
     tabs::{
-        Tab, TabId, links, media, mini, omnibox, script, tools, volume, webview as tab_webview,
+        Tab, TabId, links, media, mini, omnibox, script,
+        sound::{self, Heard},
+        tools, volume, webview as tab_webview,
         zoom::Zoom,
     },
     ui::hotkeys::Hotkey,
@@ -217,14 +219,33 @@ impl App {
         let Some(tab) = self.tabs.get_mut(id).filter(|t| t.webview.is_some()) else {
             return;
         };
-        if tab.audible != playing {
-            tab.audible = playing;
-            self.push_state();
+        match tab.sound.heard(playing, Instant::now()) {
+            Heard::Lit => self.push_state(),
+            // Значок гаснет, только если тишина продлится (паузы в видео, см. `tabs::sound`).
+            Heard::Quiet => {
+                let events = self.events.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(sound::HOLD);
+                    let _ = events.send_event(UserEvent::TabQuiet(id));
+                });
+            }
+            Heard::Same => {}
         }
         // Звук выводит процесс WebView2: в микшере Windows он должен зваться Axiom.
         #[cfg(windows)]
         if playing {
             crate::system::mixer::label_soon();
+        }
+    }
+
+    /// Выдержка после тишины прошла (см. `on_tab_audio`): гасим значок, если вкладка
+    /// так и молчит.
+    pub(super) fn on_tab_quiet(&mut self, id: TabId) {
+        let Some(tab) = self.tabs.get_mut(id) else {
+            return;
+        };
+        if tab.sound.settle(Instant::now()) {
+            self.push_state();
         }
     }
 

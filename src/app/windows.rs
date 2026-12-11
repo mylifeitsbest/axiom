@@ -179,6 +179,7 @@ impl App {
             | UserEvent::PageMenu(id, _)
             | UserEvent::TabLoad { id, .. }
             | UserEvent::TabAudio { id, .. }
+            | UserEvent::TabQuiet(id)
             | UserEvent::TabMedia { id, .. }
             | UserEvent::MiniReady { id, .. }
             | UserEvent::MiniShown { id, .. }

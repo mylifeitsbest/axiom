@@ -733,6 +733,10 @@ pub fn set_low_memory(webview: &WebView) {
 #[cfg(not(windows))]
 pub fn set_low_memory(_webview: &WebView) {}
 
+/// Звук держит вкладку от усыпления только на Windows (см. [`is_playing_audio`]);
+/// в WebKitGTK усыпление на звук не смотрит (см. `volume::ZERO_IS_MUTE`).
+pub const AUDIO_KEEPS_AWAKE: bool = cfg!(windows);
+
 /// Вкладку, которая играет звук, не усыпляем (музыка, звонки).
 #[cfg(windows)]
 pub fn is_playing_audio(webview: &WebView) -> bool {

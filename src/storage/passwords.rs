@@ -4,12 +4,17 @@
 //! через Argon2id открывает случайный корневой ключ, тот — независимые ключи
 //! контейнеров, а ключами контейнеров зашифрованы отдельные файлы записей.
 //! Ни один метод этого модуля не делает сетевых запросов.
+//!
+//! Испорченный файл контейнера или записи не закрывает всё хранилище: его
+//! откладываем рядом с расширением `.bad`, остальное читается как обычно.
+//! Строго только с корневым ключом (`vault.json`): без него не открыть ничего.
 
 use std::{
     fs,
-    io::Read,
+    io::{self, Read},
+    ops::RangeInclusive,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use aes_gcm::{
@@ -23,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-use super::{now_secs, private_dir, read_json, write_json};
+use super::{now_secs, private_dir, write_json};
 
 mod transfer;
 
@@ -34,11 +39,31 @@ const DEFAULT_CONTAINER: &str = "Личные";
 const AUTO_LOCK: Duration = Duration::from_secs(15 * 60);
 const MAX_CONTAINERS: usize = 128;
 const MAX_ENTRIES: usize = 10_000;
+const MIN_MASTER: usize = 10;
 const MAX_MASTER: usize = 1024;
 const MAX_ORIGIN: usize = 2048;
 const MAX_USERNAME: usize = 1024;
 const MAX_PASSWORD: usize = 4096;
 const MAX_NOTE: usize = 8192;
+/// Самая длинная расшифрованная запись. serde_json пишет управляющий символ
+/// как `\u00XX`: байт поля превращается максимум в шесть. Запас — на ключи JSON,
+/// номера записи и контейнера, время.
+const MAX_PLAINTEXT: usize = 6 * (MAX_ORIGIN + MAX_USERNAME + MAX_PASSWORD + MAX_NOTE) + 4096;
+/// Шифртекст длиннее открытого текста на 16 байт тега, в файле он в hex.
+const MAX_SEALED_HEX: usize = 2 * (MAX_PLAINTEXT + 16);
+/// Файл записи целиком, с JSON вокруг hex: больше не читаем.
+const MAX_SEALED_FILE: u64 = MAX_SEALED_HEX as u64 + 4096;
+
+/// Argon2id для новых хранилищ и для усиления старых при разблокировке.
+const KDF_MEMORY_KIB: u32 = 64 * 1024;
+const KDF_ITERATIONS: u32 = 3;
+const KDF_LANES: u32 = 4;
+/// Что принимаем из `vault.json`. Испорченный файл иначе мог бы запросить
+/// терабайты памяти ещё до проверки пароля; первые хранилища (19 МиБ, 2 прохода,
+/// 1 поток) в эти границы входят.
+const KDF_MEMORY_RANGE: RangeInclusive<u32> = 19 * 1024..=1024 * 1024;
+const KDF_ITERATIONS_RANGE: RangeInclusive<u32> = 1..=10;
+const KDF_LANES_RANGE: RangeInclusive<u32> = 1..=16;
 
 #[derive(Zeroize, ZeroizeOnDrop)]
 struct SecretKey([u8; 32]);
@@ -48,6 +73,35 @@ impl SecretKey {
         let mut bytes = [0_u8; 32];
         rand::rng().fill(&mut bytes);
         Self(bytes)
+    }
+}
+
+/// Секрет из интерфейса (мастер-пароль): в `Debug` не печатается, при сбросе затирается.
+#[derive(Default, Deserialize, Zeroize, ZeroizeOnDrop)]
+#[serde(transparent)]
+pub struct Secret(String);
+
+impl Secret {
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+
+    /// Отдаёт саму строку: дальше затирать её — забота получателя.
+    pub fn take(mut self) -> String {
+        std::mem::take(&mut self.0)
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("[redacted]")
+    }
+}
+
+#[cfg(test)]
+impl From<&str> for Secret {
+    fn from(text: &str) -> Self {
+        Self(text.to_owned())
     }
 }
 
@@ -65,18 +119,24 @@ struct Kdf {
     lanes: u32,
 }
 
-impl Default for Kdf {
-    fn default() -> Self {
+impl Kdf {
+    /// Параметры по умолчанию и новая случайная соль.
+    fn fresh() -> Self {
         let mut salt = [0_u8; 16];
         rand::rng().fill(&mut salt);
         Self {
             salt: hex(&salt),
-            // Интерактивная разблокировка: заметная задержка для перебора,
-            // но без большого постоянного расхода памяти браузером.
-            memory_kib: 19 * 1024,
-            iterations: 2,
-            lanes: 1,
+            // Разблокировка — доли секунды, а перебор паролей на видеокарте
+            // упирается в 64 МиБ памяти на каждую попытку.
+            memory_kib: KDF_MEMORY_KIB,
+            iterations: KDF_ITERATIONS,
+            lanes: KDF_LANES,
         }
+    }
+
+    /// Слабее нынешних параметров: такое хранилище усиливаем при разблокировке.
+    fn weak(&self) -> bool {
+        self.memory_kib < KDF_MEMORY_KIB || self.iterations < KDF_ITERATIONS
     }
 }
 
@@ -114,6 +174,11 @@ pub struct Status {
     pub configured: bool,
     pub unlocked: bool,
     pub auto_lock_minutes: u64,
+    /// Повреждённые контейнеры и записи, отложенные в `.bad` с разблокировки.
+    pub damaged: usize,
+    /// Сейчас не прочитаны (заняты другой программой, нет прав, записаны более
+    /// новой версией): остались на месте и в списке не видны.
+    pub unreadable: usize,
 }
 
 #[derive(Deserialize, Zeroize, ZeroizeOnDrop)]
@@ -122,6 +187,7 @@ pub struct EntryDraft {
     pub container: String,
     pub origin: String,
     pub username: String,
+    /// У существующей записи (`id`) пустой пароль значит «не менять».
     pub password: String,
     #[serde(default)]
     pub note: String,
@@ -194,12 +260,32 @@ impl From<&Entry> for EntrySummary {
     }
 }
 
+/// Почему файл контейнера или записи не прочитан.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fault {
+    /// Файла нет (удалили между списком и чтением).
+    Missing,
+    /// Не открылся или не прочитался: занят, нет прав. Остаётся на месте.
+    Unreadable,
+    /// Записан более новой версией Axiom: не трогаем.
+    Newer,
+    /// Испорчен: не JSON, не расшифровывается, чужой номер. Откладываем в `.bad`.
+    Damaged,
+}
+
 /// Состояние одного хранилища профиля. Расшифрованные записи не кэшируются.
 pub struct PasswordStore {
     root: PathBuf,
     root_key: Option<SecretKey>,
     containers: Vec<Container>,
-    last_used: Option<Instant>,
+    /// Последнее действие по монотонным и по настенным часам.
+    last_used: Option<(Instant, SystemTime)>,
+    /// Отложено в `.bad` с разблокировки.
+    set_aside: usize,
+    /// Контейнеры, не прочитанные при разблокировке.
+    skipped_containers: usize,
+    /// Записи, не прочитанные при последнем полном списке.
+    skipped_entries: usize,
 }
 
 impl PasswordStore {
@@ -209,6 +295,9 @@ impl PasswordStore {
             root_key: None,
             containers: Vec::new(),
             last_used: None,
+            set_aside: 0,
+            skipped_containers: 0,
+            skipped_entries: 0,
         }
     }
 
@@ -221,6 +310,8 @@ impl PasswordStore {
                 || self.root.join("containers").exists(),
             unlocked: self.root_key.is_some(),
             auto_lock_minutes: AUTO_LOCK.as_secs() / 60,
+            damaged: self.set_aside,
+            unreadable: self.skipped_containers + self.skipped_entries,
         }
     }
 
@@ -231,14 +322,16 @@ impl PasswordStore {
     /// Создаёт новое хранилище. Существующее никогда не перезаписывается.
     pub fn create(&mut self, master: &str) -> Result<()> {
         validate_new_master(master)?;
-        if self.root.exists() && fs::read_dir(&self.root)?.next().is_some() {
+        if self.status().configured || !self.blank_root()? {
             bail!("Хранилище паролей уже создано или содержит данные прежнего хранилища");
         }
+        // Недописанный vault.json от создания, прерванного сбоем.
+        let _ = fs::remove_file(self.root.join("vault.json.tmp"));
         private_dir(&self.root).context("не удалось создать папку паролей")?;
 
         let created: Result<()> = (|| {
             let root_key = SecretKey::random();
-            let kdf = Kdf::default();
+            let kdf = Kdf::fresh();
             let wrapping_key = derive_key(master, &kdf)?;
             let root = seal(&wrapping_key, ROOT_AAD, &root_key.0)?;
             write_json(
@@ -250,8 +343,10 @@ impl PasswordStore {
                 },
             )?;
 
+            // Сбой после этой строки не страшен: при разблокировке хранилища
+            // без контейнеров основной контейнер создаётся заново.
             self.root_key = Some(root_key);
-            self.last_used = Some(Instant::now());
+            self.touch();
             self.create_container(DEFAULT_CONTAINER)?;
             Ok(())
         })();
@@ -264,6 +359,21 @@ impl PasswordStore {
         created
     }
 
+    /// Папки нет, она пуста или в ней только недописанный `vault.json.tmp`.
+    fn blank_root(&self) -> Result<bool> {
+        let items = match fs::read_dir(&self.root) {
+            Ok(items) => items,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(true),
+            Err(err) => return Err(err).context("не удалось прочитать папку паролей"),
+        };
+        for item in items {
+            if item?.file_name() != "vault.json.tmp" {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     pub fn unlock(&mut self, master: &str) -> Result<()> {
         if master.is_empty() || master.len() > MAX_MASTER {
             bail!("Неверный мастер-пароль");
@@ -272,25 +382,72 @@ impl PasswordStore {
         if vault.version != VERSION {
             bail!("Эта версия хранилища паролей не поддерживается");
         }
-        let wrapping_key = derive_key(master, &vault.kdf)?;
-        let mut root_bytes = open(&wrapping_key, ROOT_AAD, &vault.root)
-            .map_err(|_| anyhow!("Неверный мастер-пароль или повреждённое хранилище"))?;
-        let root_array: [u8; 32] = match root_bytes.as_slice().try_into() {
-            Ok(bytes) => bytes,
-            Err(_) => {
-                root_bytes.zeroize();
-                bail!("Повреждён корневой ключ хранилища");
-            }
-        };
-        let root_key = SecretKey(root_array);
-        root_bytes.zeroize();
+        let root_key = open_root(master, &vault)?;
 
-        // Не считаем хранилище открытым, пока не прочитаны все контейнеры:
-        // иначе повреждение одного файла выглядело бы как потеря записей.
-        let containers = read_containers(&self.root, &root_key)?;
+        self.lock();
+        let containers = self.root.join("containers");
+        sweep(&containers);
+        let loaded = read_containers(&containers, &root_key)?;
         self.root_key = Some(root_key);
-        self.containers = containers;
-        self.last_used = Some(Instant::now());
+        self.containers = loaded.containers;
+        self.set_aside = loaded.damaged;
+        self.skipped_containers = loaded.unreadable;
+        self.touch();
+
+        // Хранилище без контейнеров: создание прервалось после vault.json или
+        // единственный контейнер оказался повреждён. Записям нужно куда-то лечь.
+        if self.containers.is_empty()
+            && self.skipped_containers == 0
+            && let Err(err) = self.create_container(DEFAULT_CONTAINER)
+        {
+            eprintln!("пароли: не удалось создать основной контейнер: {err:#}");
+        }
+        if vault.kdf.weak()
+            && let Err(err) = self.rewrap(master)
+        {
+            eprintln!("пароли: не удалось усилить ключ хранилища: {err:#}");
+        }
+        Ok(())
+    }
+
+    /// Перешифровывает корневой ключ с нынешними параметрами Argon2id и новой
+    /// солью. vault.json заменяется атомарно: сбой оставит прежний файл.
+    fn rewrap(&self, master: &str) -> Result<()> {
+        let root_key = self
+            .root_key
+            .as_ref()
+            .ok_or_else(|| anyhow!("Хранилище закрыто"))?;
+        let kdf = Kdf::fresh();
+        let wrapping_key = derive_key(master, &kdf)?;
+        let root = seal(&wrapping_key, ROOT_AAD, &root_key.0)?;
+        write_json(
+            &self.root.join(ROOT_FILE),
+            &VaultFile {
+                version: VERSION,
+                kdf,
+                root,
+            },
+        )
+    }
+
+    /// Мастер-пароль ещё раз (перед экспортом): он должен открыть тот же
+    /// корневой ключ, которым открыто хранилище сейчас.
+    pub fn verify_master(&mut self, master: &str) -> Result<()> {
+        self.require_unlocked()?;
+        let wrong = || anyhow!("Неверный мастер-пароль");
+        if master.is_empty() || master.len() > MAX_MASTER {
+            return Err(wrong());
+        }
+        let vault = read_vault(&self.root.join(ROOT_FILE))?;
+        let key = open_root(master, &vault).map_err(|_| wrong())?;
+        if self
+            .root_key
+            .as_ref()
+            .is_none_or(|current| current.0 != key.0)
+        {
+            return Err(wrong());
+        }
+        self.touch();
         Ok(())
     }
 
@@ -298,13 +455,16 @@ impl PasswordStore {
         self.root_key = None;
         self.containers.clear();
         self.last_used = None;
+        self.set_aside = 0;
+        self.skipped_containers = 0;
+        self.skipped_entries = 0;
     }
 
     /// Возвращает `true`, если хранилище только что закрылось по таймеру.
     pub fn lock_if_idle(&mut self) -> bool {
-        let expired = self
-            .last_used
-            .is_some_and(|last| last.elapsed() >= AUTO_LOCK);
+        let expired = self.last_used.is_some_and(|(at, wall)| {
+            idle_expired(at, wall, Instant::now(), SystemTime::now(), AUTO_LOCK)
+        });
         if expired {
             self.lock();
         }
@@ -313,29 +473,15 @@ impl PasswordStore {
 
     pub fn containers(&mut self) -> Result<Vec<ContainerView>> {
         self.require_unlocked()?;
-        let mut views = Vec::with_capacity(self.containers.len());
-        for container in &self.containers {
-            let items = fs::read_dir(self.entries_dir(&container.id))
-                .context("не удалось прочитать записи контейнера")?;
-            let mut entries = 0;
-            for item in items {
-                let item = item.context("не удалось прочитать записи контейнера")?;
-                if item.file_type()?.is_file()
-                    && item
-                        .file_name()
-                        .to_str()
-                        .and_then(|name| name.strip_suffix(".json"))
-                        .is_some_and(valid_id)
-                {
-                    entries += 1;
-                }
-            }
-            views.push(ContainerView {
+        let views = self
+            .containers
+            .iter()
+            .map(|container| ContainerView {
                 id: container.id.clone(),
                 name: container.name.clone(),
-                entries,
-            });
-        }
+                entries: count_entries(&self.entries_dir(&container.id)),
+            })
+            .collect();
         self.touch();
         Ok(views)
     }
@@ -347,8 +493,10 @@ impl PasswordStore {
         }
         let name = validate_container_name(name)?;
         let id = new_id();
-        let dir = self.root.join("containers").join(&id);
-        private_dir(&dir.join("entries"))?;
+        let parent = self.root.join("containers");
+        // Контейнер собирается под именем, которое не похоже на номер, и только
+        // готовым переименовывается: сбой посередине не оставит полуконтейнер.
+        let building = parent.join(format!("{id}.creating"));
         let secret = ContainerSecret {
             version: VERSION,
             name: name.clone(),
@@ -356,9 +504,17 @@ impl PasswordStore {
             created_at: now_secs(),
         };
         let key = SecretKey(secret.key);
-        if let Err(err) = write_container(&self.root, self.root_key.as_ref(), &id, &secret) {
-            let _ = fs::remove_dir_all(&dir);
-            return Err(err);
+        let built: Result<()> = (|| {
+            private_dir(&parent)?;
+            private_dir(&building)?;
+            private_dir(&building.join("entries"))?;
+            write_container(&building, self.root_key.as_ref(), &id, &secret)?;
+            fs::rename(&building, parent.join(&id))?;
+            Ok(())
+        })();
+        if let Err(err) = built {
+            let _ = fs::remove_dir_all(&building);
+            return Err(err.context("не удалось создать контейнер паролей"));
         }
         let view = ContainerView {
             id: id.clone(),
@@ -389,7 +545,12 @@ impl PasswordStore {
             key,
             created_at,
         };
-        write_container(&self.root, self.root_key.as_ref(), id, &secret)?;
+        write_container(
+            &self.root.join("containers").join(id),
+            self.root_key.as_ref(),
+            id,
+            &secret,
+        )?;
         self.containers[index].name = name;
         self.touch();
         Ok(())
@@ -400,18 +561,31 @@ impl PasswordStore {
     pub fn delete_container(&mut self, id: &str) -> Result<()> {
         self.require_unlocked()?;
         let index = self.container_index(id)?;
-        fs::remove_dir_all(self.root.join("containers").join(id))
-            .context("не удалось удалить контейнер паролей")?;
+        let containers = self.root.join("containers");
+        // Сначала переименование — одно атомарное действие: контейнер пропадает
+        // целиком. Недоудалённые остатки убирает следующая разблокировка.
+        let doomed = containers.join(format!("{id}.deleting"));
+        let _ = fs::remove_dir_all(&doomed);
+        fs::rename(containers.join(id), &doomed).context("не удалось удалить контейнер паролей")?;
         self.containers.remove(index);
+        if let Err(err) = fs::remove_dir_all(&doomed) {
+            eprintln!("пароли: остатки удалённого контейнера уберём позже: {err}");
+        }
         self.touch();
         Ok(())
     }
 
     pub fn save(&mut self, draft: EntryDraft) -> Result<EntrySummary> {
         self.require_unlocked()?;
-        validate_draft(&draft)?;
+        // В открытой для правки записи пароль мог уже скрыться из формы:
+        // пустое поле у существующей записи значит «пароль не менять».
+        let keep_password = draft.id.is_some() && draft.password.is_empty();
+        if draft.password.is_empty() && !keep_password {
+            bail!("Пароль не может быть пустым");
+        }
+        validate_lengths(&draft)?;
         let origin = normalize_origin(&draft.origin)?;
-        self.container_index(&draft.container)?;
+        let index = self.container_index(&draft.container)?;
 
         // Повторное сохранение того же логина на том же сайте обновляет запись,
         // а не создаёт неотличимые дубликаты после каждого входа.
@@ -442,13 +616,21 @@ impl PasswordStore {
             bail!("Достигнут предел: {MAX_ENTRIES} записей в хранилище");
         }
         let created_at = previous.map_or_else(now_secs, |entry| entry.created_at);
+        let password = if keep_password {
+            self.load_entry(index, &id)
+                .map_err(|_| anyhow!("Не удалось прочитать прежний пароль записи"))?
+                .password
+                .clone()
+        } else {
+            draft.password.clone()
+        };
         let entry = Entry {
             version: VERSION,
             id: id.clone(),
             container: draft.container.clone(),
             origin,
             username: draft.username.clone(),
-            password: draft.password.clone(),
+            password,
             note: draft.note.clone(),
             created_at,
             updated_at: now_secs(),
@@ -472,12 +654,16 @@ impl PasswordStore {
             None => self.containers.iter().map(|item| item.id.clone()).collect(),
         };
         let mut entries = Vec::new();
+        let mut skipped = 0;
         for id in ids {
-            let chunk = self.list_in_container(&id, query)?;
+            let chunk = self.list_in_container(&id, query, &mut skipped)?;
             if entries.len().saturating_add(chunk.len()) > MAX_ENTRIES {
                 bail!("Слишком много записей в хранилище паролей");
             }
             entries.extend(chunk);
+        }
+        if container.is_none() {
+            self.skipped_entries = skipped;
         }
         entries.sort_by(|a, b| {
             a.origin
@@ -501,7 +687,25 @@ impl PasswordStore {
     /// Пароль возвращается только по отдельному явному запросу записи.
     pub fn get(&mut self, container: &str, id: &str) -> Result<Entry> {
         self.require_unlocked()?;
-        let entry = self.read_entry(container, id)?;
+        if !valid_id(id) {
+            bail!("Некорректный номер записи");
+        }
+        let index = self.container_index(container)?;
+        let entry = match self.load_entry(index, id) {
+            Ok(entry) => entry,
+            Err(Fault::Missing) => bail!("Запись пароля не найдена"),
+            Err(Fault::Unreadable) => {
+                bail!("Не удалось прочитать запись пароля: файл занят. Попробуйте ещё раз")
+            }
+            Err(Fault::Newer) => bail!("Запись сохранена более новой версией Axiom"),
+            Err(Fault::Damaged) => {
+                let moved = self.set_entry_aside(container, id);
+                bail!(
+                    "Запись пароля повреждена{}",
+                    if moved { " и отложена" } else { "" }
+                )
+            }
+        };
         self.touch();
         Ok(entry)
     }
@@ -529,7 +733,7 @@ impl PasswordStore {
     }
 
     fn touch(&mut self) {
-        self.last_used = Some(Instant::now());
+        self.last_used = Some((Instant::now(), SystemTime::now()));
     }
 
     fn container_index(&self, id: &str) -> Result<usize> {
@@ -547,26 +751,30 @@ impl PasswordStore {
         self.entries_dir(container).join(format!("{id}.json"))
     }
 
-    fn read_entry(&self, container: &str, id: &str) -> Result<Entry> {
-        if !valid_id(id) {
-            bail!("Некорректный номер записи");
-        }
-        let index = self.container_index(container)?;
-        let sealed: Sealed = read_json(&self.entry_path(container, id))
-            .ok_or_else(|| anyhow!("Запись пароля не найдена или повреждена"))?;
-        let mut plaintext = open(
-            &self.containers[index].key,
-            &entry_aad(container, id),
-            &sealed,
-        )?;
-        let parsed: Result<Entry> =
-            serde_json::from_slice(&plaintext).context("повреждено содержимое записи пароля");
+    fn load_entry(&self, index: usize, id: &str) -> Result<Entry, Fault> {
+        let container = &self.containers[index];
+        let sealed = read_sealed(&self.entry_path(&container.id, id))?;
+        let mut plaintext = open(&container.key, &entry_aad(&container.id, id), &sealed)
+            .map_err(|_| Fault::Damaged)?;
+        let parsed: Result<Entry, _> = serde_json::from_slice(&plaintext);
         plaintext.zeroize();
-        let entry = parsed?;
-        if entry.version != VERSION || entry.id != id || entry.container != container {
-            bail!("Запись принадлежит другому контейнеру");
+        let entry = parsed.map_err(|_| Fault::Damaged)?;
+        if entry.version > VERSION {
+            return Err(Fault::Newer);
+        }
+        if entry.version != VERSION || entry.id != id || entry.container != container.id {
+            return Err(Fault::Damaged);
         }
         Ok(entry)
+    }
+
+    /// Откладывает файл записи в `<номер>.json.bad`; `true`, если получилось.
+    fn set_entry_aside(&mut self, container: &str, id: &str) -> bool {
+        let moved = set_aside(&self.entry_path(container, id));
+        if moved {
+            self.set_aside += 1;
+        }
+        moved
     }
 
     fn write_entry(&self, entry: &Entry) -> Result<()> {
@@ -581,29 +789,60 @@ impl PasswordStore {
         write_json(&self.entry_path(&entry.container, &entry.id), &sealed?)
     }
 
-    fn list_in_container(&self, container: &str, query: &str) -> Result<Vec<EntrySummary>> {
+    /// Записи одного контейнера. Испорченные откладываются, непрочитанные
+    /// считаются в `skipped`; ни те ни другие не мешают показать остальные.
+    fn list_in_container(
+        &mut self,
+        container: &str,
+        query: &str,
+        skipped: &mut usize,
+    ) -> Result<Vec<EntrySummary>> {
+        let index = self.container_index(container)?;
         let query = query.to_lowercase();
         let mut result = Vec::new();
-        let dir = self.entries_dir(container);
-        let items = fs::read_dir(dir).context("не удалось прочитать папку записей")?;
+        let Ok(items) = fs::read_dir(self.entries_dir(container)) else {
+            *skipped += 1;
+            return Ok(result);
+        };
         let mut seen = 0;
         for item in items {
-            let item = item.context("не удалось прочитать запись в папке контейнера")?;
-            let name = item.file_name().to_string_lossy().into_owned();
-            let Some(id) = name.strip_suffix(".json") else {
+            let Ok(item) = item else {
+                *skipped += 1;
+                continue;
+            };
+            let name = item.file_name();
+            let Some(id) = name.to_str().and_then(|name| name.strip_suffix(".json")) else {
                 continue;
             };
             if !valid_id(id) {
                 continue;
             }
-            if !item.file_type()?.is_file() {
-                continue;
+            match item.file_type() {
+                Ok(kind) if kind.is_file() => {}
+                Ok(_) => continue,
+                Err(_) => {
+                    *skipped += 1;
+                    continue;
+                }
             }
             if seen >= MAX_ENTRIES {
                 bail!("Слишком много записей в хранилище паролей");
             }
             seen += 1;
-            let entry = self.read_entry(container, id)?;
+            let entry = match self.load_entry(index, id) {
+                Ok(entry) => entry,
+                Err(Fault::Missing) => continue,
+                Err(Fault::Damaged) => {
+                    if !self.set_entry_aside(container, id) {
+                        *skipped += 1;
+                    }
+                    continue;
+                }
+                Err(Fault::Unreadable | Fault::Newer) => {
+                    *skipped += 1;
+                    continue;
+                }
+            };
             if query.is_empty()
                 || entry.origin.to_lowercase().contains(&query)
                 || entry.username.to_lowercase().contains(&query)
@@ -616,9 +855,25 @@ impl PasswordStore {
     }
 }
 
+/// Простой по монотонным часам или по настенным. `Instant` на Linux стоит,
+/// пока компьютер спит, а настенные часы идут и во сне: после ночи в спящем
+/// режиме хранилище должно оказаться закрытым, а не открытым ещё 15 минут.
+fn idle_expired(
+    at: Instant,
+    wall: SystemTime,
+    now: Instant,
+    now_wall: SystemTime,
+    limit: Duration,
+) -> bool {
+    now.saturating_duration_since(at) >= limit
+        || now_wall
+            .duration_since(wall)
+            .is_ok_and(|idle| idle >= limit)
+}
+
 fn validate_new_master(master: &str) -> Result<()> {
-    if master.chars().count() < 8 {
-        bail!("Мастер-пароль должен содержать не меньше 8 символов");
+    if master.chars().count() < MIN_MASTER {
+        bail!("Мастер-пароль должен содержать не меньше {MIN_MASTER} символов");
     }
     if master.len() > MAX_MASTER {
         bail!("Мастер-пароль слишком длинный");
@@ -634,10 +889,7 @@ fn validate_container_name(name: &str) -> Result<String> {
     Ok(name.to_owned())
 }
 
-fn validate_draft(draft: &EntryDraft) -> Result<()> {
-    if draft.password.is_empty() {
-        bail!("Пароль не может быть пустым");
-    }
+fn validate_lengths(draft: &EntryDraft) -> Result<()> {
     if draft.origin.len() > MAX_ORIGIN
         || draft.username.len() > MAX_USERNAME
         || draft.password.len() > MAX_PASSWORD
@@ -683,10 +935,110 @@ fn read_vault(path: &Path) -> Result<VaultFile> {
     serde_json::from_slice(json).context("Хранилище паролей повреждено")
 }
 
+/// Корневой ключ из vault.json: мастер-пароль → Argon2id → AES-GCM.
+fn open_root(master: &str, vault: &VaultFile) -> Result<SecretKey> {
+    let wrapping_key = derive_key(master, &vault.kdf)?;
+    let mut root_bytes = open(&wrapping_key, ROOT_AAD, &vault.root)
+        .map_err(|_| anyhow!("Неверный мастер-пароль или повреждённое хранилище"))?;
+    let root_array: Result<[u8; 32], _> = root_bytes.as_slice().try_into();
+    root_bytes.zeroize();
+    root_array
+        .map(SecretKey)
+        .map_err(|_| anyhow!("Повреждён корневой ключ хранилища"))
+}
+
+/// Файл записи или контейнера: JSON с nonce и шифртекстом в hex.
+fn read_sealed(path: &Path) -> Result<Sealed, Fault> {
+    let file = fs::File::open(path).map_err(|err| {
+        if err.kind() == io::ErrorKind::NotFound {
+            Fault::Missing
+        } else {
+            Fault::Unreadable
+        }
+    })?;
+    let mut bytes = Vec::new();
+    file.take(MAX_SEALED_FILE + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| Fault::Unreadable)?;
+    if bytes.len() as u64 > MAX_SEALED_FILE {
+        return Err(Fault::Damaged);
+    }
+    let json = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+    serde_json::from_slice(json).map_err(|_| Fault::Damaged)
+}
+
+/// Откладывает повреждённый файл или папку рядом: `<имя>.bad` (занято — `.bad2`…).
+/// Отложенное не похоже на номер записи или контейнера, и список его не видит,
+/// а достать его руками можно. `true`, если переименование удалось.
+fn set_aside(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    for attempt in 1..=16 {
+        let suffix = if attempt == 1 {
+            ".bad".to_owned()
+        } else {
+            format!(".bad{attempt}")
+        };
+        let target = path.with_file_name(format!("{name}{suffix}"));
+        if fs::symlink_metadata(&target).is_ok() {
+            continue;
+        }
+        return match fs::rename(path, &target) {
+            Ok(()) => {
+                eprintln!(
+                    "пароли: {} повреждён, отложен в {}",
+                    path.display(),
+                    target.display()
+                );
+                true
+            }
+            Err(_) => false,
+        };
+    }
+    false
+}
+
+/// Убирает недоделанное: контейнеры, удаление или создание которых прервалось.
+fn sweep(containers: &Path) {
+    let Ok(items) = fs::read_dir(containers) else {
+        return;
+    };
+    for item in items.flatten() {
+        let name = item.file_name();
+        let name = name.to_string_lossy();
+        let leftover = [".deleting", ".creating"]
+            .into_iter()
+            .any(|suffix| name.strip_suffix(suffix).is_some_and(valid_id));
+        if leftover && item.file_type().is_ok_and(|kind| kind.is_dir()) {
+            let _ = fs::remove_dir_all(item.path());
+        }
+    }
+}
+
+fn count_entries(dir: &Path) -> usize {
+    fs::read_dir(dir).map_or(0, |items| {
+        items
+            .flatten()
+            .filter(|item| {
+                item.file_type().is_ok_and(|kind| kind.is_file())
+                    && item
+                        .file_name()
+                        .to_str()
+                        .and_then(|name| name.strip_suffix(".json"))
+                        .is_some_and(valid_id)
+            })
+            .count()
+    })
+}
+
 fn derive_key(master: &str, kdf: &Kdf) -> Result<SecretKey> {
     // Параметры из локального файла нельзя использовать без границ: испорченный
     // vault.json иначе мог бы запросить терабайты памяти до проверки пароля.
-    if kdf.memory_kib != 19 * 1024 || kdf.iterations != 2 || kdf.lanes != 1 {
+    if !KDF_MEMORY_RANGE.contains(&kdf.memory_kib)
+        || !KDF_ITERATIONS_RANGE.contains(&kdf.iterations)
+        || !KDF_LANES_RANGE.contains(&kdf.lanes)
+    {
         bail!("Неподдерживаемые параметры ключа хранилища");
     }
     let salt = decode_hex(&kdf.salt)?;
@@ -736,8 +1088,9 @@ fn open(key: &SecretKey, aad: &[u8], sealed: &Sealed) -> Result<Vec<u8>> {
         .map_err(|_| anyhow!("Не удалось расшифровать запись: неверный ключ или данные изменены"))
 }
 
+/// Метаданные контейнера в его папку `dir` (атомарно, через временный файл).
 fn write_container(
-    root: &Path,
+    dir: &Path,
     root_key: Option<&SecretKey>,
     id: &str,
     secret: &ContainerSecret,
@@ -746,47 +1099,93 @@ fn write_container(
     let mut plaintext = serde_json::to_vec(secret)?;
     let sealed = seal(root_key, &container_aad(id), &plaintext);
     plaintext.zeroize();
-    write_json(
-        &root.join("containers").join(id).join("container.json"),
-        &sealed?,
-    )
+    write_json(&dir.join("container.json"), &sealed?)
 }
 
-fn read_containers(root: &Path, root_key: &SecretKey) -> Result<Vec<Container>> {
-    let dir = root.join("containers");
-    let items = fs::read_dir(dir).context("не удалось прочитать контейнеры паролей")?;
-    let mut containers = Vec::new();
+struct Loaded {
+    containers: Vec<Container>,
+    /// Отложено в `.bad`.
+    damaged: usize,
+    /// Не прочитано и оставлено на месте.
+    unreadable: usize,
+}
+
+fn read_containers(dir: &Path, root_key: &SecretKey) -> Result<Loaded> {
+    let mut loaded = Loaded {
+        containers: Vec::new(),
+        damaged: 0,
+        unreadable: 0,
+    };
+    let items = match fs::read_dir(dir) {
+        Ok(items) => items,
+        // Создание хранилища прервалось до первого контейнера.
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(loaded),
+        Err(err) => return Err(err).context("не удалось прочитать контейнеры паролей"),
+    };
     for item in items {
-        let item = item.context("не удалось прочитать контейнер паролей")?;
+        let Ok(item) = item else {
+            loaded.unreadable += 1;
+            continue;
+        };
         let id = item.file_name().to_string_lossy().into_owned();
         if !valid_id(&id) {
             continue;
         }
-        if !item.file_type()?.is_dir() {
-            continue;
+        match item.file_type() {
+            Ok(kind) if kind.is_dir() => {}
+            Ok(_) => continue,
+            Err(_) => {
+                loaded.unreadable += 1;
+                continue;
+            }
         }
-        if containers.len() >= MAX_CONTAINERS {
+        if loaded.containers.len() >= MAX_CONTAINERS {
             bail!("Слишком много контейнеров паролей");
         }
-        let sealed: Sealed = read_json(&item.path().join("container.json"))
-            .ok_or_else(|| anyhow!("Контейнер паролей повреждён"))?;
-        let mut plaintext = open(root_key, &container_aad(&id), &sealed)?;
-        let parsed: Result<ContainerSecret> =
-            serde_json::from_slice(&plaintext).context("Повреждены метаданные контейнера");
-        plaintext.zeroize();
-        let secret = parsed?;
-        if secret.version != VERSION {
-            bail!("Эта версия контейнера паролей не поддерживается");
+        match read_container(&item.path(), &id, root_key) {
+            Ok(container) => loaded.containers.push(container),
+            Err(Fault::Damaged | Fault::Missing) => {
+                if set_aside(&item.path()) {
+                    loaded.damaged += 1;
+                } else {
+                    loaded.unreadable += 1;
+                }
+            }
+            Err(Fault::Unreadable | Fault::Newer) => loaded.unreadable += 1,
         }
-        containers.push(Container {
-            id,
-            name: secret.name.clone(),
-            key: SecretKey(secret.key),
-            created_at: secret.created_at,
-        });
     }
-    containers.sort_by_key(|container| container.created_at);
-    Ok(containers)
+    loaded
+        .containers
+        .sort_by_key(|container| container.created_at);
+    Ok(loaded)
+}
+
+/// Один контейнер. Без container.json или без папки записей он испорчен:
+/// пустым его не показываем, чтобы потеря записей не выглядела как «их нет».
+fn read_container(dir: &Path, id: &str, root_key: &SecretKey) -> Result<Container, Fault> {
+    let sealed = read_sealed(&dir.join("container.json"))?;
+    let mut plaintext = open(root_key, &container_aad(id), &sealed).map_err(|_| Fault::Damaged)?;
+    let parsed: Result<ContainerSecret, _> = serde_json::from_slice(&plaintext);
+    plaintext.zeroize();
+    let secret = parsed.map_err(|_| Fault::Damaged)?;
+    if secret.version > VERSION {
+        return Err(Fault::Newer);
+    }
+    if secret.version != VERSION {
+        return Err(Fault::Damaged);
+    }
+    match fs::metadata(dir.join("entries")) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return Err(Fault::Damaged),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Err(Fault::Damaged),
+        Err(_) => return Err(Fault::Unreadable),
+    }
+    Ok(Container {
+        id: id.to_owned(),
+        name: secret.name.clone(),
+        key: SecretKey(secret.key),
+        created_at: secret.created_at,
+    })
 }
 
 fn container_aad(id: &str) -> Vec<u8> {
@@ -822,8 +1221,7 @@ fn hex(bytes: &[u8]) -> String {
 
 fn decode_hex(text: &str) -> Result<Vec<u8>> {
     let (pairs, remainder) = text.as_bytes().as_chunks::<2>();
-    if !remainder.is_empty() || text.len() > 2 * (MAX_NOTE + MAX_PASSWORD + MAX_ORIGIN + 64 * 1024)
-    {
+    if !remainder.is_empty() || text.len() > MAX_SEALED_HEX {
         bail!("Повреждены зашифрованные данные");
     }
     let mut result = Vec::with_capacity(text.len() / 2);
@@ -879,6 +1277,7 @@ pub fn generate_password(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::storage::read_json;
 
     fn root(name: &str) -> PathBuf {
         let unique = format!(
@@ -900,6 +1299,27 @@ mod tests {
             password: password.to_owned(),
             note: String::new(),
         }
+    }
+
+    /// Хранилище в формате первых сборок: Argon2id 19 МиБ, 2 прохода, 1 поток.
+    fn write_old_vault(store: &PasswordStore, master: &str) -> String {
+        let mut kdf = Kdf::fresh();
+        kdf.memory_kib = 19 * 1024;
+        kdf.iterations = 2;
+        kdf.lanes = 1;
+        let salt = kdf.salt.clone();
+        let wrapping = derive_key(master, &kdf).unwrap();
+        let root = seal(&wrapping, ROOT_AAD, &store.root_key.as_ref().unwrap().0).unwrap();
+        write_json(
+            &store.root.join(ROOT_FILE),
+            &VaultFile {
+                version: VERSION,
+                kdf,
+                root,
+            },
+        )
+        .unwrap();
+        salt
     }
 
     #[test]
@@ -930,7 +1350,66 @@ mod tests {
         assert!(store.unlock("wrong password").is_err());
         store.unlock("correct horse").unwrap();
         assert_eq!(store.get(&container, &saved.id).unwrap().password, "secret");
+        assert!(store.verify_master("wrong password").is_err());
+        store.verify_master("correct horse").unwrap();
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn new_master_needs_ten_characters() {
+        let root = root("short-master");
+        let mut store = PasswordStore::new(&root);
+        assert!(store.create("123456789").is_err());
+        assert!(!store.status().configured);
+        store.create("1234567890").unwrap();
+        assert!(store.is_unlocked());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn old_vault_opens_and_is_upgraded() {
+        let root = root("old-kdf");
+        let mut store = PasswordStore::new(&root);
+        store.create("master password").unwrap();
+        let container = store.containers().unwrap()[0].id.clone();
+        let saved = store
+            .save(draft(&container, "https://example.com", "alice", "secret"))
+            .unwrap();
+        // Первые сборки принимали и восьмисимвольный мастер-пароль.
+        let old_salt = write_old_vault(&store, "eight ch");
+        store.lock();
+
+        store.unlock("eight ch").unwrap();
+        assert_eq!(store.get(&container, &saved.id).unwrap().password, "secret");
+        let vault: VaultFile = read_json(&store.root.join(ROOT_FILE)).unwrap();
+        assert_eq!(
+            (vault.kdf.memory_kib, vault.kdf.iterations, vault.kdf.lanes),
+            (KDF_MEMORY_KIB, KDF_ITERATIONS, KDF_LANES)
+        );
+        assert_ne!(vault.kdf.salt, old_salt);
+
+        store.lock();
+        assert!(store.unlock("master password").is_err());
+        store.unlock("eight ch").unwrap();
+        assert_eq!(store.get(&container, &saved.id).unwrap().password, "secret");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn kdf_parameters_are_bounded() {
+        let mut kdf = Kdf::fresh();
+        kdf.memory_kib = 2 * 1024 * 1024;
+        assert!(derive_key("master password", &kdf).is_err());
+        kdf = Kdf::fresh();
+        kdf.memory_kib = 8 * 1024;
+        assert!(derive_key("master password", &kdf).is_err());
+        kdf = Kdf::fresh();
+        kdf.iterations = 11;
+        assert!(derive_key("master password", &kdf).is_err());
+        kdf = Kdf::fresh();
+        kdf.lanes = 17;
+        assert!(derive_key("master password", &kdf).is_err());
+        assert!(!Kdf::fresh().weak());
     }
 
     #[test]
@@ -951,9 +1430,123 @@ mod tests {
         store.delete_container(&first).unwrap();
         assert!(store.list(Some(&first), "").is_err());
         assert_eq!(store.list(Some(&second), "").unwrap()[0].username, "work");
+        let left: Vec<String> = fs::read_dir(store.root.join("containers"))
+            .unwrap()
+            .map(|item| item.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(left, vec![second.clone()]);
         store.lock();
         store.unlock("master password").unwrap();
         assert_eq!(store.list(None, "").unwrap().len(), 1);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn interrupted_operations_are_cleaned_up_and_recovered() {
+        let root = root("interrupted");
+        let mut store = PasswordStore::new(&root);
+        // Сбой во время записи vault.json: остался только временный файл.
+        private_dir(&store.root).unwrap();
+        fs::write(store.root.join("vault.json.tmp"), b"{half").unwrap();
+        assert!(!store.status().configured);
+        store.create("master password").unwrap();
+        let first = store.containers().unwrap()[0].id.clone();
+
+        // Прерванные удаление и создание контейнера.
+        let containers = store.root.join("containers");
+        let doomed = containers.join(format!("{}.deleting", new_id()));
+        let half = containers.join(format!("{}.creating", new_id()));
+        fs::create_dir_all(doomed.join("entries")).unwrap();
+        fs::create_dir_all(half.join("entries")).unwrap();
+        store.lock();
+        store.unlock("master password").unwrap();
+        assert!(!doomed.exists());
+        assert!(!half.exists());
+        assert_eq!(store.containers().unwrap().len(), 1);
+
+        // Сбой после vault.json, до первого контейнера.
+        fs::remove_dir_all(containers.join(&first)).unwrap();
+        store.lock();
+        store.unlock("master password").unwrap();
+        let views = store.containers().unwrap();
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].name, DEFAULT_CONTAINER);
+        assert_ne!(views[0].id, first);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn damaged_entries_are_set_aside_and_the_rest_still_lists() {
+        let root = root("damaged-entries");
+        let mut store = PasswordStore::new(&root);
+        store.create("master password").unwrap();
+        let container = store.containers().unwrap()[0].id.clone();
+        let good = store
+            .save(draft(&container, "https://good.example", "alice", "one"))
+            .unwrap();
+        let broken = store
+            .save(draft(&container, "https://broken.example", "bob", "two"))
+            .unwrap();
+        let tampered = store
+            .save(draft(&container, "https://tampered.example", "eve", "3"))
+            .unwrap();
+        fs::write(store.entry_path(&container, &broken.id), b"{broken").unwrap();
+        let path = store.entry_path(&container, &tampered.id);
+        let mut sealed: Sealed = read_json(&path).unwrap();
+        let flipped = if sealed.data.starts_with('0') {
+            "1"
+        } else {
+            "0"
+        };
+        sealed.data.replace_range(0..1, flipped);
+        write_json(&path, &sealed).unwrap();
+
+        let listed = store.list(None, "").unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, good.id);
+        assert_eq!(store.status().damaged, 2);
+        assert_eq!(store.status().unreadable, 0);
+        assert_eq!(store.containers().unwrap()[0].entries, 1);
+        let entries = store.entries_dir(&container);
+        assert!(entries.join(format!("{}.json.bad", broken.id)).is_file());
+        assert!(entries.join(format!("{}.json.bad", tampered.id)).is_file());
+        assert_eq!(store.get(&container, &good.id).unwrap().password, "one");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn damaged_container_is_set_aside_on_unlock() {
+        let root = root("damaged-container");
+        let mut store = PasswordStore::new(&root);
+        store.create("master password").unwrap();
+        let first = store.containers().unwrap()[0].id.clone();
+        let second = store.create_container("Работа").unwrap().id;
+        store
+            .save(draft(&first, "https://example.com", "alice", "one"))
+            .unwrap();
+        let path = store
+            .root
+            .join("containers")
+            .join(&second)
+            .join("container.json");
+        let mut sealed: Sealed = read_json(&path).unwrap();
+        sealed.nonce = "00".repeat(12);
+        write_json(&path, &sealed).unwrap();
+        store.lock();
+
+        store.unlock("master password").unwrap();
+        let views = store.containers().unwrap();
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].id, first);
+        assert_eq!(store.list(None, "").unwrap().len(), 1);
+        assert_eq!(store.status().damaged, 1);
+        assert!(
+            store
+                .root
+                .join("containers")
+                .join(format!("{second}.bad"))
+                .is_dir()
+        );
         let _ = fs::remove_dir_all(root);
     }
 
@@ -973,6 +1566,84 @@ mod tests {
         assert_eq!(store.list(None, "").unwrap().len(), 1);
         assert_eq!(store.get(&container, &first.id).unwrap().password, "new");
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn empty_password_keeps_the_saved_one_only_when_editing() {
+        let root = root("keep-password");
+        let mut store = PasswordStore::new(&root);
+        store.create("master password").unwrap();
+        let container = store.containers().unwrap()[0].id.clone();
+        let saved = store
+            .save(draft(&container, "https://example.com", "alice", "secret"))
+            .unwrap();
+        let mut edit = draft(&container, "https://example.com", "alice2", "");
+        edit.id = Some(saved.id.clone());
+        store.save(edit).unwrap();
+        let entry = store.get(&container, &saved.id).unwrap();
+        assert_eq!(entry.username, "alice2");
+        assert_eq!(entry.password, "secret");
+        assert!(
+            store
+                .save(draft(&container, "https://example.org", "bob", ""))
+                .is_err()
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn largest_entry_with_control_characters_round_trips() {
+        let root = root("largest");
+        let mut store = PasswordStore::new(&root);
+        store.create("master password").unwrap();
+        let container = store.containers().unwrap()[0].id.clone();
+        let mut big = draft(
+            &container,
+            "https://example.com",
+            &"\u{1}".repeat(MAX_USERNAME),
+            &"\u{1}".repeat(MAX_PASSWORD),
+        );
+        big.note = "\u{1}".repeat(MAX_NOTE);
+        let saved = store.save(big).unwrap();
+        // Прежний предел hex (159 744 знака) такую запись не прочитал бы.
+        let sealed: Sealed = read_json(&store.entry_path(&container, &saved.id)).unwrap();
+        assert!(sealed.data.len() > 159_744);
+        let entry = store.get(&container, &saved.id).unwrap();
+        assert_eq!(entry.username, "\u{1}".repeat(MAX_USERNAME));
+        assert_eq!(entry.password, "\u{1}".repeat(MAX_PASSWORD));
+        assert_eq!(entry.note, "\u{1}".repeat(MAX_NOTE));
+        assert_eq!(store.list(None, "").unwrap().len(), 1);
+        assert_eq!(store.status().damaged, 0);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn idle_lock_counts_sleep_by_wall_clock() {
+        let limit = Duration::from_secs(15 * 60);
+        let at = Instant::now();
+        let wall = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let minute = Duration::from_secs(60);
+        assert!(!idle_expired(at, wall, at + minute, wall + minute, limit));
+        assert!(idle_expired(at, wall, at + limit, wall + limit, limit));
+        // Linux: монотонные часы во сне стоят, настенные — идут.
+        assert!(idle_expired(
+            at,
+            wall,
+            at + minute,
+            wall + Duration::from_secs(8 * 3600),
+            limit
+        ));
+        // Часы перевели назад: решают монотонные.
+        assert!(!idle_expired(at, wall, at + minute, wall - limit, limit));
+        assert!(idle_expired(at, wall, at + limit, wall - limit, limit));
+    }
+
+    #[test]
+    fn secrets_are_hidden_from_debug() {
+        let secret = Secret::from("hunter2 master");
+        assert_eq!(format!("{secret:?}"), "[redacted]");
+        assert_eq!(secret.expose(), "hunter2 master");
+        assert_eq!(secret.take(), "hunter2 master");
     }
 
     #[test]
@@ -1010,6 +1681,7 @@ mod tests {
         sealed.data.replace_range(at..=at, &replacement.to_string());
         write_json(&path, &sealed).unwrap();
         assert!(store.get(&container, &saved.id).is_err());
+        assert_eq!(store.status().damaged, 1);
 
         store.lock();
         let vault_path = store.root.join(ROOT_FILE);
@@ -1054,14 +1726,27 @@ mod tests {
     }
 
     #[test]
-    fn missing_entries_directory_is_an_error_not_an_empty_list() {
+    fn missing_entries_directory_is_reported_not_hidden() {
         let root = root("missing-directory");
         let mut store = PasswordStore::new(&root);
         store.create("master password").unwrap();
         let container = store.containers().unwrap()[0].id.clone();
         fs::remove_dir_all(store.entries_dir(&container)).unwrap();
-        assert!(store.list(None, "").is_err());
-        assert!(store.containers().is_err());
+        // Пока хранилище открыто — список пуст, но пропажа видна.
+        assert!(store.list(None, "").unwrap().is_empty());
+        assert_eq!(store.status().unreadable, 1);
+        assert_eq!(store.containers().unwrap()[0].entries, 0);
+        // При разблокировке такой контейнер откладывается, а не выглядит пустым.
+        store.lock();
+        store.unlock("master password").unwrap();
+        assert_eq!(store.status().damaged, 1);
+        assert!(
+            store
+                .root
+                .join("containers")
+                .join(format!("{container}.bad"))
+                .is_dir()
+        );
         let _ = fs::remove_dir_all(root);
     }
 

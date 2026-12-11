@@ -21,8 +21,8 @@ use crate::{
     events::UserEvent,
     ipc::ToUi,
     storage::passwords::{
-        ContainerView, Entry, EntryDraft, EntrySummary, PasswordStore, Status, generate_password,
-        normalize_origin,
+        ContainerView, Entry, EntryDraft, EntrySummary, PasswordStore, Secret, Status,
+        generate_password, normalize_origin,
     },
     tabs::{TabId, WinId, passwords::Submission, script},
 };
@@ -35,6 +35,9 @@ pub(crate) struct Snapshot {
     pub status: Status,
     pub containers: Vec<ContainerView>,
     pub entries: Vec<EntrySummary>,
+    /// Итог импорта или экспорта — только окну, которое его просило.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
 }
 
 pub(crate) struct PendingOffer {
@@ -62,6 +65,8 @@ pub(super) enum Command {
         container: String,
         path: String,
         export: bool,
+        /// Экспорт без мастер-пароля не выполняется.
+        master: Secret,
     },
     List {
         win: WinId,
@@ -72,8 +77,8 @@ pub(super) enum Command {
     Unlock {
         win: WinId,
         request: u64,
-        master: String,
-        confirmation: String,
+        master: Secret,
+        confirmation: Secret,
     },
     Lock {
         win: WinId,
@@ -274,6 +279,16 @@ impl Drop for Manager {
 fn run(store: PasswordStore, rx: mpsc::Receiver<Command>, events: EventLoopProxy<UserEvent>) {
     let mut store = store;
     while let Ok(command) = rx.recv() {
+        // Таймер мог не успеть: после сна компьютера первое же действие должно
+        // встретить уже закрытое хранилище, а не продлить ему жизнь.
+        if !matches!(command, Command::Tick | Command::Shutdown) && store.lock_if_idle() {
+            emit(
+                &events,
+                Event::AutoLock {
+                    result: snapshot(&mut store, None, ""),
+                },
+            );
+        }
         match command {
             Command::List {
                 win,
@@ -294,12 +309,11 @@ fn run(store: PasswordStore, rx: mpsc::Receiver<Command>, events: EventLoopProxy
             Command::Unlock {
                 win,
                 request,
-                mut master,
-                mut confirmation,
+                master,
+                confirmation,
             } => {
-                let result = open_vault(&mut store, &master, &confirmation);
-                master.zeroize();
-                confirmation.zeroize();
+                let result = open_vault(&mut store, master.expose(), confirmation.expose());
+                drop((master, confirmation));
                 changed(&events, &mut store, win, request, result);
             }
             Command::Lock { win, request } => {
@@ -312,11 +326,31 @@ fn run(store: PasswordStore, rx: mpsc::Receiver<Command>, events: EventLoopProxy
                 container,
                 path,
                 export,
+                master,
             } => {
-                let result = store
-                    .transfer_csv(&container, Path::new(&path), export)
-                    .map_err(error);
-                changed(&events, &mut store, win, request, result);
+                let path = Path::new(&path);
+                let result = if export {
+                    store
+                        .export_csv(&container, path, master.expose())
+                        .map(|count| {
+                            format!(
+                                "Экспортировано записей: {count}. Пароли в файле не зашифрованы — \
+                                 удалите его, когда перенесёте их."
+                            )
+                        })
+                } else {
+                    store
+                        .import_csv(&container, path)
+                        .map(|report| report.summary())
+                };
+                drop(master);
+                reported(
+                    &events,
+                    &mut store,
+                    win,
+                    request,
+                    result.map(Some).map_err(error),
+                );
             }
             Command::ContainerCreate { win, request, name } => {
                 let result = store.create_container(&name).map(drop).map_err(error);
@@ -425,19 +459,19 @@ fn snapshot(
     container: Option<&str>,
     query: &str,
 ) -> Result<Snapshot, String> {
-    let status = store.status();
-    let (containers, entries) = if status.unlocked {
-        (
-            store.containers().map_err(error)?,
-            store.list(container, query).map_err(error)?,
-        )
+    // Сначала список: он откладывает повреждённые записи, и счётчики
+    // контейнеров и состояние ниже их уже не учитывают.
+    let (entries, containers) = if store.is_unlocked() {
+        let entries = store.list(container, query).map_err(error)?;
+        (entries, store.containers().map_err(error)?)
     } else {
         (Vec::new(), Vec::new())
     };
     Ok(Snapshot {
-        status,
+        status: store.status(),
         containers,
         entries,
+        notice: None,
     })
 }
 
@@ -448,14 +482,29 @@ fn changed(
     request: u64,
     result: Result<(), String>,
 ) {
-    match result.and_then(|()| snapshot(store, None, "")) {
-        Ok(state) => {
+    reported(events, store, win, request, result.map(|()| None));
+}
+
+/// Как [`changed`], но с итогом для человека (импорт, экспорт): его видит
+/// только окно, которое просило, остальные получают одно новое состояние.
+fn reported(
+    events: &EventLoopProxy<UserEvent>,
+    store: &mut PasswordStore,
+    win: WinId,
+    request: u64,
+    result: Result<Option<String>, String>,
+) {
+    match result.and_then(|notice| snapshot(store, None, "").map(|state| (state, notice))) {
+        Ok((state, notice)) => {
             emit(
                 events,
                 Event::State {
                     win,
                     request,
-                    result: Ok(state.clone()),
+                    result: Ok(Snapshot {
+                        notice,
+                        ..state.clone()
+                    }),
                 },
             );
             emit(

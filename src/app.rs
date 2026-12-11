@@ -780,6 +780,7 @@ impl App {
                 container,
                 path,
                 export,
+                master,
             } => {
                 self.passwords.command(passwords::Command::Csv {
                     win: self.cur,
@@ -787,6 +788,7 @@ impl App {
                     container,
                     path,
                     export,
+                    master,
                 });
             }
             UiCmd::PasswordContainerCreate { request, name } => {
@@ -850,14 +852,19 @@ impl App {
                 container,
                 master,
                 confirmation,
-            } => self.password_offer_save(id, container, master, confirmation),
+            } => self.password_offer_save(
+                id,
+                container,
+                master.map(crate::storage::passwords::Secret::take),
+                confirmation.map(crate::storage::passwords::Secret::take),
+            ),
             UiCmd::PasswordOfferDismiss { id } => self.password_offer_dismiss(id),
             UiCmd::PasswordFill { id } => self.password_fill_panel(id),
             UiCmd::PasswordFillUnlock {
                 id,
                 master,
                 confirmation,
-            } => self.password_fill_unlock(id, master, confirmation),
+            } => self.password_fill_unlock(id, master.take(), confirmation.take()),
             UiCmd::PasswordFillApply {
                 id,
                 container,

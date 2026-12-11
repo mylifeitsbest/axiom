@@ -24,6 +24,11 @@ function createPasswords(ax) {
   let confirmTimer = 0;
   let offer = null;
   let fill = null;
+  // Итог последнего импорта или экспорта (строка под полем пути).
+  let csvResult = '';
+  // Пароль, показанный в форме записи, живёт в ней недолго.
+  const REVEAL_MS = 30 * 1000;
+  let revealTimer = 0;
 
   const request = (cmd, params = {}, action = '') => {
     awaiting = serial++;
@@ -47,11 +52,15 @@ function createPasswords(ax) {
             <span class="inline"><select id="pwContainer"></select><input type="text" id="pwContainerName" maxlength="80" placeholder="Название нового контейнера"><button class="btn" data-pw="container-add">Создать</button></span>
             <span class="inline"><button class="btn" data-pw="container-rename">Переименовать</button><button class="btn ghost danger" data-pw="container-delete">Удалить контейнер</button></span>
             <small class="pw-confirm" id="pwContainerConfirm" hidden>Нажмите удаление ещё раз: записи этого контейнера будут удалены безвозвратно.</small></div>
-          <div class="srow col"><label class="sl" for="pwCsvPath"><b>Перенос паролей выбранного контейнера</b><small>Укажите полный путь к файлу CSV. При импорте совпадение сайта и логина обновляет запись. Экспорт создаёт новый файл с паролями в открытом виде.</small></label>
-            <span class="inline"><input id="pwCsvPath" placeholder="Полный путь к файлу .csv" spellcheck="false"><button class="btn" data-pw="import">Импортировать</button><button class="btn" data-pw="export">Экспортировать</button></span></div>
+          <div class="srow col" data-kw="перенос импорт экспорт csv google chrome edge opera brave firefox bitwarden"><label class="sl" for="pwCsvPath"><b>Перенос паролей выбранного контейнера</b><small>Полный путь к файлу CSV. Импорт понимает выгрузку Google, Chrome, Edge, Opera, Brave, Firefox и Bitwarden и не меняет уже сохранённые пароли. Для экспорта введите мастер-пароль ещё раз.</small></label>
+            <span class="inline"><input id="pwCsvPath" placeholder="Полный путь к файлу .csv" spellcheck="false"><button class="btn" data-pw="import">Импортировать</button></span>
+            <span class="inline"><input id="pwCsvMaster" type="password" maxlength="1024" autocomplete="off" placeholder="Мастер-пароль для экспорта"><button class="btn" data-pw="export">Экспортировать</button></span>
+            <small class="pw-warn">${icon('shield')}<span>В файле экспорта пароли не зашифрованы — удалите его после переноса. Не открывайте его в Excel и других таблицах: они могут выполнить формулы из полей.</span></small>
+            <small class="pw-result" id="pwCsvResult" role="status" hidden></small></div>
           <div class="srow" data-kw="поиск паролей сайты логины"><label class="sfind pw-find">${icon('search')}<input id="pwSearch" type="text" placeholder="Сайт или логин" spellcheck="false"></label></div>
         </div>
         <div class="pw-error" id="pwError" role="alert" hidden></div>
+        <div class="pw-damaged" id="pwDamaged" role="status" hidden></div>
         <div id="pwEditor"></div>
         <div class="card pw-list" id="pwList"></div>
         <div class="note">${icon('shield')}<span>Только локальный профиль Axiom: никакого аккаунта, сервера и синхронизации. Названия контейнеров, сайты, логины, заметки и пароли зашифрованы AES-256-GCM. Мастер-пароль не сохраняется; восстановить записи без него нельзя.</span></div>
@@ -67,7 +76,7 @@ function createPasswords(ax) {
     gate.innerHTML = `<form id="pwUnlockForm" class="srow col" data-kw="мастер пароль разблокировать создать хранилище">
       <span class="sl"><b>${status.configured ? 'Разблокируйте пароли' : 'Создайте локальное хранилище'}</b><small>${status.configured ? 'Ключи и список записей недоступны без мастер-пароля.' : 'Один мастер-пароль открывает все ваши изолированные контейнеры на этом компьютере.'}</small></span>
       <label class="pw-field">Мастер-пароль<input id="pwMaster" type="password" maxlength="1024" autocomplete="off" required autofocus></label>
-      ${status.configured ? '' : '<label class="pw-field">Ещё раз<input id="pwConfirmation" type="password" maxlength="1024" autocomplete="off" required></label><small>Не меньше 8 символов. Если забудете мастер-пароль, восстановить записи будет невозможно.</small>'}
+      ${status.configured ? '' : '<label class="pw-field">Ещё раз<input id="pwConfirmation" type="password" maxlength="1024" autocomplete="off" required></label><small>Не меньше 10 символов. Если забудете мастер-пароль, восстановить записи будет невозможно.</small>'}
       <button class="btn primary" type="submit">${status.configured ? 'Разблокировать' : 'Создать и разблокировать'}</button>
       <small class="pw-error" id="pwGateError" ${error ? '' : 'hidden'}>${esc(error)}</small></form>`;
   }
@@ -110,7 +119,7 @@ function createPasswords(ax) {
       <span class="sl"><b>${isNew ? 'Новая запись' : 'Изменить запись'}</b><small>Пароль запрошен только для этой записи и не появляется в общем списке.</small></span>
       <label class="pw-field">Сайт<input id="pwOrigin" type="text" maxlength="2048" value="${esc(editor.origin)}" placeholder="https://example.com" spellcheck="false"></label>
       <label class="pw-field">Логин<input id="pwUsername" type="text" maxlength="1024" value="${esc(editor.username)}" autocomplete="off"></label>
-      <label class="pw-field">Пароль<span class="pw-secret"><input id="pwPassword" type="${editor.show ? 'text' : 'password'}" maxlength="4096" value="${esc(editor.password)}" autocomplete="off"><button class="ib sm" data-pw="show" title="Показать или скрыть">${icon(editor.show ? 'eyeOff' : 'eye')}</button></span></label>
+      <label class="pw-field">Пароль<span class="pw-secret"><input id="pwPassword" type="${editor.show ? 'text' : 'password'}" maxlength="4096" value="${esc(editor.password)}" autocomplete="off"${editor.hidden ? ' placeholder="Скрыт. Оставьте пустым — пароль не изменится"' : ''}><button class="ib sm" data-pw="show" title="${editor.hidden ? 'Показать сохранённый пароль' : 'Показать или скрыть'}">${icon(editor.show ? 'eyeOff' : 'eye')}</button></span></label>
       <label class="pw-field">Контейнер<select id="pwEditContainer" ${isNew ? '' : 'disabled'}>${containers.map(c => `<option value="${esc(c.id)}" ${c.id === editor.container ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>
       <label class="pw-field">Заметка<textarea id="pwNote" maxlength="8192">${esc(editor.note || '')}</textarea></label>
       <div class="pw-generator"><b>Генератор</b><label>Длина <input id="pwGenLength" type="number" min="8" max="128" value="${editor.genLength || 20}"></label>
@@ -135,7 +144,65 @@ function createPasswords(ax) {
     renderEditor();
     const err = $('#pwError', sheet);
     if (err) { err.hidden = !error; err.textContent = error; }
+    const result = $('#pwCsvResult', sheet);
+    if (result) { result.hidden = !csvResult; result.textContent = csvResult; }
+    const damaged = $('#pwDamaged', sheet);
+    if (damaged) {
+      const lines = [];
+      if (status.damaged) lines.push(`Отложено повреждённых записей и контейнеров: ${status.damaged}. Они не удалены — лежат в папке passwords профиля с расширением .bad, остальные пароли на месте.`);
+      if (status.unreadable) lines.push(`Не удалось прочитать записей: ${status.unreadable} — файл занят другой программой или сохранён более новой версией Axiom. Они остались на месте и появятся, когда прочитаются.`);
+      damaged.hidden = !lines.length;
+      damaged.textContent = lines.join(' ');
+    }
+    watchSection();
   }
+
+  // ---------- показанный пароль не остаётся в форме ----------
+  // Пароль, открытый кнопкой «Изменить», убирается из формы через 30 секунд
+  // и сразу, как только настройки или этот раздел скрыты. Свой, набранный или
+  // сгенерированный пароль не трогаем: это несохранённый ввод человека.
+  function forgetRevealed() {
+    clearTimeout(revealTimer);
+    revealTimer = 0;
+    if (!editor || !editor.revealed || !editor.password) return;
+    editor.password = '';
+    editor.revealed = false;
+    editor.hidden = true;
+    editor.show = false;
+    // Правим поле на месте, без перерисовки формы: курсор в заметке или логине
+    // остаётся там, где человек печатает.
+    const input = $('#pwPassword', sheet);
+    if (input) { input.value = ''; input.type = 'password'; input.placeholder = 'Скрыт. Оставьте пустым — пароль не изменится'; }
+    const eye = $('[data-pw="show"]', sheet);
+    if (eye) { eye.innerHTML = icon('eye'); eye.title = 'Показать сохранённый пароль'; }
+    $('[data-pw="copy"]', sheet)?.remove();
+  }
+  function armReveal() {
+    clearTimeout(revealTimer);
+    revealTimer = setTimeout(forgetRevealed, REVEAL_MS);
+  }
+  function forgetExportMaster() {
+    const input = $('#pwCsvMaster', sheet);
+    if (input) input.value = '';
+  }
+  const shown = () => {
+    const section = $('#pwGate', sheet)?.closest('.ssec');
+    return sheet.classList.contains('on') && !document.hidden && !!section && !section.hidden;
+  };
+  function onVisibility() {
+    if (shown()) return;
+    forgetRevealed();
+    forgetExportMaster();
+  }
+  let watched = null;
+  function watchSection() {
+    const section = $('#pwGate', sheet)?.closest('.ssec');
+    if (!section || section === watched) return;
+    watched = section;
+    new MutationObserver(onVisibility).observe(section, { attributes: true, attributeFilter: ['hidden'] });
+  }
+  new MutationObserver(onVisibility).observe(sheet, { attributes: true, attributeFilter: ['class'] });
+  document.addEventListener('visibilitychange', onVisibility);
 
   function arm(key) {
     clearTimeout(confirmTimer);
@@ -169,25 +236,37 @@ function createPasswords(ax) {
     entries = Array.isArray(m.state.entries) ? m.state.entries : [];
     if (m.request === awaiting) {
       awaiting = 0;
-      if (['save', 'lock'].includes(pendingAction)) { editor = null; editorVersion++; }
+      if (['save', 'lock'].includes(pendingAction)) { editor = null; editorVersion++; clearTimeout(revealTimer); }
       if (pendingAction === 'export') ax.toast('Контейнер экспортирован в CSV');
       if (pendingAction === 'import') ax.toast('Импорт паролей завершён');
+      if (['export', 'import'].includes(pendingAction)) csvResult = m.state.notice || '';
       pendingAction = '';
       error = '';
     }
-    if (!status.unlocked) { editor = null; close(); }
+    if (!status.unlocked) { editor = null; csvResult = ''; clearTimeout(revealTimer); close(); }
     syncSheet();
   }
 
   function onRecord(m) {
     if (m.request !== awaiting) return;
     awaiting = 0;
+    const action = pendingAction;
+    pendingAction = '';
     if (m.error) { error = m.error; syncSheet(); return; }
     if (!m.entry) return;
-    editor = { ...m.entry, show: false };
+    if (action === 'reveal-password' && editor && editor.id === m.entry.id) {
+      // Скрытый пароль запрошен снова: остальные правки в форме остаются.
+      editor.password = m.entry.password;
+      editor.hidden = false;
+      editor.show = true;
+    } else {
+      editor = { ...m.entry, show: false };
+    }
+    editor.revealed = true;
     editorVersion++;
     error = '';
     syncSheet();
+    if (shown()) armReveal(); else forgetRevealed();
   }
 
   function onGenerated(m) {
@@ -199,6 +278,8 @@ function createPasswords(ax) {
     else {
       editor.password = m.password;
       editor.show = true;
+      editor.revealed = false;
+      editor.hidden = false;
       editorVersion++;
       syncSheet();
     }
@@ -209,6 +290,8 @@ function createPasswords(ax) {
     const map = { pwOrigin: 'origin', pwUsername: 'username', pwPassword: 'password', pwNote: 'note', pwGenLength: 'genLength' };
     const key = map[target.id];
     if (key) editor[key] = target.type === 'number' ? +target.value : target.value;
+    // Пароль поменяли руками — это уже ввод человека, а не показанный сохранённый.
+    if (target.id === 'pwPassword') { editor.revealed = false; editor.hidden = false; }
     if (target.id === 'pwEditContainer') editor.container = target.value;
     if (target.id === 'pwGenUpper') editor.genUpper = target.checked;
     if (target.id === 'pwGenNumbers') editor.genNumbers = target.checked;
@@ -251,13 +334,21 @@ function createPasswords(ax) {
         const path = $('#pwCsvPath', sheet).value.trim();
         if (!selected || !path) { error = 'Выберите контейнер и укажите полный путь к CSV'; syncSheet(); break; }
         const action = b.dataset.pw;
-        request('password_csv', { container: selected, path, export: action === 'export' }, action);
+        const master = action === 'export' ? $('#pwCsvMaster', sheet)?.value || '' : '';
+        if (action === 'export' && !master) { error = 'Для экспорта введите мастер-пароль'; syncSheet(); $('#pwCsvMaster', sheet)?.focus(); break; }
+        csvResult = '';
+        request('password_csv', { container: selected, path, export: action === 'export', master }, action);
+        forgetExportMaster();
+        syncSheet();
         break;
       }
       case 'lock': request('password_lock', {}, 'lock'); break;
       case 'new': newEditor(); break;
-      case 'show': if (editor) { editor.show = !editor.show; editorVersion++; renderEditor(true); } break;
-      case 'cancel': editor = null; editorVersion++; syncSheet(); break;
+      case 'show':
+        if (editor?.hidden && editor.id) { request('password_reveal', { container: editor.container, id: editor.id }, 'reveal-password'); break; }
+        if (editor) { editor.show = !editor.show; editorVersion++; renderEditor(true); }
+        break;
+      case 'cancel': editor = null; editorVersion++; clearTimeout(revealTimer); syncSheet(); break;
       case 'copy': if (editor?.password) { ax.copyText(editor.password); ax.toast('Пароль скопирован'); } break;
       case 'generate': {
         if (!editor) newEditor();
@@ -323,7 +414,7 @@ function createPasswords(ax) {
   }
   function masterFields(configured) {
     return `<label class="pw-field">Мастер-пароль<input id="pwpMaster" type="password" maxlength="1024" autocomplete="off"></label>
-      ${configured ? '' : '<label class="pw-field">Ещё раз<input id="pwpConfirmation" type="password" maxlength="1024" autocomplete="off"></label><small>Не меньше 8 символов. Без мастер-пароля записи не восстановить.</small>'}`;
+      ${configured ? '' : '<label class="pw-field">Ещё раз<input id="pwpConfirmation" type="password" maxlength="1024" autocomplete="off"></label><small>Не меньше 10 символов. Без мастер-пароля записи не восстановить.</small>'}`;
   }
   function renderPopup() {
     if (offer) {

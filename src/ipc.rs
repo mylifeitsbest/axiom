@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use thiserror::Error;
 
+use crate::storage::passwords::Secret;
+
 /// Максимальный размер одного сообщения от интерфейса.
 const MAX_MESSAGE: usize = 256 * 1024;
 /// Максимальная длина ввода адресной строки.
@@ -326,11 +328,12 @@ pub enum UiCmd {
         #[serde(default)]
         q: String,
     },
+    /// Мастер-пароли — [`Secret`]: в `Debug` команды их не видно, после — затираются.
     PasswordUnlock {
         request: u64,
-        master: String,
+        master: Secret,
         #[serde(default)]
-        confirmation: String,
+        confirmation: Secret,
     },
     PasswordLock {
         request: u64,
@@ -340,6 +343,9 @@ pub enum UiCmd {
         container: String,
         path: String,
         export: bool,
+        /// Мастер-пароль ещё раз: без него экспорт не выполняется.
+        #[serde(default)]
+        master: Secret,
     },
     PasswordContainerCreate {
         request: u64,
@@ -381,9 +387,9 @@ pub enum UiCmd {
         #[serde(default)]
         container: Option<String>,
         #[serde(default)]
-        master: Option<String>,
+        master: Option<Secret>,
         #[serde(default)]
-        confirmation: Option<String>,
+        confirmation: Option<Secret>,
     },
     PasswordOfferDismiss {
         id: u64,
@@ -394,9 +400,9 @@ pub enum UiCmd {
     },
     PasswordFillUnlock {
         id: u64,
-        master: String,
+        master: Secret,
         #[serde(default)]
-        confirmation: String,
+        confirmation: Secret,
     },
     PasswordFillApply {
         id: u64,
@@ -1118,8 +1124,8 @@ fn validate(cmd: &UiCmd) -> Result<(), IpcError> {
             if *request == 0 {
                 return Err(IpcError::Invalid("password_request"));
             }
-            short(master, 1024, "master")?;
-            short(confirmation, 1024, "master")?;
+            short(master.expose(), 1024, "master")?;
+            short(confirmation.expose(), 1024, "master")?;
         }
         UiCmd::PasswordLock { request }
         | UiCmd::PasswordCsv { request, .. }
@@ -1141,10 +1147,14 @@ fn validate(cmd: &UiCmd) -> Result<(), IpcError> {
         }
         UiCmd::PasswordContainerDelete { id, .. } => short(id, 32, "password_id")?,
         UiCmd::PasswordCsv {
-            container, path, ..
+            container,
+            path,
+            master,
+            ..
         } => {
             short(container, 32, "password_id")?;
             short(path, 4096, "path")?;
+            short(master.expose(), 1024, "master")?;
         }
         UiCmd::PasswordSave { draft, .. } => {
             short(&draft.container, 32, "password_id")?;
@@ -1174,10 +1184,10 @@ fn validate(cmd: &UiCmd) -> Result<(), IpcError> {
                 short(container, 32, "password_id")?;
             }
             if let Some(master) = master {
-                short(master, 1024, "master")?;
+                short(master.expose(), 1024, "master")?;
             }
             if let Some(confirmation) = confirmation {
-                short(confirmation, 1024, "master")?;
+                short(confirmation.expose(), 1024, "master")?;
             }
         }
         UiCmd::PasswordFillApply {
@@ -1744,6 +1754,29 @@ impl ToUi<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn master_passwords_never_reach_debug_output() {
+        for raw in [
+            r#"{"cmd":"password_unlock","request":1,"master":"hunter2 master","confirmation":"hunter2 master"}"#,
+            r#"{"cmd":"password_fill_unlock","id":1,"master":"hunter2 master"}"#,
+            r#"{"cmd":"password_offer_save","id":1,"master":"hunter2 master","confirmation":"hunter2 master"}"#,
+            r#"{"cmd":"password_csv","request":1,"container":"c","path":"/x.csv","export":true,"master":"hunter2 master"}"#,
+            r#"{"cmd":"password_save","request":1,"draft":{"id":null,"container":"c","origin":"https://a.example","username":"u","password":"hunter2 master","note":"hunter2 master"}}"#,
+        ] {
+            let Ok(cmd) = parse(raw) else {
+                panic!("не разобрано: {raw}");
+            };
+            let shown = format!("{cmd:?}");
+            assert!(!shown.contains("hunter2"), "{shown}");
+        }
+        let Ok(UiCmd::PasswordCsv { master, .. }) = parse(
+            r#"{"cmd":"password_csv","request":1,"container":"c","path":"/x.csv","export":false}"#,
+        ) else {
+            panic!("импорт без мастер-пароля не разобран");
+        };
+        assert!(master.expose().is_empty());
+    }
 
     #[test]
     fn parses_bookmark_commands() {

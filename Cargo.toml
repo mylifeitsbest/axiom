@@ -14,8 +14,10 @@ publish = false
 # (он весит 0,8 МБ): домен сайта считает src/adblock/domain.rs.
 adblock = { version = "0.13.6", default-features = false, features = ["full-regex-handling"] }
 # Локальный менеджер паролей: AES-256-GCM и Argon2id, без сетевого хранилища.
-aes-gcm = "0.10"
-argon2 = "0.5"
+# zeroize: ключи раундов AES, ключ GHASH и рабочая память Argon2 затираются после работы.
+aes = { version = "0.8", features = ["zeroize"] }
+aes-gcm = { version = "0.10", features = ["zeroize"] }
+argon2 = { version = "0.5", features = ["zeroize"] }
 anyhow = "1.0.105"
 directories = "6.0.0"
 # Встроенные списки фильтров сжаты build.rs: распаковка при запуске.

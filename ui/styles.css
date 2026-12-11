@@ -967,7 +967,10 @@ button.trp-row .i{width:15px;height:15px;color:var(--t2)}
 .lnk .i{width:14px;height:14px}
 .lnk[hidden]{display:none}
 .dlp-list{display:flex;flex-direction:column;gap:1px;min-height:0;overflow:auto}
-.dli{display:flex;align-items:center;gap:10px;min-height:50px;padding:6px 4px 6px 8px;border-radius:calc(var(--r)*.75);transition:background-color var(--d1)}
+/* flex:none — строка не сжимается, когда список длиннее панели: иначе высокие строки
+   (файл ждёт решения — подпись и кнопки под именем) ужимались до min-height, кнопки
+   вылезали на имя следующего файла, а прокрутки не было. Так список прокручивается. */
+.dli{display:flex;align-items:center;gap:10px;min-height:50px;padding:6px 4px 6px 8px;border-radius:calc(var(--r)*.75);flex:none;transition:background-color var(--d1)}
 .dli:hover{background:var(--s2)}
 /* Скачанный файл можно утащить на сайт или в папку (ui/downloads.js, dragSource). */
 .dli[data-drag-file]{cursor:grab}

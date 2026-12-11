@@ -533,19 +533,71 @@
   darkScheme.addEventListener('change', () => { if (A.mode === 'system') applyAppearance(); });
 
   // Плавная смена темы: новый вид «разливается» кругом от точки клика.
+  // Выбор без щелчка (клавиатура, «Помощник»), пока круг ещё идёт, применяется сразу и
+  // без нового перехода: внутри круга — живой вид окна, он и покажет последнюю тему.
+  // Переход снимает старый вид кадр-другой, прежде чем позвать свою функцию: выбор за
+  // это время ждёт её и применяется следом, а не раньше.
+  let swapping = null; // идущий переход
+  let swapQueue = null; // выборы, которые ждут функцию перехода
+  let swapCircle = null; // круг идущего перехода
   function swap(fn, ev) {
-    if (!document.startViewTransition || !speed()) { fn(); return; }
+    if (swapQueue) { swapQueue.push(fn); return; }
+    if (swapping || !document.startViewTransition || !speed()) { fn(); return; }
     const x = ev?.clientX ?? innerWidth / 2;
     const y = ev?.clientY ?? innerHeight / 2;
-    const vt = document.startViewTransition(fn);
+    const queue = swapQueue = [fn];
+    const vt = swapping = document.startViewTransition(() => {
+      if (swapQueue === queue) swapQueue = null;
+      for (const f of queue.splice(0)) f();
+    });
+    const done = () => { if (swapping === vt) { swapping = null; swapCircle = null; } };
+    vt.finished.then(done, done);
     vt.ready.then(() => {
+      if (swapping !== vt) return;
       const r = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
-      document.documentElement.animate(
+      swapCircle = root.animate(
         { clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${r}px at ${x}px ${y}px)`] },
         { duration: ms(650), easing: 'cubic-bezier(.22,1,.36,1)', pseudoElement: '::view-transition-new(root)' },
       );
     }).catch(() => {});
   }
+  // Пока идёт переход, Chromium отдаёт мышь не кнопкам, а корню документа — и
+  // pointer-events:none на слое перехода тут не помогает. Тему, выбранную, пока круг от
+  // прошлой ещё разливается (0,65 с), Axiom просто не замечал, и оставалась прежняя (#130).
+  // Нажатие в это время обрывает круг — прошлый выбор сразу виден целиком. Щелчок от
+  // такого нажатия Chromium всё равно отдаёт корню: передаём его тому, что под курсором,
+  // и новая тема разливается своим кругом.
+  let pressedAt = null; // что под курсором на самом деле нажали, пока шёл круг
+  function endSwap() {
+    const vt = swapping;
+    swapping = null;
+    // Круг — анимация на слое перехода. Не снять её до обрыва — и при частых щелчках
+    // процесс интерфейса падал (STATUS_BREAKPOINT в WebView2 158): снимаем её первой.
+    swapCircle?.cancel();
+    swapCircle = null;
+    vt.skipTransition();
+    // Оборванный переход ещё не позвал свою функцию — выборы применяются сейчас.
+    const queue = swapQueue;
+    swapQueue = null;
+    if (queue) for (const f of queue.splice(0)) f();
+  }
+  addEventListener('pointerdown', (e) => {
+    pressedAt = null;
+    if (!swapping) return;
+    endSwap();
+    pressedAt = document.elementFromPoint(e.clientX, e.clientY);
+  }, true);
+  addEventListener('click', (e) => {
+    if (!pressedAt || e.target !== root) return;
+    // Как у обычного щелчка: общий предок того, где нажали и где отпустили.
+    let el = pressedAt;
+    pressedAt = null;
+    const up = document.elementFromPoint(e.clientX, e.clientY);
+    while (el && !el.contains(up)) el = el.parentElement;
+    if (!el || el === root) return;
+    e.stopImmediatePropagation();
+    el.dispatchEvent(new MouseEvent('click', e));
+  }, true);
 
   let saveTimer;
   function saveSettings(now) {

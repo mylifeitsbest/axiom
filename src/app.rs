@@ -255,7 +255,7 @@ impl App {
         // в окно своей вкладки.
         #[cfg(windows)]
         crate::tabs::popups::set_parent(&window);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(windows, target_os = "linux"))]
         crate::ui::hotkeys::install_window(&window, events.clone());
         // Папку движок создал бы и сам, но на Linux — с открытыми правами.
         let _ = crate::storage::private_dir(&paths.webview_data());
@@ -406,6 +406,8 @@ impl App {
                 }
             },
             UserEvent::Hotkey(hotkey) => self.on_hotkey(hotkey)?,
+            #[cfg(windows)]
+            UserEvent::KeyboardOnWindow(_) => self.keyboard_from_window(),
             UserEvent::Adblock(event) => self.on_adblock(event),
             #[cfg(windows)]
             UserEvent::Extensions(event) => self.on_extensions(event),
@@ -2341,6 +2343,17 @@ impl App {
             self.focus_active_page();
         } else {
             let _ = self.win().ui.focus();
+        }
+    }
+
+    /// Клавиатура досталась самому окну, а вернуть её туда, где она была, нельзя
+    /// (`hotkeys::install_window`): отдать её странице активной вкладки или интерфейсу.
+    /// Сочетания у самого окна никто не ловит, и Ctrl+Tab молчал бы до щелчка мышью.
+    #[cfg(windows)]
+    fn keyboard_from_window(&self) {
+        let win = &self.win().window;
+        if !crate::tabs::webview::test_mode() && crate::ui::hotkeys::keyboard_on(win) {
+            self.focus_switched();
         }
     }
 

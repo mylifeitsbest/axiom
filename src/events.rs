@@ -19,6 +19,10 @@ pub enum UserEvent {
     Ui(crate::tabs::WinId, String),
     /// Горячая клавиша, нажатая внутри страницы или панели ИИ.
     Hotkey(Hotkey),
+    /// Клавиатура досталась самому окну Axiom (HWND), и вернуть её в webview, где она
+    /// была, нельзя (`ui::hotkeys::install_window`).
+    #[cfg(windows)]
+    KeyboardOnWindow(isize),
     /// Блокировка рекламы: движок собран, списки проверены, что-то заблокировано.
     Adblock(crate::adblock::Event),
     #[cfg(windows)]

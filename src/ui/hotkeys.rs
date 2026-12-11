@@ -3,6 +3,8 @@
 //! Когда фокус в интерфейсе, клавиши ловит JS и присылает их через IPC.
 //! Когда фокус на странице, на Windows клавиши перехватываются нативно
 //! (событие WebView2 `AcceleratorKeyPressed`): сайт не может их ни подделать, ни заблокировать.
+//! Клавиатуру, которая досталась самому окну, Windows-версия возвращает в webview
+//! (`install_window`), иначе сочетания там ловить некому.
 
 use tao::event_loop::EventLoopProxy;
 use wry::WebView;
@@ -312,6 +314,125 @@ fn intercept(webview: &WebView, events: EventLoopProxy<UserEvent>, page_tools: b
 /// На других платформах клавиши ловятся на уровне окна (см. `install_window`).
 #[cfg(not(windows))]
 fn intercept(_webview: &WebView, _events: EventLoopProxy<UserEvent>, _page_tools: bool) {}
+
+/// Windows: сочетания ловят только webview (страница — `AcceleratorKeyPressed`, интерфейс —
+/// JS), у самого окна tao их не ловит никто. А клавиатуру Windows отдаёт как раз окну,
+/// когда его снова делают активным: Alt+Tab, значок на панели задач, окно развернули,
+/// закрылся диалог выбора файла. После этого Ctrl+Tab, Ctrl+T и ввод на странице молчали,
+/// пока по окну не щёлкнут мышью. Теперь окно, уходя на задний план, запоминает webview
+/// с клавиатурой и, получив её само, сразу возвращает ему — как диспетчер диалогов
+/// Windows. Возвращать некуда (первый показ окна, вкладку закрыли) — решает приложение
+/// по `UserEvent::KeyboardOnWindow`: страница активной вкладки или интерфейс.
+#[cfg(windows)]
+pub fn install_window(window: &tao::window::Window, events: EventLoopProxy<UserEvent>) {
+    use tao::platform::windows::WindowExtWindows;
+    use windows::Win32::{Foundation::HWND, UI::Shell::SetWindowSubclass};
+
+    let keeper = Box::into_raw(Box::new(Keeper {
+        events,
+        saved: std::cell::Cell::new(0),
+    }));
+    // SAFETY: окно tao живое; `keeper` освобождает `keep_keyboard` на WM_NCDESTROY.
+    let ok = unsafe {
+        SetWindowSubclass(
+            HWND(window.hwnd() as _),
+            Some(keep_keyboard),
+            KEEPER_ID,
+            keeper as usize,
+        )
+    };
+    if !ok.as_bool() {
+        // SAFETY: обработчик не поставлен, указатель больше ни у кого.
+        drop(unsafe { Box::from_raw(keeper) });
+    }
+}
+
+#[cfg(windows)]
+const KEEPER_ID: usize = 0x4158_4B46;
+
+#[cfg(windows)]
+struct Keeper {
+    events: EventLoopProxy<UserEvent>,
+    /// Дочернее окно (webview), где была клавиатура, когда окно уходило на задний план.
+    saved: std::cell::Cell<isize>,
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn keep_keyboard(
+    hwnd: windows::Win32::Foundation::HWND,
+    msg: u32,
+    wparam: windows::Win32::Foundation::WPARAM,
+    lparam: windows::Win32::Foundation::LPARAM,
+    _id: usize,
+    data: usize,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::{
+        Foundation::HWND,
+        UI::{
+            Input::KeyboardAndMouse::{GetFocus, SetFocus},
+            Shell::{DefSubclassProc, RemoveWindowSubclass},
+            WindowsAndMessaging::{
+                IsChild, IsWindowVisible, WA_INACTIVE, WM_ACTIVATE, WM_NCDESTROY, WM_SETFOCUS,
+            },
+        },
+    };
+
+    let keeper = data as *mut Keeper;
+    match msg {
+        // Уходит на задний план: клавиатура в этот момент ещё у webview.
+        WM_ACTIVATE if (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE => {
+            // SAFETY: окна этого потока; `keeper` живёт до WM_NCDESTROY.
+            unsafe {
+                let focus = GetFocus();
+                let child = !focus.is_invalid() && IsChild(hwnd, focus).as_bool();
+                (*keeper)
+                    .saved
+                    .set(if child { focus.0 as isize } else { 0 });
+            }
+        }
+        // Клавиатура у самого окна: сначала tao отметит фокус, потом — вернуть.
+        // Спрятанная вкладка или закрытое окно расширения — не место для неё.
+        // Запомненное — только на одно возвращение: потом оно устаревает.
+        WM_SETFOCUS => {
+            // SAFETY: те же аргументы, что пришли обработчику; окна этого потока.
+            unsafe {
+                let result = DefSubclassProc(hwnd, msg, wparam, lparam);
+                let saved = HWND((*keeper).saved.replace(0) as _);
+                let back = !saved.is_invalid()
+                    && IsChild(hwnd, saved).as_bool()
+                    && IsWindowVisible(saved).as_bool()
+                    && {
+                        let _ = SetFocus(Some(saved));
+                        GetFocus() == saved
+                    };
+                if !back {
+                    let event = UserEvent::KeyboardOnWindow(hwnd.0 as isize);
+                    let _ = (*keeper).events.send_event(event);
+                }
+                return result;
+            }
+        }
+        WM_NCDESTROY => {
+            // SAFETY: последнее сообщение окна: снять свой обработчик и освободить данные.
+            unsafe {
+                let _ = RemoveWindowSubclass(hwnd, Some(keep_keyboard), KEEPER_ID);
+                drop(Box::from_raw(keeper));
+            }
+        }
+        _ => {}
+    }
+    // SAFETY: те же аргументы, что пришли обработчику.
+    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+}
+
+/// Клавиатура всё ещё у самого окна (а не у webview в нём).
+#[cfg(windows)]
+pub fn keyboard_on(window: &tao::window::Window) -> bool {
+    use tao::platform::windows::WindowExtWindows;
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+    // SAFETY: только читает, у какого окна потока клавиатура.
+    unsafe { GetFocus() }.0 as isize == window.hwnd()
+}
 
 /// Linux: обработчик `key-press-event` окна GTK срабатывает раньше, чем клавиша
 /// доходит до WebKitGTK, поэтому сочетания работают и внутри страниц.

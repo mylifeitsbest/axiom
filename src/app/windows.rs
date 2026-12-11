@@ -209,6 +209,15 @@ impl App {
                 owner: Owner::Ai, ..
             }
             | UserEvent::AiLeft(_) => return self.known(self.ai_win),
+            #[cfg(windows)]
+            UserEvent::KeyboardOnWindow(hwnd) => {
+                use tao::platform::windows::WindowExtWindows;
+                return self
+                    .wins
+                    .iter()
+                    .find(|w| w.window.hwnd() == *hwnd)
+                    .map_or_else(|| self.front(), |w| w.id);
+            }
             _ => return self.front(),
         };
         match tab {
@@ -271,7 +280,7 @@ impl App {
         let id = self.next_win;
         self.next_win += 1;
         let window = build_window(target, place, maximized)?;
-        #[cfg(target_os = "linux")]
+        #[cfg(any(windows, target_os = "linux"))]
         crate::ui::hotkeys::install_window(&window, self.events.clone());
         let look = Look {
             background: ipc::parse_hex(&self.settings.colors.window).unwrap_or((20, 20, 24, 255)),

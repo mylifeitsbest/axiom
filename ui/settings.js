@@ -304,10 +304,10 @@ function createPanels(ax) {
           ${row('Кнопка ИИ', 'Панель открывается и по Ctrl+K', toggle('data-key', 'showAiBtn'))}
           ${row('Панель закладок', 'Под адресной строкой, видна, когда есть закладки. Ctrl+Shift+B', toggle('data-key', 'bookmarksBar'), 'data-kw="закладки избранное bookmarks панель закладок"')}
           ${row('Кнопка прокси', 'Щит рядом с кнопкой ИИ: виден при своём прокси и при включённом WARP. Выключили WARP щитом — щит остаётся', toggle('data-key', 'showNetBtn'), 'data-kw="прокси proxy warp vpn впн cloudflare щит обход блокировок"')}
-          ${row('Островок', 'Чёлка сверху: видео на других вкладках и загрузки', toggle('data-key', 'island'), 'id="islRow"')}
+          ${row('Островок', 'Чёлка сверху: видео на других вкладках и загрузки. Выключите — чёлки не будет совсем', toggle('data-key', 'island'), 'id="islRow" data-kw="островок чёлка челка вырез dynamic island notch"')}
           ${row('Видео в островке', 'Навели мышь на чёлку — из неё вылетает видео той вкладки', toggle('data-key', 'islandVideo'), 'id="islVideoRow"')}
           ${row('Кнопка «Видео в окне»', 'В островке: видео в отдельное окошко, его можно таскать и закрыть', toggle('data-key', 'islandPip'), 'id="islPipRow"')}
-          ${row('Островок при вкладках сбоку', 'Сверху — над страницей, в панели — над вкладками', '<span class="seg" data-key="islandSide"><button data-v="top">Сверху</button><button data-v="panel">В панели</button></span>', 'data-show="layout=side"')}
+          ${row('Островок при вкладках сбоку', 'Сверху — над страницей, в панели — над вкладками', '<span class="seg" data-key="islandSide"><button data-v="top">Сверху</button><button data-v="panel">В панели</button></span>', 'id="islSideRow"')}
           ${row('Полный адрес', 'Иначе — только домен', toggle('data-key', 'fullUrl'))}
         </div>
         <h4>Новая вкладка</h4><div class="card">
@@ -540,9 +540,12 @@ function createPanels(ax) {
       $('#siteScheme').textContent = ax.A.mode === 'system' ? 'Как в системе' : document.documentElement.dataset.mode === 'light' ? 'Светлая' : 'Тёмная';
       $('#forceDarkRow').hidden = sys.platform !== 'windows';
       $('#gpuRow').hidden = sys.platform !== 'linux';
-      $('#islVideoRow').hidden = !win && sys.platform !== 'linux';
+      // Настройки островка — пока он включён: выключенного нет совсем.
+      const isl = ax.A.island !== false;
+      $('#islVideoRow').hidden = !isl || (!win && sys.platform !== 'linux');
       // «Картинки в картинке» в WebKitGTK нет.
-      $('#islPipRow').hidden = !win;
+      $('#islPipRow').hidden = !isl || !win;
+      $('#islSideRow').hidden = !isl || ax.A.layout !== 'side';
       ax.translate.syncSheet();
       ax.adblock.syncSheet();
       ax.perms.syncSheet();

@@ -17,6 +17,8 @@
 // из чёлки нет (музыка, загрузка, видео в островке выключено); карточка в боковой панели
 // раскрывается как обычно — страницу она не задевает. Видео из чёлки на Linux есть: это
 // сама вкладка поверх страницы (src/tabs/mini.rs), «Видео в окне» — нет.
+// Выключенный в настройках («Островок») — его нет ни в одной раскладке: ни чёлки, ни
+// места под неё, ни загрузок в ней, и страницы он о своём видео не спрашивает.
 function createIsland(ax) {
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
@@ -93,6 +95,8 @@ function createIsland(ax) {
   // Видео, которое смотрят (не немое превью и не просто звук).
   const isVideo = (id) => { const i = media.get(id); return !!i && i.video && !i.muted; };
   function videoTab() {
+    // Выключенный островок страницы не спрашивает: показывать их видео негде.
+    if (!enabled) return null;
     const tabs = ax.tabs();
     const now = performance.now();
     for (const t of tabs) {
@@ -627,7 +631,7 @@ function createIsland(ax) {
     if (hold === now) hold = null;
     // Ушли с вкладки, где включали видео (пусть оно на паузе или без звука), — островок
     // её подхватит: из него видео можно досмотреть. Ответ страницы — в onMedia.
-    const left = prev != null && ax.tabs().find((t) => t.id === prev && !t.sleeping && /^https?:/.test(t.url));
+    const left = enabled && prev != null && ax.tabs().find((t) => t.id === prev && !t.sleeping && /^https?:/.test(t.url));
     leaving = left ? prev : null;
     if (left) ask(prev);
     // Вернулись на вкладку, чьё видео показано из чёлки, — оно снова на странице.
@@ -860,7 +864,7 @@ function createIsland(ax) {
     lastStatus = new Map(items.map((d) => [d.id, d.status]));
     downloads = items;
     // Первый список — загрузки с прошлого раза, их не отмечаем.
-    const fin = before && items.find((d) => d.status === 'done' && before.get(d.id) === 'active');
+    const fin = enabled && before && items.find((d) => d.status === 'done' && before.get(d.id) === 'active');
     if (fin) {
       done = { id: fin.id, name: fin.name };
       clearTimeout(doneTimer);
@@ -887,6 +891,7 @@ function createIsland(ax) {
     sync();
   }
   function onMedia(m) {
+    if (!enabled) return; // ответ на вопрос, заданный до выключения
     const id = +m.id;
     if (m.info && typeof m.info === 'object') media.set(id, m.info); else media.delete(id);
     // Видео в островке встало на паузу (кликом по нему или кнопкой) — держим вкладку,
@@ -914,6 +919,22 @@ function createIsland(ax) {
     if (peeking != null) ax.send({ cmd: 'media', id: peeking, action: 'unpeek' });
   }
 
+  // Островок выключили в настройках: видео из чёлки — обратно во вкладку, а что играло
+  // и какую вкладку держали — забываем. Чёлку, промежуток в ряду вкладок, место в боковой
+  // панели и полосу над страницей убирает sync (place() — null), остров с видео — Rust
+  // (island_dock без места). Пока он выключен, страницы о видео не спрашиваются.
+  let offTimer = 0;
+  function forget() {
+    if (peeking != null) ax.send({ cmd: 'media', id: peeking, action: 'unpeek' });
+    clearTimeout(hoverTimer);
+    clearTimeout(doneTimer);
+    done = null;
+    hold = null;
+    leaving = null;
+    since.clear();
+    media.clear();
+  }
+
   return {
     sync,
     onDownloads,
@@ -925,7 +946,10 @@ function createIsland(ax) {
     // раскрытый островок зайти на страницу (есть ли под ним снимок — нет на Linux).
     configure(o) {
       const was = [enabled, showVideo, showPip, collapsed, sidePlace, barDown, overPage].join();
+      const wasOn = enabled;
       enabled = o.enabled !== false;
+      if (wasOn && !enabled) forget();
+      if (enabled) { clearTimeout(offTimer); el.hidden = false; }
       showVideo = o.video !== false;
       showPip = o.pip !== false;
       collapsed = !!o.collapsed;
@@ -936,6 +960,8 @@ function createIsland(ax) {
         el.querySelector('.isl-r').dataset.k = '';
         sync();
       }
+      // Чёлка уехала — её больше нет и для читалок экрана, до включения.
+      if (wasOn && !enabled) offTimer = setTimeout(() => { if (!enabled) el.hidden = true; }, ax.ms(420) + 60);
     },
     isOpen: () => opened,
   };

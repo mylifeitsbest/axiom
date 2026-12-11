@@ -77,7 +77,7 @@
   const FAV_COLORS = ['#7F77DD', '#1D9E75', '#D85A30', '#378ADD', '#D4537E', '#BA7517', '#639922', '#534AB7'];
 
   // ---------- состояние ----------
-  const S = { tabs: [], active: null, aiOpen: false, canRestore: false, topSites: null, maximized: false };
+  const S = { tabs: [], groups: [], active: null, aiOpen: false, canRestore: false, topSites: null, maximized: false };
   let A = { ...DEFAULTS };
   // no_sleep_sites: null — настройки ещё не пришли, Rust список не трогает.
   let B = { double_search: true, proxy_mode: 'warp', proxy_custom: '', proxy_bypass: [], warp_ipv6: false, ai_new_chat: true, ai_google_header: false, newtab_frequent: true, sleep_minutes: 5, live_tabs: 3, no_sleep_sites: null, onboarded: true, check_updates: true, strip_tracking: true, crash_reports: true, usage_stats: true, adblock: true, adblock_updates: true, search_suggest: true, search_engine: 'duckduckgo', search_custom: '', user_agent: 'default', user_agent_custom: '', referer: 'default', referer_custom: '' };
@@ -206,7 +206,7 @@
 
   // ---------- меню вкладки (ui/tabmenu.js) ----------
   const tm = createTabMenu({
-    send, ms, setOverlay, NEWTAB, tabs: () => S.tabs, canRestore: () => S.canRestore, volume: () => SYS.platform !== 'linux',
+    send, ms, esc, setOverlay, NEWTAB, tabs: () => S.tabs, groups: () => S.groups, canRestore: () => S.canRestore, volume: () => SYS.platform !== 'linux',
     // Меню панели: перенести её к другому краю окна или открыть раскладку.
     barDown: () => barDown(),
     bar(what) {
@@ -689,9 +689,31 @@
   }
 
   // ---------- вкладки ----------
+  // Группа вкладок (src/tabs/mod.rs): перед её вкладками — метка (.tgrp) с названием
+  // и цветом. Щелчок по метке сворачивает и разворачивает группу, правый щелчок —
+  // меню группы (ui/tabmenu.js). Вкладки свёрнутой группы остаются в полосе (.gx),
+  // но не видны и не занимают места.
   const tabEls = new Map();
+  const grpEls = new Map();
+  // Пока вкладку тащат, полоса не перестраивается: тащимая не должна прыгать назад.
+  let tabsLater = false;
+  const tabsWord = (n) => (n % 10 === 1 && n % 100 !== 11 ? 'вкладка' : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? 'вкладки' : 'вкладок');
+  // Что стоит в полосе: метки групп и вкладки по порядку (ключи для сравнения).
+  function stripKeys() {
+    const keys = [];
+    let open = null;
+    for (const t of S.tabs) {
+      const g = t.group ?? null;
+      if (g !== null && g !== open && S.groups.some((x) => x.id === g)) keys.push('g' + g);
+      open = g;
+      keys.push('t' + t.id);
+    }
+    return keys;
+  }
   function renderTabs() {
     const list = $('#tablist');
+    if ($('.tab.drag', list)) { tabsLater = true; return; }
+    tabsLater = false;
     const ids = new Set(S.tabs.map((t) => t.id));
     for (const [id, el] of tabEls) {
       if (ids.has(id)) continue;
@@ -700,15 +722,56 @@
       el.classList.add('out');
       setTimeout(() => el.remove(), ms(420) + 30);
     }
-    // Rust переставил вкладки (закрепили, открепили) — они плавно едут на новые места.
-    const was = $$('.tab:not(.out)', list).map((x) => +x.dataset.id).filter((id) => ids.has(id));
-    const now = S.tabs.map((t) => t.id).filter((id) => tabEls.has(id));
-    if (was.join() !== now.join() && !$('.tab.drag', list)) flip(() => placeTabs(list));
+    // Rust переставил вкладки (закрепили, открепили, собрали в группу) — вкладки
+    // и метки групп плавно едут на новые места.
+    const was = $$('.tab:not(.out), .tgrp', list).map((x) => (x.classList.contains('tgrp') ? 'g' + x.dataset.g : 't' + x.dataset.id));
+    const now = stripKeys().filter((k) => (k[0] === 'g' ? grpEls.has(+k.slice(1)) : tabEls.has(+k.slice(1))));
+    if (was.filter((k) => now.includes(k)).join() !== now.join()) flip(() => placeTabs(list));
     else placeTabs(list);
   }
+  function groupLabel(g, count) {
+    let el = grpEls.get(g.id);
+    if (!el) {
+      el = document.createElement('button');
+      el.className = 'tgrp in';
+      el.dataset.g = g.id;
+      el.innerHTML = `<span class="tgrp-n"></span><span class="tgrp-c"></span><span class="tgrp-ch">${icon('unfold')}</span>`;
+      el.addEventListener('animationend', () => el.classList.remove('in'), { once: true });
+      grpEls.set(g.id, el);
+    }
+    el.dataset.gc = g.color;
+    el.classList.toggle('gc', !!g.collapsed);
+    el.classList.toggle('anon', !g.name);
+    el.querySelector('.tgrp-n').textContent = g.name;
+    el.querySelector('.tgrp-c').textContent = count;
+    el.setAttribute('aria-expanded', String(!g.collapsed));
+    const what = g.name ? `«${g.name}»` : 'Группа без названия';
+    el.title = `${what} — ${count} ${tabsWord(count)}\nЩелчок — ${g.collapsed ? 'развернуть' : 'свернуть'}, правый щелчок — название, цвет и другое`;
+    el.setAttribute('aria-label', `${g.name ? `Группа «${g.name}»` : 'Группа без названия'}, ${count} ${tabsWord(count)}`);
+    return el;
+  }
   function placeTabs(list) {
+    const groups = new Map(S.groups.map((g) => [g.id, g]));
+    const counts = new Map();
+    for (const t of S.tabs) if (t.group != null) counts.set(t.group, (counts.get(t.group) || 0) + 1);
+    for (const [gid, el] of grpEls) {
+      if (groups.has(gid) && counts.get(gid)) continue;
+      grpEls.delete(gid);
+      el.remove();
+    }
     let prev = null;
+    const put = (node) => {
+      let want = prev ? prev.nextElementSibling : list.firstElementChild;
+      // Промежуток под островок (ui/island.js) — не вкладка, его место считает островок.
+      if (want?.classList.contains('isl-gap')) want = want.nextElementSibling;
+      if (node !== want) list.insertBefore(node, want);
+      prev = node;
+    };
+    let open = null;
     for (const t of S.tabs) {
+      const g = t.group != null ? groups.get(t.group) : null;
+      if (g && g.id !== open) put(groupLabel(g, counts.get(g.id)));
+      open = g ? g.id : null;
       let el = tabEls.get(t.id);
       if (!el) {
         el = document.createElement('div');
@@ -721,6 +784,9 @@
       }
       el.classList.toggle('on', t.id === S.active);
       el.classList.toggle('pin', !!t.pinned);
+      el.classList.toggle('grp', !!g);
+      el.classList.toggle('gx', !!g?.collapsed);
+      if (g) { el.dataset.g = g.id; el.dataset.gc = g.color; } else { delete el.dataset.g; delete el.dataset.gc; }
       el.classList.toggle('zz', !!t.sleeping);
       el.classList.toggle('ld', !!t.loading && !t.sleeping);
       const awake = !!t.no_sleep || !!t.site_no_sleep;
@@ -732,11 +798,7 @@
       const key = parseUrl(t.url)?.origin || t.url;
       const slot = el.querySelector('.favslot');
       if (slot.dataset.key !== key) { slot.dataset.key = key; slot.innerHTML = favHtml(t.url); }
-      let want = prev ? prev.nextElementSibling : list.firstElementChild;
-      // Промежуток под островок (ui/island.js) — не вкладка, его место считает островок.
-      if (want?.classList.contains('isl-gap')) want = want.nextElementSibling;
-      if (el !== want) list.insertBefore(el, want);
-      prev = el;
+      put(el);
     }
   }
 
@@ -817,7 +879,7 @@
   }, { passive: false });
 
   function flip(mutate) {
-    const els = $$('.tab', $('#tablist'));
+    const els = $$('.tab, .tgrp', $('#tablist'));
     const before = new Map(els.map((x) => [x, x.getBoundingClientRect()]));
     mutate();
     for (const x of els) {
@@ -865,8 +927,11 @@
       if (torn) return;
       // Закреплённая переставляется только среди закреплённых, обычная — только после
       // них. Сбоку закреплённые стоят плитками в ряд: место среди них — по обеим осям.
+      // Метки групп — тоже места: перед меткой — вне группы, сразу за ней — в группе.
+      // Спрятанные вкладки свёрнутой группы мест не занимают: свёрнутая группа — одно
+      // целое, вкладку ставят перед её меткой или после всех её вкладок.
       const pinned = el.classList.contains('pin');
-      const others = $$('.tab:not(.out)', $('#tablist')).filter((s) => s !== el);
+      const others = $$(STRIP, $('#tablist')).filter((s) => s !== el);
       const grid = vertical && pinned;
       let before = null;
       for (const s of others) {
@@ -883,6 +948,15 @@
         // двигали по полосе, а потом утащили вниз, не отпустить.
         try { el.setPointerCapture(ev.pointerId); } catch { /* кнопку уже отпустили */ }
       }
+      if (!pinned) dragInto(slotGroup(el, ev, vertical));
+    };
+    // В какую группу встанет вкладка — видно сразу: она красится в её цвет.
+    let group = el.dataset.g ? +el.dataset.g : null;
+    const dragInto = (gid) => {
+      const g = gid != null ? S.groups.find((x) => x.id === gid) : null;
+      group = g ? g.id : null;
+      el.classList.toggle('grp', !!g);
+      if (g) { el.dataset.g = g.id; el.dataset.gc = g.color; } else { delete el.dataset.g; delete el.dataset.gc; }
     };
     const up = (ev) => {
       el.removeEventListener('pointermove', move);
@@ -895,8 +969,9 @@
         send({ cmd: 'tear_tab', id, x: last.clientX, y: last.clientY });
       } else if (dragging) {
         el.classList.toggle('drag', false);
+        // Место — среди всех вкладок окна, и спрятанных в свёрнутых группах тоже.
         const order = $$('.tab:not(.out)', $('#tablist')).map((x) => +x.dataset.id);
-        send({ cmd: 'move_tab', id, to: order.indexOf(id) });
+        send({ cmd: 'move_tab', id, to: order.indexOf(id), group });
         isl.sync();
       } else if (onClose) {
         send({ cmd: 'close_tab', id });
@@ -906,13 +981,50 @@
         send({ cmd: 'activate_tab', id });
       }
     };
+    const done = (ev) => {
+      up(ev);
+      // Пока тащили, приходило новое состояние — теперь его можно показать.
+      if (tabsLater) renderTabs();
+    };
     el.addEventListener('pointermove', move);
-    el.addEventListener('pointerup', up);
-    el.addEventListener('pointercancel', up);
+    el.addEventListener('pointerup', done);
+    el.addEventListener('pointercancel', done);
+  });
+  // Видимые места полосы: вкладки (кроме спрятанных в свёрнутых группах) и метки групп.
+  const STRIP = '.tab:not(.out):not(.gx), .tgrp';
+  // Группа, в которую встанет вкладка на этом месте. Между вкладками одной группы — в неё,
+  // сразу за меткой — в её группу (свёрнутую — нет: вкладка встанет за ней). На краю
+  // группы — куда вкладка «клонится»: курсор в её половине ближе к группе — в группу,
+  // в другой половине — вне неё. Так вкладку можно и вынуть из группы в конце полосы.
+  function slotGroup(el, ev, vertical) {
+    const near = (dir) => {
+      let x = el;
+      do x = dir > 0 ? x.nextElementSibling : x.previousElementSibling; while (x && !x.matches(STRIP));
+      return x;
+    };
+    const prev = near(-1);
+    const next = near(1);
+    if (prev?.classList.contains('tgrp')) return prev.classList.contains('gc') ? null : +prev.dataset.g;
+    const of = (x) => (x?.classList.contains('tab') && x.dataset.g ? +x.dataset.g : null);
+    const pg = of(prev);
+    const ng = of(next);
+    if (pg === ng) return pg;
+    const r = el.getBoundingClientRect();
+    const lean = vertical ? ev.clientY < r.top + r.height / 2 : ev.clientX < r.left + r.width / 2;
+    return lean ? pg : ng;
+  }
+  // Метка группы: щелчок сворачивает и разворачивает группу.
+  $('#tablist').addEventListener('click', (e) => {
+    const lab = e.target.closest('.tgrp');
+    if (!lab) return;
+    const g = S.groups.find((x) => x.id === +lab.dataset.g);
+    if (g) send({ cmd: 'collapse_group', id: g.id, collapsed: !g.collapsed });
   });
   $('#tablist').addEventListener('auxclick', (e) => { if (e.button === 1) e.preventDefault(); });
   // Правый клик по вкладке — её меню (ui/tabmenu.js), по пустому месту панели — меню панели.
   $('#tablist').addEventListener('contextmenu', (e) => {
+    const lab = e.target.closest('.tgrp');
+    if (lab) { e.preventDefault(); tm.openGroup(+lab.dataset.g, e.clientX, e.clientY); return; }
     const el = e.target.closest('.tab');
     // Пустое место ряда вкладок — меню панели (ниже); в боковой панели меню нет.
     if (!el && A.layout !== 'side') return;
@@ -1867,6 +1979,7 @@
     state(m) {
       Object.assign(S, {
         tabs: Array.isArray(m.tabs) ? m.tabs : [],
+        groups: Array.isArray(m.groups) ? m.groups : [],
         active: m.active,
         aiOpen: !!m.ai_open,
         canRestore: !!m.can_restore,
@@ -1948,15 +2061,29 @@
     history_count(m) { hist.onCount(m); },
     bookmarks(m) { bm.onList(m); },
     // Вкладку из другого окна отпустили над этим окном: её место в полосе — по точке.
+    // Между двумя вкладками одной группы — она встаёт в эту группу.
     tab_drop(m) {
       const vertical = app.dataset.layout === 'side';
       const p = vertical ? m.y : m.x;
-      const tabs = $$('.tab:not(.out)', $('#tablist'));
-      const to = tabs.filter((x) => {
+      const ahead = (x) => {
         const r = x.getBoundingClientRect();
         return (vertical ? r.top + r.height / 2 : r.left + r.width / 2) < p;
-      }).length;
-      send({ cmd: 'adopt_tab', id: m.id, to });
+      };
+      const tabs = $$('.tab:not(.out)', $('#tablist'));
+      const to = tabs.filter(ahead).length;
+      const shown = $$(STRIP, $('#tablist'));
+      const prev = shown.filter(ahead).pop();
+      const next = shown.find((x) => !ahead(x));
+      const g = prev?.classList.contains('tgrp') ? prev.dataset.g : prev?.dataset.g;
+      const group = g && !prev.classList.contains('gc') && next?.classList.contains('tab') && next.dataset.g === g ? +g : null;
+      send({ cmd: 'adopt_tab', id: m.id, to, group });
+    },
+    // Группу только что создали из меню вкладки — сразу её меню: назвать и выбрать цвет.
+    group_created(m) {
+      const lab = $(`#tablist .tgrp[data-g="${+m.id}"]`);
+      if (!lab) return;
+      const r = lab.getBoundingClientRect();
+      tm.openGroup(+m.id, r.left, r.bottom + 4, true);
     },
   };
   window.axiom = Object.freeze({

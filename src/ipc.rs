@@ -253,9 +253,13 @@ pub enum UiCmd {
     ActivateTab {
         id: u64,
     },
+    /// Вкладку перетащили на место `to` полосы; `group` — группа, между вкладками
+    /// которой (или у края которой) её отпустили, нет — без группы.
     MoveTab {
         id: u64,
         to: usize,
+        #[serde(default)]
+        group: Option<u64>,
     },
     /// Вкладку вытянули из полосы и отпустили в точке `x`, `y` (логические px от угла
     /// окна; за его краем — отрицательные или больше размера): новое окно или полоса
@@ -265,10 +269,13 @@ pub enum UiCmd {
         x: f64,
         y: f64,
     },
-    /// Ответ на `ToUi::TabDrop`: вкладку из другого окна — на место `to` этой полосы.
+    /// Ответ на `ToUi::TabDrop`: вкладку из другого окна — на место `to` этой полосы
+    /// (и в группу `group` этого окна, если отпустили между её вкладками).
     AdoptTab {
         id: u64,
         to: usize,
+        #[serde(default)]
+        group: Option<u64>,
     },
     /// «Переместить в новое окно» в меню вкладки.
     TabToWindow {
@@ -469,6 +476,41 @@ pub enum UiCmd {
     PinTab {
         id: u64,
         pinned: bool,
+    },
+    /// «Добавить в группу»: в одну из групп окна (`group`) или в новую (нет `group`).
+    GroupTab {
+        id: u64,
+        #[serde(default)]
+        group: Option<u64>,
+    },
+    /// «Убрать из группы».
+    UngroupTab {
+        id: u64,
+    },
+    /// Меню группы: новое название и (или) цвет.
+    EditGroup {
+        id: u64,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        color: Option<String>,
+    },
+    /// Щелчок по метке группы: свернуть или развернуть.
+    CollapseGroup {
+        id: u64,
+        collapsed: bool,
+    },
+    /// «Разгруппировать»: группа пропадает, вкладки остаются.
+    Ungroup {
+        id: u64,
+    },
+    /// «Закрыть группу» вместе с её вкладками.
+    CloseGroup {
+        id: u64,
+    },
+    /// «Новая вкладка в группе».
+    GroupNewTab {
+        id: u64,
     },
     ToggleMute {
         id: u64,
@@ -785,6 +827,17 @@ fn validate(cmd: &UiCmd) -> Result<(), IpcError> {
             }
         }
         UiCmd::Hotkey { action } => short(action, 32, "hotkey")?,
+        UiCmd::EditGroup { name, color, .. } => {
+            if let Some(name) = name {
+                short(name, 4 * crate::tabs::MAX_GROUP_NAME, "group_name")?;
+            }
+            if color
+                .as_deref()
+                .is_some_and(|c| crate::tabs::group_color(c).is_none())
+            {
+                return Err(IpcError::Invalid("group_color"));
+            }
+        }
         UiCmd::DownloadsRemove { ids } | UiCmd::DownloadsTrash { ids } => {
             if ids.is_empty() || ids.len() > crate::downloads::MAX_ITEMS {
                 return Err(IpcError::Invalid("download_ids"));
@@ -993,6 +1046,18 @@ pub struct TabView<'a> {
     pub ads_blocked: bool,
     /// Закреплена: узкая, только значок, в начале полосы.
     pub pinned: bool,
+    /// Группа вкладки (из `ToUi::State::groups`).
+    pub group: Option<u64>,
+}
+
+/// Группа вкладок окна: метка с названием и цветом перед своими вкладками.
+#[derive(Debug, Serialize)]
+pub struct GroupView<'a> {
+    pub id: u64,
+    pub name: &'a str,
+    /// Имя цвета (`tabs::GROUP_COLORS`): как он выглядит, решает интерфейс.
+    pub color: &'a str,
+    pub collapsed: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1042,6 +1107,12 @@ pub enum ToUi<'a> {
         can_restore: bool,
         /// Плитки новой вкладки; `None`, пока активна обычная страница.
         top_sites: Option<Vec<Site>>,
+        /// Группы вкладок этого окна в порядке полосы.
+        groups: Vec<GroupView<'a>>,
+    },
+    /// Из меню вкладки создана группа: интерфейс открывает её меню, чтобы назвать её.
+    GroupCreated {
+        id: u64,
     },
     Settings {
         settings: &'a crate::settings::Settings,
@@ -1820,6 +1891,51 @@ mod tests {
             parse(r#"{"cmd":"hotkey","action":"view_source"}"#),
             Ok(UiCmd::Hotkey { action }) if crate::ui::hotkeys::Hotkey::parse(&action).is_some()
         ));
+    }
+
+    #[test]
+    fn parses_tab_group_commands() {
+        // Без группы — в новую, с группой — в неё.
+        assert!(matches!(
+            parse(r#"{"cmd":"group_tab","id":3}"#),
+            Ok(UiCmd::GroupTab { id: 3, group: None })
+        ));
+        assert!(matches!(
+            parse(r#"{"cmd":"group_tab","id":3,"group":2}"#),
+            Ok(UiCmd::GroupTab {
+                id: 3,
+                group: Some(2)
+            })
+        ));
+        // Перетаскивание старого интерфейса — без группы, как раньше.
+        assert!(matches!(
+            parse(r#"{"cmd":"move_tab","id":3,"to":1}"#),
+            Ok(UiCmd::MoveTab {
+                id: 3,
+                to: 1,
+                group: None
+            })
+        ));
+        assert!(matches!(
+            parse(r#"{"cmd":"edit_group","id":2,"name":"Чтение","color":"pink"}"#),
+            Ok(UiCmd::EditGroup { id: 2, name: Some(n), color: Some(c) }) if n == "Чтение" && c == "pink"
+        ));
+        assert!(matches!(
+            parse(r#"{"cmd":"collapse_group","id":2,"collapsed":true}"#),
+            Ok(UiCmd::CollapseGroup {
+                id: 2,
+                collapsed: true
+            })
+        ));
+        // Цвет — только из своих, название — не длиннее разумного.
+        assert!(parse(r##"{"cmd":"edit_group","id":2,"color":"#ff0000"}"##).is_err());
+        let long = format!(
+            r#"{{"cmd":"edit_group","id":2,"name":"{}"}}"#,
+            "я".repeat(200)
+        );
+        assert!(parse(&long).is_err());
+        assert!(parse(r#"{"cmd":"collapse_group","id":2}"#).is_err());
+        assert!(parse(r#"{"cmd":"close_group","id":"2"}"#).is_err());
     }
 
     #[test]

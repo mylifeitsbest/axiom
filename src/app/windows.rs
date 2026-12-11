@@ -601,13 +601,18 @@ impl App {
             .map(|w| w.id)
     }
 
-    /// Интерфейс окна, куда отпустили вкладку, сказал её место в полосе.
-    pub(super) fn adopt_tab(&mut self, id: TabId, to: usize) {
+    /// Интерфейс окна, куда отпустили вкладку, сказал её место в полосе и группу
+    /// этого окна, между вкладками которой её отпустили.
+    pub(super) fn adopt_tab(&mut self, id: TabId, to: usize, group: Option<GroupId>) {
         if self.tabs.get(id).is_none() {
             return;
         }
         let win = self.cur;
         self.move_tab(id, win, Some(to));
+        if group.is_some() && self.tabs.win_of(id) == Some(win) {
+            self.tabs.move_to_group(id, to, group);
+            self.push_state();
+        }
         self.raise_window();
     }
 

@@ -3,6 +3,9 @@
 //! Вкладки всех окон лежат одним списком `tabs`, окно за окном, а `windows` говорит,
 //! сколько из них у каждого окна. Версии с одним окном поля `windows` не знают и
 //! открывают все вкладки в одном окне — ни одна не теряется.
+//!
+//! Группы вкладок — списком `groups`, а вкладка группы называет номер своей группы.
+//! Версии без групп этих полей не знают и открывают те же вкладки без групп.
 
 use serde::{Deserialize, Serialize};
 
@@ -28,6 +31,23 @@ pub struct SavedTab {
     /// открывают её обычной на том же месте — закреплённые и так стоят первыми.
     #[serde(default, skip_serializing_if = "is_false")]
     pub pinned: bool,
+    /// Номер группы вкладки из `Session::groups`; нет — вкладка не в группе.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<u64>,
+}
+
+/// Группа вкладок в сессии.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedGroup {
+    /// Номер, по которому группу находят её вкладки (только внутри файла).
+    pub id: u64,
+    #[serde(default)]
+    pub name: String,
+    /// Цвет по имени (`tabs::GROUP_COLORS`); незнакомый — серый.
+    #[serde(default)]
+    pub color: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub collapsed: bool,
 }
 
 fn full_volume() -> u8 {
@@ -48,6 +68,9 @@ pub struct Session {
     /// все вкладки в одном окне. После `load` здесь всегда хотя бы одно окно.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub windows: Vec<SavedWindow>,
+    /// Группы вкладок всех окон.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<SavedGroup>,
 }
 
 /// Окно сессии.
@@ -177,6 +200,7 @@ mod tests {
             no_sleep: false,
             volume: crate::tabs::volume::FULL,
             pinned: false,
+            group: None,
         }
     }
 
@@ -238,11 +262,63 @@ mod tests {
     }
 
     #[test]
+    fn groups_round_trip_and_old_versions_open_plain_tabs() {
+        let saved = Session {
+            tabs: vec![
+                SavedTab {
+                    group: Some(7),
+                    ..tab("https://a.example/")
+                },
+                tab("https://b.example/"),
+            ],
+            active: 1,
+            windows: vec![window(2, 1)],
+            groups: vec![SavedGroup {
+                id: 7,
+                name: "Смотрелки".into(),
+                color: "pink".into(),
+                collapsed: true,
+            }],
+        };
+        let json = serde_json::to_string(&saved).unwrap_or_default();
+        // Вкладка без группы поля не пишет.
+        assert_eq!(json.matches("\"group\"").count(), 1);
+        let back = serde_json::from_str::<Session>(&json)
+            .ok()
+            .and_then(Session::normalized);
+        let Some(back) = back else {
+            panic!("сессия с группами не прочиталась");
+        };
+        assert_eq!(back.tabs[0].group, Some(7));
+        assert_eq!(back.tabs[1].group, None);
+        assert_eq!(back.groups, saved.groups);
+        // Версия без групп: те же вкладки, лишние поля не мешают.
+        #[derive(Deserialize)]
+        struct OldTab {
+            url: String,
+        }
+        #[derive(Deserialize)]
+        struct Old {
+            tabs: Vec<OldTab>,
+            active: usize,
+        }
+        let old = serde_json::from_str::<Old>(&json).ok();
+        assert!(old.is_some_and(|o| o.tabs.len() == 2
+            && o.active == 1
+            && o.tabs[0].url == "https://a.example/"));
+        // Файл версии без групп читается без групп.
+        let plain = r#"{"tabs":[{"url":"https://a.example/","title":"a"}],"active":0}"#;
+        let plain = serde_json::from_str::<Session>(plain).ok();
+        assert!(plain.is_some_and(|s| s.groups.is_empty() && s.tabs[0].group.is_none()));
+    }
+
+    #[test]
     fn settings_tab_restores_once() {
         let root = std::env::temp_dir().join(format!("axiom-session-set-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&root);
         let paths = Paths { root: root.clone() };
         let saved = Session {
+            groups: Vec::new(),
             tabs: vec![
                 tab(SETTINGS),
                 tab("https://a.example/"),
@@ -283,6 +359,7 @@ mod tests {
         let _ = std::fs::create_dir_all(&root);
         let paths = Paths { root: root.clone() };
         let saved = Session {
+            groups: Vec::new(),
             tabs: vec![
                 tab("data:text/html,x"),
                 tab("https://a.example/"),
@@ -336,6 +413,7 @@ mod tests {
         let _ = std::fs::create_dir_all(&root);
         let paths = Paths { root: root.clone() };
         let saved = Session {
+            groups: Vec::new(),
             tabs: Vec::new(),
             active: 0,
             windows: Vec::new(),
@@ -387,6 +465,7 @@ mod tests {
             h: 700,
         };
         let saved = Session {
+            groups: Vec::new(),
             tabs: vec![
                 tab("https://a.example/"),
                 tab("https://b.example/"),
@@ -438,6 +517,7 @@ mod tests {
     #[test]
     fn window_without_restorable_tabs_is_dropped() {
         let session = Session {
+            groups: Vec::new(),
             tabs: vec![
                 tab("data:text/html,x"),
                 tab("https://a.example/"),
@@ -465,6 +545,7 @@ mod tests {
     #[test]
     fn windows_not_matching_tabs_fall_back_to_one() {
         let session = Session {
+            groups: Vec::new(),
             tabs: vec![tab("https://a.example/"), tab("https://b.example/")],
             active: 1,
             windows: vec![window(5, 0)],

@@ -22,6 +22,9 @@
 function createIsland(ax) {
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+  // Что занимает место в ряду вкладок: вкладки (кроме спрятанных в свёрнутых группах)
+  // и метки групп.
+  const IN_ROW = '.tab:not(.out):not(.gx), .tgrp';
 
   const W = 240; // ширина чёлки
   const H = 30; // высота чёлки
@@ -462,7 +465,9 @@ function createIsland(ax) {
     const list = $('#tablist');
     const g = parseFloat(getComputedStyle(list).columnGap) || 0;
     const plus = $('#newTabBtn').getBoundingClientRect().width;
-    const tabs = $$('.tab:not(.out)', list).map((t) => {
+    const tabs = $$(IN_ROW, list).map((t) => {
+      // Метка группы не ужимается: её ширина — какая есть.
+      if (t.classList.contains('tgrp')) { const w = t.getBoundingClientRect().width; return { lo: w, hi: w, basis: w }; }
       const s = getComputedStyle(t);
       return { lo: parseFloat(s.minWidth) || 0, hi: parseFloat(s.maxWidth) || Infinity, basis: parseFloat(s.flexBasis) || 0 };
     });
@@ -515,7 +520,7 @@ function createIsland(ax) {
       gap.style.transition = '';
       return;
     }
-    const tabs = $$('.tab:not(.out)', list);
+    const tabs = $$(IN_ROW, list);
     // Промежуток перед вкладкой k до правого края чёлки. Ширина двигает и его начало:
     // вкладки слева ужимаются вместе со всеми. Правый край растёт с шириной медленнее её
     // самой (в две строки, когда слева почти все вкладки, — в разы), поэтому не шагами
@@ -577,7 +582,7 @@ function createIsland(ax) {
   function overlaps(z) {
     const hit = (b) => b.right > z.l + 2 && b.left < z.r - 2;
     const plus = $('#newTabBtn').getBoundingClientRect();
-    const rects = $$('.tab:not(.out)', $('#tablist')).map((t) => t.getBoundingClientRect());
+    const rects = $$(IN_ROW, $('#tablist')).map((t) => t.getBoundingClientRect());
     return rects.some(hit) || hit(plus) || plus.right > $('#tabs').getBoundingClientRect().right + 1
       || (rects.length > 0 && rects[rects.length - 1].right > plus.left + 1);
   }

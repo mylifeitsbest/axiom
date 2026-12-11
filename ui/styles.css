@@ -131,6 +131,60 @@ input,textarea,select{font:inherit;color:inherit}
 [data-layout=side] .tab.pin:not(.on){background:color-mix(in oklab,var(--s1) 40%,transparent)}
 [data-layout=side] .tab.pin:not(.on):hover,[data-layout=side] .tab.pin.ctx:not(.on){background:color-mix(in oklab,var(--s1) 75%,transparent)}
 
+/* ---------- группы вкладок ---------- */
+/* Цвет группы: --g — метка и черта под вкладками, --g-fg — текст на метке. В тёмной
+   теме цвета мягкие, в светлой — насыщенные. */
+[data-gc=grey]{--g:#dadce0;--g-fg:#202124}
+[data-gc=blue]{--g:#8ab4f8;--g-fg:#202124}
+[data-gc=red]{--g:#f28b82;--g-fg:#202124}
+[data-gc=yellow]{--g:#fdd663;--g-fg:#202124}
+[data-gc=green]{--g:#81c995;--g-fg:#202124}
+[data-gc=pink]{--g:#ff8bcb;--g-fg:#202124}
+[data-gc=purple]{--g:#d7aefb;--g-fg:#202124}
+[data-gc=cyan]{--g:#78d9ec;--g-fg:#202124}
+[data-gc=orange]{--g:#fcad70;--g-fg:#202124}
+[data-mode=light] [data-gc=grey]{--g:#5f6368;--g-fg:#fff}
+[data-mode=light] [data-gc=blue]{--g:#1a73e8;--g-fg:#fff}
+[data-mode=light] [data-gc=red]{--g:#d93025;--g-fg:#fff}
+[data-mode=light] [data-gc=yellow]{--g:#f9ab00;--g-fg:#202124}
+[data-mode=light] [data-gc=green]{--g:#1e8e3e;--g-fg:#fff}
+[data-mode=light] [data-gc=pink]{--g:#d01884;--g-fg:#fff}
+[data-mode=light] [data-gc=purple]{--g:#9334e6;--g-fg:#fff}
+[data-mode=light] [data-gc=cyan]{--g:#007b83;--g-fg:#fff}
+[data-mode=light] [data-gc=orange]{--g:#fa903e;--g-fg:#202124}
+/* Метка перед вкладками группы: цветная плашка с названием; без названия — кружок.
+   У свёрнутой группы на метке — число вкладок. */
+.tgrp{position:relative;display:flex;align-items:center;gap:5px;flex:none;height:22px;max-width:150px;padding:0 9px;margin:0 2px 0 4px;border-radius:999px;background:var(--g);color:var(--g-fg);font-size:calc(var(--fs) - 1px);font-weight:600;white-space:nowrap;overflow:hidden;transition:background-color var(--d2),color var(--d2),box-shadow var(--d2),transform var(--d2) var(--e)}
+.tgrp.in{animation:pop var(--d3) var(--sp) both}
+.tgrp:hover,.tgrp.ctx{box-shadow:0 0 0 3px color-mix(in oklab,var(--g) 35%,transparent)}
+.tgrp:active{transform:scale(.95)}
+.tgrp-n{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.tgrp-c{display:none;font-variant-numeric:tabular-nums}
+.tgrp.gc .tgrp-c{display:inline}
+.tgrp.anon .tgrp-n,.tgrp-ch{display:none}
+.tgrp.anon:not(.gc){width:14px;height:14px;padding:0;margin:0 5px 0 7px}
+.tab.pin+.tgrp{margin-left:8px}
+/* Вкладки группы подчёркнуты её цветом. */
+.tab.grp::before{content:'';position:absolute;left:8px;right:8px;bottom:1px;height:2px;border-radius:2px;background:var(--g);pointer-events:none;transition:background-color var(--d2)}
+/* Свёрнутая группа: её вкладки остаются в полосе, но не видны и места не занимают
+   (отрицательный отступ съедает промежуток между вкладками). */
+.tab.gx{max-width:0!important;min-width:0!important;padding:0!important;margin-left:-2px;opacity:0;pointer-events:none}
+/* Сбоку метка — строкой во всю ширину: кружок цвета, название, число вкладок и стрелка;
+   вкладки группы — с отступом и чертой её цвета слева. */
+[data-layout=side] .tgrp{flex:1 0 100%;width:auto;max-width:none;height:28px;margin:4px 0 0;padding:0 8px 0 10px;gap:9px;border-radius:calc(var(--r)*.7);background:transparent;color:var(--t1);font-size:calc(var(--fs) - .5px)}
+[data-layout=side] .tgrp::before{content:'';width:10px;height:10px;border-radius:50%;background:var(--g);flex:none}
+[data-layout=side] .tgrp:hover,[data-layout=side] .tgrp.ctx{background:color-mix(in oklab,var(--s1) 55%,transparent);box-shadow:none}
+[data-layout=side] .tgrp:active{transform:none}
+[data-layout=side] .tgrp.anon .tgrp-n{display:none}
+[data-layout=side] .tgrp-c{display:inline;margin-left:auto;color:var(--t3);font-weight:500}
+[data-layout=side] .tgrp-ch{display:grid;color:var(--t3);transition:transform var(--d2) var(--e)}
+[data-layout=side] .tgrp-ch .i{width:14px;height:14px}
+[data-layout=side] .tgrp.gc .tgrp-ch{transform:rotate(-90deg)}
+[data-layout=side] .tab.pin+.tgrp{margin-left:0;margin-top:6px}
+[data-layout=side] .tab.grp{padding-left:24px;transition:height var(--d3) var(--e),margin var(--d3) var(--e),background-color var(--d2),color var(--d2),opacity var(--d2),transform var(--d2) var(--e)}
+[data-layout=side] .tab.grp::before{left:14px;right:auto;top:7px;bottom:7px;width:2px;height:auto}
+[data-layout=side] .tab.gx{height:0;margin-left:0;margin-top:-2px}
+
 /* ---------- адресная строка ---------- */
 /* Ширина в целых пикселях (round): от дробной ширины строки значки и текст в ней сидели на полупикселе. */
 .omni{position:relative;display:flex;align-items:center;height:32px;padding:0 2px 0 10px;background:var(--omni-bg,var(--s1));border-radius:var(--r);color:var(--t2);min-width:0;flex:0 0 clamp(220px,30vw,440px);flex-basis:clamp(220px,round(30vw,1px),440px);transition:flex-basis var(--d3) var(--e),box-shadow var(--d2),background-color var(--d3)}
@@ -831,6 +885,21 @@ kbd{display:inline-grid;place-items:center;min-width:24px;height:22px;padding:0 
 .tm-ok .i{width:14px;height:14px;stroke-width:2.2}
 .tm-sep{display:block;flex:none;height:1px;margin:4px 9px;background:var(--line)}
 .tabm.anim .tm-i{animation:rise var(--d2) var(--e) both}
+/* Пункт со своей страницей («Добавить в группу ›») и группы на ней — кружком цвета. */
+.tm-sub{display:grid;margin-left:14px;color:var(--t3)}
+.tm-sub .i{width:14px;height:14px}
+.tm-dot{width:10px;height:10px;border-radius:50%;background:var(--g)}
+.tm-anon{color:var(--t3)}
+/* Меню группы: поле названия и цвета. */
+.tm-gh{display:flex;padding:4px 4px 2px;flex:none}
+.tm-gn{flex:1;min-width:0;height:32px;background:var(--bg);color:var(--t1);border:0;border-radius:calc(var(--r)*.7);padding:0 10px;outline:0;box-shadow:inset 0 0 0 1px var(--line);font:inherit;transition:box-shadow var(--d1);user-select:text}
+.tm-gn:hover{box-shadow:inset 0 0 0 1px var(--s3)}
+.tm-gn:focus{box-shadow:inset 0 0 0 2px var(--acc)}
+.tm-gcs{display:flex;gap:5px;padding:8px 8px 6px;flex:none}
+.tm-gc{width:18px;height:18px;border-radius:50%;background:var(--g);flex:none;transition:box-shadow var(--d1),transform var(--d1) var(--e)}
+.tm-gc:hover{transform:scale(1.12)}
+.tm-gc.on{box-shadow:0 0 0 2px var(--s1),0 0 0 3.5px var(--g)}
+.tabm.anim .tm-gh,.tabm.anim .tm-gcs{animation:rise var(--d2) var(--e) both}
 /* Громкость: подпись и проценты, под ними ползунок в стиле настроек (пузырёк над бегунком). */
 .tm-vol{display:grid;grid-template-columns:16px minmax(0,1fr) auto;align-items:center;column-gap:10px;padding:6px 10px 1px 9px;color:var(--t1);flex:none}
 .tm-vol .tm-k{margin-left:0;font-variant-numeric:tabular-nums}

@@ -93,9 +93,10 @@ impl App {
             return self.activate(id);
         }
         let (url, title, ai, win) = (tab.url.clone(), tab.title.clone(), tab.ai, tab.win);
-        let (volume, zoom, pinned) = (tab.volume, tab.zoom, tab.pinned);
+        let (volume, zoom, pinned, group) = (tab.volume, tab.zoom, tab.pinned, tab.group);
         let at = self.tabs.index_of(id).map(|i| i + 1);
-        let copy = self.tabs.add(win, url, title, ai, at);
+        // Копия вкладки группы — в той же группе.
+        let copy = self.tabs.add_in_group(win, url, title, ai, at, group);
         // Копия той же страницы звучит и выглядит так же.
         if let Some(tab) = self.tabs.get_mut(copy) {
             tab.volume = volume;
@@ -223,9 +224,11 @@ impl App {
             });
             return;
         }
-        let (ai, win) = (tab.ai, tab.win);
+        let (ai, win, group) = (tab.ai, tab.win, tab.group);
         let at = self.tabs.index_of(id).map(|i| i + 1);
-        let source = self.tabs.add(win, url.clone(), display_title(&url), ai, at);
+        let source = self
+            .tabs
+            .add_in_group(win, url.clone(), display_title(&url), ai, at, group);
         self.activate(source);
     }
 
@@ -847,9 +850,11 @@ impl App {
             if background && let Some(rect) = self.win().content {
                 tab_webview::set_bounds(&webview, rect);
             }
+            // Сразу за открывшей и в её группе.
             let at = self.tabs.child_index(from);
+            let group = self.tabs.group_of(from);
             self.tabs
-                .adopt(win, id, url.clone(), display_title(&url), ai, at);
+                .adopt(win, id, url.clone(), display_title(&url), ai, at, group);
             let Some(tab) = self.tabs.get_mut(id) else {
                 return;
             };
@@ -901,8 +906,12 @@ impl App {
         }
         let at = from.and_then(|f| self.tabs.child_index(f));
         let win = from.and_then(|f| self.tabs.win_of(f)).unwrap_or(self.cur);
+        // Вкладка со страницы вкладки группы встаёт в ту же группу.
+        let group = from.and_then(|f| self.tabs.group_of(f));
         self.enter(win);
-        let id = self.tabs.add(win, url.clone(), display_title(&url), ai, at);
+        let id = self
+            .tabs
+            .add_in_group(win, url.clone(), display_title(&url), ai, at, group);
         if let Some(tab) = self.tabs.get_mut(id) {
             tab.opener = from;
         }

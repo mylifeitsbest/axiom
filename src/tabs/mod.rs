@@ -31,6 +31,55 @@ use wry::WebView;
 pub type TabId = u64;
 /// Окно браузера (свой номер, не `tao::window::WindowId`: его можно сохранить).
 pub type WinId = u64;
+/// Группа вкладок (свой номер, не пересекается с вкладками).
+pub type GroupId = u64;
+
+/// Цвета групп, как в Chrome. Как каждый выглядит в светлой и тёмной теме, решает
+/// интерфейс; в сессию и из интерфейса приходит только имя.
+pub const GROUP_COLORS: [&str; 9] = [
+    "grey", "blue", "red", "yellow", "green", "pink", "purple", "cyan", "orange",
+];
+/// Длиннее название группы не бывает (в символах): на метке всё равно не поместится.
+pub const MAX_GROUP_NAME: usize = 64;
+
+/// Цвет группы по имени; неизвестный — `None`.
+pub fn group_color(name: &str) -> Option<&'static str> {
+    GROUP_COLORS.iter().find(|&&c| c == name).copied()
+}
+
+/// Название группы: без переводов строк и пробелов по краям, не длиннее
+/// [`MAX_GROUP_NAME`] символов.
+pub fn group_name(name: &str) -> String {
+    let name: String = name
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(MAX_GROUP_NAME)
+        .collect();
+    name.trim().to_string()
+}
+
+/// Группа вкладок, как в Chrome: цветная метка с названием перед своими вкладками,
+/// сворачивается щелчком. Вкладки группы стоят в полосе подряд, закреплённых в
+/// группах не бывает; группа живёт в одном окне и пропадает с последней вкладкой.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Group {
+    pub id: GroupId,
+    pub win: WinId,
+    pub name: String,
+    pub color: &'static str,
+    /// Свёрнута: видна только метка, вкладки спрятаны. Активная вкладка в свёрнутой
+    /// группе не бывает: перейти на вкладку значит развернуть её группу.
+    pub collapsed: bool,
+}
+
+/// Чем была группа закрытой вкладки: Ctrl+Shift+T возвращает вкладку в неё, а если
+/// группы уже нет — собирает её заново.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClosedGroup {
+    pub id: GroupId,
+    pub name: String,
+    pub color: &'static str,
+}
 
 const MAX_CLOSED: usize = 25;
 
@@ -95,6 +144,9 @@ pub struct Tab {
     /// Меняют через [`TabStore::set_pinned`]; поменяли напрямую — потом
     /// [`TabStore::settle`]: закреплённые должны стоять первыми.
     pub pinned: bool,
+    /// Группа вкладки (см. [`Group`]). Меняют через `TabStore`; поменяли напрямую —
+    /// потом [`TabStore::settle`]: вкладки группы должны стоять подряд.
+    pub group: Option<GroupId>,
 }
 
 impl Tab {
@@ -171,6 +223,8 @@ pub struct ClosedTab {
     pub volume: u8,
     /// Закреплённая возвращается закреплённой.
     pub pinned: bool,
+    /// Вкладка была в группе: возвращается в неё.
+    pub group: Option<ClosedGroup>,
     /// Место в полосе своего окна.
     pub index: usize,
     /// Окно, где вкладка была: Ctrl+Shift+T возвращает её туда, если оно ещё открыто.
@@ -190,6 +244,9 @@ pub struct TabStore {
     closed: Vec<ClosedTab>,
     /// Окна инкогнито: их вкладки — `private`.
     private_wins: Vec<WinId>,
+    /// Группы всех окон.
+    groups: Vec<Group>,
+    next_group: GroupId,
 }
 
 impl TabStore {
@@ -260,10 +317,15 @@ impl TabStore {
     }
 
     /// Делает вкладку активной в её окне.
+    /// Вкладка в свёрнутой группе разворачивает её, как в Chrome.
     pub fn set_active(&mut self, id: TabId) {
-        let Some(win) = self.win_of(id) else {
+        let Some(tab) = self.get(id) else {
             return;
         };
+        let (win, group) = (tab.win, tab.group);
+        if let Some(g) = group.and_then(|g| self.group_mut(g)) {
+            g.collapsed = false;
+        }
         self.active.retain(|(w, _)| *w != win);
         self.active.push((win, id));
     }
@@ -304,15 +366,31 @@ impl TabStore {
         ai: bool,
         at: Option<usize>,
     ) -> TabId {
+        self.add_in_group(win, url, title, ai, at, None)
+    }
+
+    /// Как [`add`](Self::add), но сразу в группу `group` (если она есть в этом окне):
+    /// вкладка со страницы, открытой из вкладки группы, копия вкладки группы,
+    /// «Новая вкладка в группе». Встаёт среди вкладок группы — с края, если `at` за ними.
+    pub fn add_in_group(
+        &mut self,
+        win: WinId,
+        url: String,
+        title: String,
+        ai: bool,
+        at: Option<usize>,
+        group: Option<GroupId>,
+    ) -> TabId {
         self.next_id += 1;
         let id = self.next_id;
-        self.insert(win, id, url, title, ai, at);
+        self.insert(win, id, url, title, ai, at, group);
         id
     }
 
     /// Как [`add`](Self::add), но с готовым id: вкладка под окно сайта, webview
     /// которой уже создан (`popups::open_linked`, id не пересекаются с обычными).
     #[cfg_attr(not(windows), allow(dead_code))]
+    #[allow(clippy::too_many_arguments)]
     pub fn adopt(
         &mut self,
         win: WinId,
@@ -321,12 +399,14 @@ impl TabStore {
         title: String,
         ai: bool,
         at: Option<usize>,
+        group: Option<GroupId>,
     ) {
         if self.get(id).is_none() {
-            self.insert(win, id, url, title, ai, at);
+            self.insert(win, id, url, title, ai, at, group);
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn insert(
         &mut self,
         win: WinId,
@@ -335,7 +415,23 @@ impl TabStore {
         title: String,
         ai: bool,
         at: Option<usize>,
+        group: Option<GroupId>,
     ) {
+        let group = group.filter(|&g| self.group(g).is_some_and(|g| g.win == win));
+        // В группу с вкладками — только среди них: у края, если место за ними.
+        let at = match group.and_then(|g| self.group_span(g)) {
+            Some((first, last)) => {
+                let at = at
+                    .or_else(|| {
+                        self.active(win)
+                            .and_then(|a| self.index_of(a))
+                            .map(|i| i + 1)
+                    })
+                    .unwrap_or(usize::MAX);
+                Some(at.clamp(first, last + 1))
+            }
+            None => at,
+        };
         let tab = Tab {
             id,
             win,
@@ -359,8 +455,10 @@ impl TabStore {
             zoom: 1.0,
             private: self.is_private_window(win),
             pinned: false,
+            group,
         };
         self.place(tab, at);
+        self.settle(win);
     }
 
     /// Места вкладок окна `win` в общем списке, по порядку его полосы.
@@ -414,20 +512,61 @@ impl TabStore {
         }
         let mut tab = self.tabs.remove(from);
         tab.pinned = pinned;
-        let at = self.pinned_count(tab.win);
+        // Закреплённых в группах не бывает: закрепили — вкладка уходит из группы.
+        if pinned {
+            tab.group = None;
+        }
+        let win = tab.win;
+        let at = self.pinned_count(win);
         self.place(tab, Some(at));
+        self.settle(win);
     }
 
-    /// Наводит порядок в полосе окна `win` после того, как вкладкам поменяли флаги
-    /// напрямую (восстановление сессии): закреплённые — первыми, в прежнем порядке.
+    /// Наводит порядок в полосе окна `win` (после любой перестановки и после того,
+    /// как вкладкам поменяли флаги напрямую, — при восстановлении сессии):
+    /// закреплённые — первыми, вкладки каждой группы — подряд, там, где стоит первая
+    /// из них; группы без вкладок пропадают, активная не прячется в свёрнутой группе.
     pub fn settle(&mut self, win: WinId) {
+        // Группа вкладки — только своего окна, и не у закреплённой.
+        let groups: Vec<GroupId> = self
+            .groups
+            .iter()
+            .filter(|g| g.win == win)
+            .map(|g| g.id)
+            .collect();
+        for t in self.tabs.iter_mut().filter(|t| t.win == win) {
+            if t.pinned || t.group.is_some_and(|g| !groups.contains(&g)) {
+                t.group = None;
+            }
+        }
         let mut order: Vec<TabId> = self
             .in_window(win)
             .filter(|t| t.pinned)
             .map(|t| t.id)
             .collect();
-        order.extend(self.in_window(win).filter(|t| !t.pinned).map(|t| t.id));
-        self.reorder(win, &order);
+        let mut used: Vec<GroupId> = Vec::new();
+        for t in self.in_window(win).filter(|t| !t.pinned) {
+            match t.group {
+                None => order.push(t.id),
+                Some(g) if !used.contains(&g) => {
+                    used.push(g);
+                    order.extend(
+                        self.in_window(win)
+                            .filter(|x| !x.pinned && x.group == Some(g))
+                            .map(|x| x.id),
+                    );
+                }
+                Some(_) => {}
+            }
+        }
+        if !order.iter().copied().eq(self.in_window(win).map(|t| t.id)) {
+            self.reorder(win, &order);
+        }
+        self.groups.retain(|g| g.win != win || used.contains(&g.id));
+        let shown = self.active(win).and_then(|a| self.group_of(a));
+        if let Some(g) = shown.and_then(|g| self.group_mut(g)) {
+            g.collapsed = false;
+        }
     }
 
     /// Переставляет вкладки окна `win` в порядке `order` (места окна в общем списке
@@ -435,13 +574,210 @@ impl TabStore {
     fn reorder(&mut self, win: WinId, order: &[TabId]) {
         let rank: std::collections::HashMap<TabId, usize> =
             order.iter().enumerate().map(|(i, &id)| (id, i)).collect();
-        let slots = self.slots(win);
-        let mut strip: Vec<Tab> = slots.iter().rev().map(|&i| self.tabs.remove(i)).collect();
-        strip.reverse();
-        strip.sort_by_key(|t| rank.get(&t.id).copied().unwrap_or(usize::MAX));
-        for (&slot, tab) in slots.iter().zip(strip) {
-            self.tabs.insert(slot, tab);
+        let all = std::mem::take(&mut self.tabs);
+        let mine_at: Vec<bool> = all.iter().map(|t| t.win == win).collect();
+        let (mut mine, others): (Vec<Tab>, Vec<Tab>) = all.into_iter().partition(|t| t.win == win);
+        mine.sort_by_key(|t| rank.get(&t.id).copied().unwrap_or(usize::MAX));
+        let (mut mine, mut others) = (mine.into_iter(), others.into_iter());
+        self.tabs = mine_at
+            .into_iter()
+            .filter_map(|m| if m { mine.next() } else { others.next() })
+            .collect();
+    }
+
+    // ---------- группы ----------
+
+    pub fn group(&self, id: GroupId) -> Option<&Group> {
+        self.groups.iter().find(|g| g.id == id)
+    }
+
+    pub fn group_mut(&mut self, id: GroupId) -> Option<&mut Group> {
+        self.groups.iter_mut().find(|g| g.id == id)
+    }
+
+    /// Группа вкладки.
+    pub fn group_of(&self, id: TabId) -> Option<GroupId> {
+        self.get(id).and_then(|t| t.group)
+    }
+
+    /// Группы окна `win` в порядке полосы.
+    pub fn groups_in(&self, win: WinId) -> Vec<&Group> {
+        let mut seen: Vec<GroupId> = Vec::new();
+        for g in self.in_window(win).filter_map(|t| t.group) {
+            if !seen.contains(&g) {
+                seen.push(g);
+            }
         }
+        seen.into_iter().filter_map(|g| self.group(g)).collect()
+    }
+
+    /// Вкладки группы в порядке полосы.
+    pub fn group_tabs(&self, id: GroupId) -> Vec<TabId> {
+        let Some(win) = self.group(id).map(|g| g.win) else {
+            return Vec::new();
+        };
+        self.in_window(win)
+            .filter(|t| t.group == Some(id))
+            .map(|t| t.id)
+            .collect()
+    }
+
+    /// Первое и последнее место вкладок группы в полосе её окна.
+    fn group_span(&self, id: GroupId) -> Option<(usize, usize)> {
+        let win = self.group(id)?.win;
+        let mut at = self
+            .in_window(win)
+            .enumerate()
+            .filter(|(_, t)| t.group == Some(id))
+            .map(|(i, _)| i);
+        let first = at.next()?;
+        Some((first, at.last().unwrap_or(first)))
+    }
+
+    /// Вкладка спрятана в свёрнутой группе.
+    pub fn is_hidden(&self, tab: &Tab) -> bool {
+        tab.group
+            .and_then(|g| self.group(g))
+            .is_some_and(|g| g.collapsed)
+    }
+
+    /// Новая пустая группа в окне `win`: без названия, цвета, которого в окне ещё нет.
+    /// Пустой она остаётся до первой вкладки — `settle` выбросит её, если та не придёт.
+    pub fn new_group(&mut self, win: WinId) -> GroupId {
+        let used: Vec<&str> = self.groups_in(win).iter().map(|g| g.color).collect();
+        let color = GROUP_COLORS
+            .iter()
+            .find(|c| !used.contains(c))
+            .copied()
+            .unwrap_or(GROUP_COLORS[used.len() % GROUP_COLORS.len()]);
+        self.make_group(win, None, String::new(), color)
+    }
+
+    /// Группа с заданными названием и цветом (сессия, Ctrl+Shift+T). `id` — прежний
+    /// номер, если он свободен: следующие вкладки закрытой группы найдут её по нему.
+    pub fn make_group(
+        &mut self,
+        win: WinId,
+        id: Option<GroupId>,
+        name: String,
+        color: &'static str,
+    ) -> GroupId {
+        let id = match id {
+            Some(id) if self.group(id).is_none() && id != 0 => id,
+            _ => {
+                self.next_group += 1;
+                self.next_group
+            }
+        };
+        self.next_group = self.next_group.max(id);
+        self.groups.push(Group {
+            id,
+            win,
+            name: group_name(&name),
+            color,
+            collapsed: false,
+        });
+        id
+    }
+
+    /// Группа закрытой вкладки в окне `win`: та же, если она ещё там, иначе собранная
+    /// заново с тем же названием и цветом.
+    pub fn restore_group(&mut self, win: WinId, closed: &ClosedGroup) -> GroupId {
+        match self.group(closed.id) {
+            Some(g) if g.win == win => g.id,
+            Some(_) => self.make_group(win, None, closed.name.clone(), closed.color),
+            None => self.make_group(win, Some(closed.id), closed.name.clone(), closed.color),
+        }
+    }
+
+    /// Ставит вкладку в группу `group` (в конец её вкладок, как в Chrome) или убирает
+    /// из группы (`None`: вкладка встаёт сразу за группой). Закреплённая открепляется.
+    pub fn set_group(&mut self, id: TabId, group: Option<GroupId>) {
+        let Some(win) = self.win_of(id) else {
+            return;
+        };
+        if group.is_some_and(|g| self.group(g).is_none_or(|g| g.win != win)) {
+            return;
+        }
+        if group.is_some() && self.get(id).is_some_and(|t| t.pinned) {
+            self.set_pinned(id, false);
+        }
+        let old = self.group_of(id);
+        if old == group {
+            return;
+        }
+        // Куда встать: в конец новой группы, а из прежней — сразу за ней.
+        let edge = |s: &Self, g: GroupId| {
+            s.in_window(win)
+                .enumerate()
+                .filter(|(_, t)| t.group == Some(g) && t.id != id)
+                .map(|(i, _)| i)
+                .last()
+        };
+        let after = match group {
+            Some(g) => edge(self, g),
+            None => old.and_then(|g| edge(self, g)),
+        };
+        if let Some(tab) = self.get_mut(id) {
+            tab.group = group;
+        }
+        if let Some(last) = after {
+            let from = self.index_of(id).unwrap_or(0);
+            // Сама вкладка левее — без неё место сдвигается на одно.
+            let to = if from <= last { last } else { last + 1 };
+            self.move_tab_in_strip(id, to);
+        }
+        self.settle(win);
+    }
+
+    /// Перетаскивание: вкладка встаёт на место `to` в полосе своего окна и в группу
+    /// `group` (её решает интерфейс по соседям; `None` — без группы).
+    pub fn move_to_group(&mut self, id: TabId, to: usize, group: Option<GroupId>) {
+        let Some(tab) = self.get(id) else {
+            return;
+        };
+        let win = tab.win;
+        let group = group.filter(|&g| !tab.pinned && self.group(g).is_some_and(|g| g.win == win));
+        if let Some(tab) = self.get_mut(id) {
+            tab.group = group;
+        }
+        self.move_tab_in_strip(id, to);
+        self.settle(win);
+    }
+
+    /// Свернуть или развернуть группу. Активную вкладку из группы, которую сворачивают,
+    /// уводит вызывающий (см. `App::collapse_group`): иначе группа не свернётся.
+    pub fn set_collapsed(&mut self, id: GroupId, collapsed: bool) {
+        let Some(win) = self.group(id).map(|g| g.win) else {
+            return;
+        };
+        let active_inside = self.active(win).and_then(|a| self.group_of(a)) == Some(id);
+        if let Some(g) = self.group_mut(id) {
+            g.collapsed = collapsed && !active_inside;
+        }
+    }
+
+    /// «Разгруппировать»: вкладки остаются на местах, группа пропадает.
+    pub fn ungroup(&mut self, id: GroupId) {
+        for t in self.tabs.iter_mut().filter(|t| t.group == Some(id)) {
+            t.group = None;
+        }
+        self.groups.retain(|g| g.id != id);
+    }
+
+    /// Убирает вкладку и ставит на место `to` в полосе её окна — без проверок порядка:
+    /// закреплённых первыми и групп подряд (их наводит `settle` после).
+    fn move_tab_in_strip(&mut self, id: TabId, to: usize) {
+        let Some(from) = self.tabs.iter().position(|t| t.id == id) else {
+            return;
+        };
+        let tab = self.tabs.remove(from);
+        let slots = self.slots(tab.win);
+        let index = match slots.get(to) {
+            Some(&slot) => slot,
+            None => slots.last().map_or(self.tabs.len(), |&last| last + 1),
+        };
+        self.tabs.insert(index, tab);
     }
 
     /// Удаляет вкладку (webview уничтожается вместе с ней). `remember` — запомнить
@@ -450,6 +786,11 @@ impl TabStore {
         let index = self.index_of(id)?;
         let at = self.tabs.iter().position(|t| t.id == id)?;
         let tab = self.tabs.remove(at);
+        let group = tab.group.and_then(|g| self.group(g)).map(|g| ClosedGroup {
+            id: g.id,
+            name: g.name.clone(),
+            color: g.color,
+        });
         if remember && !tab.is_internal() {
             self.closed.push(ClosedTab {
                 url: tab.url.clone(),
@@ -458,6 +799,7 @@ impl TabStore {
                 no_sleep: tab.no_sleep,
                 volume: tab.volume,
                 pinned: tab.pinned,
+                group,
                 index,
                 win: tab.win,
                 private: tab.private,
@@ -467,6 +809,8 @@ impl TabStore {
             }
         }
         self.active.retain(|&(_, a)| a != id);
+        // Последняя вкладка группы уносит группу с собой.
+        self.settle(tab.win);
         Some(tab)
     }
 
@@ -491,12 +835,15 @@ impl TabStore {
     pub fn move_to(&mut self, id: TabId, to: usize) {
         if let Some(from) = self.tabs.iter().position(|t| t.id == id) {
             let tab = self.tabs.remove(from);
+            let win = tab.win;
             self.place(tab, Some(to));
+            self.settle(win);
         }
     }
 
     /// Переносит вкладку в окно `win` на место `at` его полосы (`None` — в конец).
-    /// Закреплённая остаётся закреплённой и встаёт среди закреплённых того окна.
+    /// Закреплённая остаётся закреплённой и встаёт среди закреплённых того окна;
+    /// из своей группы вкладка уходит: группа живёт в одном окне.
     /// В прежнем окне она перестаёт быть активной: какую открыть там вместо неё,
     /// решает вызывающий.
     pub fn move_to_window(&mut self, id: TabId, win: WinId, at: Option<usize>) {
@@ -504,11 +851,15 @@ impl TabStore {
             return;
         };
         let mut tab = self.tabs.remove(from);
-        if tab.win != win {
+        let old = tab.win;
+        if old != win {
             self.active.retain(|&(_, a)| a != id);
+            tab.group = None;
         }
         tab.win = win;
         self.place(tab, Some(at.unwrap_or(usize::MAX)));
+        self.settle(old);
+        self.settle(win);
     }
 
     /// Окно закрылось: его активная больше не нужна.
@@ -517,10 +868,20 @@ impl TabStore {
         self.private_wins.retain(|&w| w != win);
     }
 
+    /// Вкладки окна `win`, которые видно в полосе: без спрятанных в свёрнутых группах.
+    pub fn visible(&self, win: WinId) -> impl Iterator<Item = &Tab> {
+        self.in_window(win).filter(|t| !self.is_hidden(t))
+    }
+
     /// Соседняя вкладка в полосе её окна по кругу: `step = 1` — следующая, `-1` — предыдущая.
+    /// Вкладки свёрнутых групп Ctrl+Tab пропускает, как Chrome.
     pub fn neighbor(&self, id: TabId, step: isize) -> Option<TabId> {
         let win = self.win_of(id)?;
-        let strip: Vec<TabId> = self.in_window(win).map(|t| t.id).collect();
+        let strip: Vec<TabId> = self
+            .in_window(win)
+            .filter(|t| t.id == id || !self.is_hidden(t))
+            .map(|t| t.id)
+            .collect();
         let len = strip.len() as isize;
         if len == 0 {
             return None;
@@ -530,12 +891,13 @@ impl TabStore {
         strip.get(j).copied()
     }
 
-    /// Ctrl+1..8 — по номеру в полосе окна `win`, Ctrl+9 — последняя.
+    /// Ctrl+1..8 — по номеру в полосе окна `win`, Ctrl+9 — последняя. Считаются только
+    /// видимые вкладки: спрятанные в свёрнутых группах номеров не занимают.
     pub fn nth(&self, win: WinId, n: u8) -> Option<TabId> {
         if n >= 9 {
-            return self.in_window(win).last().map(|t| t.id);
+            return self.visible(win).last().map(|t| t.id);
         }
-        self.in_window(win)
+        self.visible(win)
             .nth(usize::from(n.saturating_sub(1)))
             .map(|t| t.id)
     }
@@ -554,13 +916,23 @@ impl TabStore {
         Some(start + children)
     }
 
-    /// Какую вкладку окна `win` активировать после закрытия вкладки с индексом `index`.
+    /// Какую вкладку окна `win` активировать после закрытия вкладки с индексом `index`:
+    /// ту, что встала на её место, или левее. Спрятанные в свёрнутых группах — только
+    /// если других нет (тогда группа развернётся).
     pub fn successor_for(&self, win: WinId, index: usize) -> Option<TabId> {
-        let strip: Vec<TabId> = self.in_window(win).map(|t| t.id).collect();
-        strip
-            .get(index)
+        let strip: Vec<(TabId, bool)> = self
+            .in_window(win)
+            .map(|t| (t.id, !self.is_hidden(t)))
+            .collect();
+        let shown = strip
+            .iter()
+            .skip(index)
+            .find(|(_, v)| *v)
+            .or_else(|| strip.iter().take(index).rev().find(|(_, v)| *v));
+        shown
+            .or_else(|| strip.get(index))
             .or_else(|| strip.get(index.saturating_sub(1)))
-            .copied()
+            .map(|&(id, _)| id)
     }
 }
 
@@ -861,6 +1233,204 @@ mod tests {
         s.settle(2);
         assert_eq!(strip(&s, 2), vec![ids[2], last, other]);
         assert_eq!(strip(&s, W), vec![ids[0]]);
+    }
+
+    fn new_tab(s: &mut TabStore, win: WinId, at: Option<usize>) -> TabId {
+        s.add(win, "https://n.example/".into(), String::new(), false, at)
+    }
+
+    #[test]
+    fn group_tabs_stay_together() {
+        let mut s = store(5);
+        let ids = strip(&s, W);
+        let g = s.new_group(W);
+        s.set_group(ids[1], Some(g));
+        // Вторая вкладка группы встаёт в её конец.
+        s.set_group(ids[3], Some(g));
+        assert_eq!(strip(&s, W), vec![ids[0], ids[1], ids[3], ids[2], ids[4]]);
+        assert_eq!(s.group_tabs(g), vec![ids[1], ids[3]]);
+        assert_eq!(s.groups_in(W).iter().map(|g| g.id).collect::<Vec<_>>(), [g]);
+        // Обычная новая вкладка после активной из середины группы — за группой.
+        s.set_active(ids[1]);
+        let plain = new_tab(&mut s, W, None);
+        assert_eq!(s.index_of(plain), Some(3));
+        assert_eq!(s.group_of(plain), None);
+        // Вкладка, открытая в группу, встаёт прямо на своё место в ней.
+        let inside = s.add_in_group(
+            W,
+            "https://i/".into(),
+            String::new(),
+            false,
+            Some(2),
+            Some(g),
+        );
+        assert_eq!(s.group_tabs(g), vec![ids[1], inside, ids[3]]);
+        // В группу, но место далеко за ней — у её края.
+        let far = s.add_in_group(
+            W,
+            "https://f/".into(),
+            String::new(),
+            false,
+            Some(usize::MAX),
+            Some(g),
+        );
+        assert_eq!(s.group_tabs(g), vec![ids[1], inside, ids[3], far]);
+        // Убрали из середины группы — встаёт сразу за ней.
+        s.set_group(inside, None);
+        assert_eq!(s.group_tabs(g), vec![ids[1], ids[3], far]);
+        assert_eq!(s.index_of(inside), Some(4));
+        // Закрепили вкладку группы — она уходит из группы.
+        s.set_pinned(ids[3], true);
+        assert_eq!(s.group_of(ids[3]), None);
+        assert_eq!(s.index_of(ids[3]), Some(0));
+        // Последняя вкладка уходит — группа пропадает.
+        s.set_group(ids[1], None);
+        assert!(s.remove(far, false).is_some());
+        assert!(s.group(g).is_none());
+        assert!(s.groups_in(W).is_empty());
+    }
+
+    #[test]
+    fn drag_in_and_out_of_group() {
+        let mut s = store(4);
+        let ids = strip(&s, W);
+        let g = s.new_group(W);
+        s.set_group(ids[1], Some(g));
+        s.set_group(ids[2], Some(g));
+        // Последнюю вкладку — в начало группы.
+        s.move_to_group(ids[3], 1, Some(g));
+        assert_eq!(s.group_tabs(g), vec![ids[3], ids[1], ids[2]]);
+        // Вкладку группы — в конец полосы без группы.
+        s.move_to_group(ids[1], 3, None);
+        assert_eq!(strip(&s, W), vec![ids[0], ids[3], ids[2], ids[1]]);
+        assert_eq!(s.group_tabs(g), vec![ids[3], ids[2]]);
+        // Без группы в середину группы — интерфейс так не делает, но порядок держится.
+        s.move_to_group(ids[0], 1, None);
+        assert_eq!(strip(&s, W), vec![ids[3], ids[2], ids[0], ids[1]]);
+        // Закреплённую в группу не поставить.
+        s.set_pinned(ids[1], true);
+        s.move_to_group(ids[1], 0, Some(g));
+        assert_eq!(s.group_of(ids[1]), None);
+        assert!(s.get(ids[1]).is_some_and(|t| t.pinned));
+    }
+
+    #[test]
+    fn collapsed_group_hides_its_tabs_from_keys() {
+        let mut s = store(5);
+        let ids = strip(&s, W);
+        let g = s.new_group(W);
+        s.set_group(ids[1], Some(g));
+        s.set_group(ids[2], Some(g));
+        // Активная в группе — группа не сворачивается.
+        s.set_active(ids[1]);
+        s.set_collapsed(g, true);
+        assert!(s.group(g).is_some_and(|g| !g.collapsed));
+        s.set_active(ids[0]);
+        s.set_collapsed(g, true);
+        assert!(s.group(g).is_some_and(|g| g.collapsed));
+        // Ctrl+Tab и Ctrl+1…9 — только по видимым вкладкам.
+        assert_eq!(s.neighbor(ids[0], 1), Some(ids[3]));
+        assert_eq!(s.neighbor(ids[3], -1), Some(ids[0]));
+        assert_eq!(s.nth(W, 2), Some(ids[3]));
+        assert_eq!(s.nth(W, 9), Some(ids[4]));
+        assert_eq!(s.visible(W).count(), 3);
+        // После закрытия активной — видимая соседка, а не спрятанная.
+        assert!(s.remove(ids[0], false).is_some());
+        assert_eq!(s.successor_for(W, 0), Some(ids[3]));
+        // Перешли на спрятанную (диспетчер задач) — группа разворачивается.
+        s.set_active(ids[2]);
+        assert!(s.group(g).is_some_and(|g| !g.collapsed));
+    }
+
+    #[test]
+    fn group_stays_in_its_window() {
+        let mut s = store(3);
+        let ids = strip(&s, W);
+        let g = s.new_group(W);
+        s.set_group(ids[0], Some(g));
+        s.set_group(ids[1], Some(g));
+        let other = s.add(2, "https://o.example/".into(), String::new(), false, None);
+        let h = s.new_group(2);
+        // Чужая группа другого окна не принимается.
+        s.set_group(ids[2], Some(h));
+        assert_eq!(s.group_of(ids[2]), None);
+        s.set_group(other, Some(h));
+        // Новая группа окна — другого цвета, чем те, что в нём уже есть.
+        let g2 = s.new_group(W);
+        assert_ne!(s.group(g).map(|g| g.color), s.group(g2).map(|g| g.color));
+        // В другое окно вкладка уезжает без группы.
+        s.move_to_window(ids[1], 2, None);
+        assert_eq!(s.group_of(ids[1]), None);
+        assert_eq!(s.group_tabs(g), vec![ids[0]]);
+        s.move_to_window(ids[0], 2, None);
+        assert!(s.group(g).is_none());
+        assert_eq!(s.group_tabs(h), vec![other]);
+    }
+
+    #[test]
+    fn closed_tab_returns_to_its_group() {
+        let mut s = store(3);
+        let ids = strip(&s, W);
+        let g = s.new_group(W);
+        s.set_group(ids[1], Some(g));
+        if let Some(group) = s.group_mut(g) {
+            group.name = "Смотрелки".into();
+            group.color = "pink";
+        }
+        assert!(s.remove(ids[1], true).is_some());
+        assert!(s.group(g).is_none());
+        let closed = s.pop_closed(false).and_then(|c| c.group);
+        let Some(closed) = closed else {
+            panic!("закрытая вкладка не запомнила группу");
+        };
+        assert_eq!(closed.name, "Смотрелки");
+        // Группы уже нет — собирается заново с тем же номером, названием и цветом,
+        // и следующая вкладка той же группы найдёт её.
+        let back = s.restore_group(W, &closed);
+        assert_eq!(back, g);
+        assert!(
+            s.group(g)
+                .is_some_and(|x| x.name == "Смотрелки" && x.color == "pink")
+        );
+        assert_eq!(s.restore_group(W, &closed), g);
+        // Новая группа не займёт её номер.
+        assert_ne!(s.new_group(W), g);
+    }
+
+    #[test]
+    fn group_names_are_tidy() {
+        assert_eq!(group_name("  Смотрелки\n"), "Смотрелки");
+        assert_eq!(group_name(&"я".repeat(100)).chars().count(), MAX_GROUP_NAME);
+        assert_eq!(group_color("pink"), Some("pink"));
+        assert_eq!(group_color("#ff0000"), None);
+    }
+
+    #[test]
+    fn private_window_has_its_own_pins_and_groups() {
+        let mut s = store(2);
+        s.mark_private(2);
+        let a = new_tab(&mut s, 2, None);
+        let b = new_tab(&mut s, 2, None);
+        let c = new_tab(&mut s, 2, None);
+        s.set_pinned(c, true);
+        let g = s.new_group(2);
+        s.set_group(a, Some(g));
+        s.set_group(b, Some(g));
+        assert_eq!(strip(&s, 2), vec![c, a, b]);
+        assert!(s.groups_in(W).is_empty());
+        assert_eq!(s.groups_in(2).len(), 1);
+        // Закрытые в инкогнито — со своей группой и закреплением, но только для
+        // окна инкогнито.
+        assert!(s.remove(c, true).is_some());
+        assert!(s.remove(b, true).is_some());
+        assert!(s.pop_closed(false).is_none());
+        let back = s.pop_closed(true);
+        assert!(
+            back.as_ref()
+                .is_some_and(|t| t.group.as_ref().is_some_and(|x| x.id == g))
+        );
+        let pinned = s.pop_closed(true);
+        assert!(pinned.is_some_and(|t| t.pinned && t.private && t.group.is_none()));
     }
 
     #[test]

@@ -12,6 +12,7 @@ mod history_page;
 mod newtab_tiles;
 mod permissions;
 mod tab_actions;
+mod tab_groups;
 mod task_manager;
 mod translation;
 mod waking;
@@ -45,11 +46,11 @@ use crate::{
         history::History,
         import::{self, Browser},
         pinned::Pinned,
-        session::{Place, SavedTab, SavedWindow, Session},
+        session::{Place, SavedGroup, SavedTab, SavedWindow, Session},
     },
     system,
     tabs::{
-        SETTINGS, SETTINGS_TITLE, TabId, TabStore, WinId,
+        GroupId, SETTINGS, SETTINGS_TITLE, TabId, TabStore, WinId,
         fullscreen::{self, Owner},
         identity::{Agent, Referer},
         omnibox::{self, NEWTAB},
@@ -666,13 +667,13 @@ impl App {
                     self.activate(id);
                 }
             }
-            UiCmd::MoveTab { id, to } => {
-                self.tabs.move_to(id, to);
+            UiCmd::MoveTab { id, to, group } => {
+                self.tabs.move_to_group(id, to, group);
                 self.session_dirty = true;
                 self.push_state();
             }
             UiCmd::TearTab { id, x, y } => self.tear_tab(id, x, y),
-            UiCmd::AdoptTab { id, to } => self.adopt_tab(id, to),
+            UiCmd::AdoptTab { id, to, group } => self.adopt_tab(id, to, group),
             UiCmd::TabToWindow { id } => self.tab_to_window(id),
             UiCmd::RestoreTab => self.restore_tab(),
             UiCmd::Back => self.on_hotkey(Hotkey::Back)?,
@@ -764,6 +765,15 @@ impl App {
             UiCmd::ReloadTab { id } => self.reload_tab(id),
             UiCmd::DuplicateTab { id } => self.duplicate_tab(id),
             UiCmd::PinTab { id, pinned } => self.pin_tab(id, pinned),
+            UiCmd::GroupTab { id, group } => self.group_tab(id, group),
+            UiCmd::UngroupTab { id } => self.ungroup_tab(id),
+            UiCmd::EditGroup { id, name, color } => {
+                self.edit_group(id, name.as_deref(), color.as_deref());
+            }
+            UiCmd::CollapseGroup { id, collapsed } => self.collapse_group(id, collapsed),
+            UiCmd::Ungroup { id } => self.ungroup(id),
+            UiCmd::CloseGroup { id } => self.close_group(id),
+            UiCmd::GroupNewTab { id } => self.group_new_tab(id),
             UiCmd::ToggleMute { id } => self.toggle_mute(id),
             UiCmd::Media { id, action } => self.media(id, action),
             UiCmd::IslandDock { dock } => {
@@ -1081,13 +1091,32 @@ impl App {
                     _ => self.restore_window(target, saved).unwrap_or(FIRST_WIN),
                 };
                 self.enter(win);
+                // Группы окна: номер в файле → группа здесь; свёрнутые — после всех
+                // вкладок, когда известна активная (её группа не сворачивается).
+                let mut groups: Vec<(u64, GroupId)> = Vec::new();
+                let mut collapsed = Vec::new();
                 for (i, saved_tab) in tabs.iter().enumerate() {
-                    let id = self.tabs.add(
+                    let group = saved_tab.group.and_then(|key| {
+                        if let Some(&(_, g)) = groups.iter().find(|(k, _)| *k == key) {
+                            return Some(g);
+                        }
+                        let saved = session.groups.iter().find(|g| g.id == key)?;
+                        let color = crate::tabs::group_color(&saved.color)
+                            .unwrap_or(crate::tabs::GROUP_COLORS[0]);
+                        let g = self.tabs.make_group(win, None, saved.name.clone(), color);
+                        groups.push((key, g));
+                        if saved.collapsed {
+                            collapsed.push(g);
+                        }
+                        Some(g)
+                    });
+                    let id = self.tabs.add_in_group(
                         win,
                         saved_tab.url.clone(),
                         saved_tab.title.clone(),
                         saved_tab.ai,
                         Some(usize::MAX),
+                        group,
                     );
                     if let Some(tab) = self.tabs.get_mut(id) {
                         tab.no_sleep = saved_tab.no_sleep;
@@ -1099,8 +1128,11 @@ impl App {
                         self.tabs.set_active(id);
                     }
                 }
-                // Закреплённые — первыми, даже если файл правили руками.
+                // Закреплённые — первыми, группы — подряд, даже если файл правили руками.
                 self.tabs.settle(win);
+                for g in collapsed {
+                    self.tabs.set_collapsed(g, true);
+                }
             }
         }
         // Окно, которое было впереди, создано последним.
@@ -1493,9 +1525,20 @@ impl App {
                 } else {
                     self.cur
                 };
-                let id =
-                    self.tabs
-                        .add(win, closed.url, closed.title, closed.ai, Some(closed.index));
+                // В свою группу: она ещё есть — к её вкладкам, нет — собирается заново.
+                let group = closed
+                    .group
+                    .as_ref()
+                    .filter(|_| !closed.pinned)
+                    .map(|g| self.tabs.restore_group(win, g));
+                let id = self.tabs.add_in_group(
+                    win,
+                    closed.url,
+                    closed.title,
+                    closed.ai,
+                    Some(closed.index),
+                    group,
+                );
                 if let Some(tab) = self.tabs.get_mut(id) {
                     tab.no_sleep = closed.no_sleep;
                     tab.volume = closed.volume;
@@ -2775,8 +2818,17 @@ impl App {
                     no_sleep: t.no_sleep,
                     volume: t.volume,
                     pinned: t.pinned,
+                    group: t.group,
                 });
             }
+            session
+                .groups
+                .extend(self.tabs.groups_in(win.id).into_iter().map(|g| SavedGroup {
+                    id: g.id,
+                    name: g.name.clone(),
+                    color: g.color.to_string(),
+                    collapsed: g.collapsed,
+                }));
             // Версии с одним окном откроют все вкладки и эту активной — окна, что было впереди.
             session.active = start + active;
             session.windows.push(SavedWindow {
@@ -2877,6 +2929,18 @@ impl App {
                     blocked: crate::adblock::blocked(t.id),
                     ads_blocked: !crate::adblock::site_allowed(&t.url),
                     pinned: t.pinned,
+                    group: t.group,
+                })
+                .collect();
+            let groups = self
+                .tabs
+                .groups_in(win.id)
+                .into_iter()
+                .map(|g| ipc::GroupView {
+                    id: g.id,
+                    name: &g.name,
+                    color: g.color,
+                    collapsed: g.collapsed,
                 })
                 .collect();
             let active = self.tabs.active(win.id);
@@ -2897,6 +2961,7 @@ impl App {
                     ai_open: self.ai.open && self.ai_win == win.id,
                     can_restore: self.tabs.can_restore(win.private),
                     top_sites,
+                    groups,
                 },
             );
         }

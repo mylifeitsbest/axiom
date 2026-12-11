@@ -93,7 +93,7 @@ impl App {
             return self.activate(id);
         }
         let (url, title, ai, win) = (tab.url.clone(), tab.title.clone(), tab.ai, tab.win);
-        let (volume, zoom) = (tab.volume, tab.zoom);
+        let (volume, zoom, pinned) = (tab.volume, tab.zoom, tab.pinned);
         let at = self.tabs.index_of(id).map(|i| i + 1);
         let copy = self.tabs.add(win, url, title, ai, at);
         // Копия той же страницы звучит и выглядит так же.
@@ -101,7 +101,22 @@ impl App {
             tab.volume = volume;
             tab.zoom = zoom;
         }
+        // Копия закреплённой — тоже закреплённая, сразу за ней, как в Chrome.
+        if pinned && let Some(at) = at {
+            self.tabs.set_pinned(copy, true);
+            self.tabs.move_to(copy, at);
+        }
         self.activate(copy);
+    }
+
+    /// «Закрепить вкладку» и «Открепить вкладку».
+    pub(super) fn pin_tab(&mut self, id: TabId, pinned: bool) {
+        if self.tabs.get(id).is_none_or(|t| t.pinned == pinned) {
+            return;
+        }
+        self.tabs.set_pinned(id, pinned);
+        self.session_dirty = true;
+        self.push_state();
     }
 
     /// Значок динамика на вкладке, Ctrl+M и пункт меню.
@@ -150,7 +165,7 @@ impl App {
         }
     }
 
-    /// Закрывает все вкладки, кроме этой; она становится активной.
+    /// Закрывает все вкладки, кроме этой и закреплённых; она становится активной.
     /// Справа налево: тогда Ctrl+Shift+T возвращает их по одной на свои места.
     pub(super) fn close_other_tabs(&mut self, id: TabId) {
         let Some(win) = self.tabs.win_of(id) else {
@@ -159,19 +174,20 @@ impl App {
         if !self.tabs.is_active(id) {
             self.activate(id);
         }
-        // Только в окне этой вкладки.
+        // Только в окне этой вкладки; закреплённые остаются, как в Chrome и Firefox.
         let others: Vec<TabId> = self
             .tabs
             .in_window(win)
+            .filter(|t| t.id != id && !t.pinned)
             .map(|t| t.id)
-            .filter(|&t| t != id)
             .collect();
         for other in others.into_iter().rev() {
             self.close_tab(other);
         }
     }
 
-    /// Закрывает вкладки правее этой. Если активная была среди них — активной станет эта.
+    /// Закрывает вкладки правее этой, кроме закреплённых. Если активная была среди
+    /// них — активной станет эта.
     pub(super) fn close_tabs_right(&mut self, id: TabId) {
         let (Some(index), Some(win)) = (self.tabs.index_of(id), self.tabs.win_of(id)) else {
             return;
@@ -180,6 +196,7 @@ impl App {
             .tabs
             .in_window(win)
             .skip(index + 1)
+            .filter(|t| !t.pinned)
             .map(|t| t.id)
             .collect();
         if self.tabs.active(win).is_some_and(|a| right.contains(&a)) {

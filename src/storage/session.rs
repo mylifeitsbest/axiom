@@ -24,6 +24,10 @@ pub struct SavedTab {
     /// Громкость вкладки, 0–100. Полная в файл не пишется: так её и читают старые версии.
     #[serde(default = "full_volume", skip_serializing_if = "is_full_volume")]
     pub volume: u8,
+    /// Закреплённая вкладка. Обычная поля не пишет; старые версии его не знают и
+    /// открывают её обычной на том же месте — закреплённые и так стоят первыми.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pinned: bool,
 }
 
 fn full_volume() -> u8 {
@@ -172,6 +176,7 @@ mod tests {
             ai: false,
             no_sleep: false,
             volume: crate::tabs::volume::FULL,
+            pinned: false,
         }
     }
 
@@ -208,6 +213,28 @@ mod tests {
             .ok()
             .and_then(|json| serde_json::from_str::<SavedTab>(&json).ok());
         assert!(back.is_some_and(|t| t.volume == 30));
+    }
+
+    #[test]
+    fn pinned_is_optional_and_kept() {
+        let old: Result<SavedTab, _> =
+            serde_json::from_str(r#"{"url":"https://a.example/","title":"a"}"#);
+        assert!(old.is_ok_and(|t| !t.pinned));
+        // Обычная вкладка поля не пишет: файл тот же, что у прежних версий.
+        let json = serde_json::to_string(&tab("https://a.example/")).unwrap_or_default();
+        assert!(!json.contains("pinned"));
+        let saved = SavedTab {
+            pinned: true,
+            ..tab("https://a.example/")
+        };
+        let json = serde_json::to_string(&saved).unwrap_or_default();
+        assert!(serde_json::from_str::<SavedTab>(&json).is_ok_and(|t| t.pinned));
+        // Версия без закреплённых вкладок читает такой файл и открывает её обычной.
+        #[derive(Deserialize)]
+        struct Old {
+            url: String,
+        }
+        assert!(serde_json::from_str::<Old>(&json).is_ok_and(|t| t.url == "https://a.example/"));
     }
 
     #[test]

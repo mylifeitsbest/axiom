@@ -763,6 +763,7 @@ impl App {
             UiCmd::UnpinSite { url } => self.unpin_site(&url),
             UiCmd::ReloadTab { id } => self.reload_tab(id),
             UiCmd::DuplicateTab { id } => self.duplicate_tab(id),
+            UiCmd::PinTab { id, pinned } => self.pin_tab(id, pinned),
             UiCmd::ToggleMute { id } => self.toggle_mute(id),
             UiCmd::Media { id, action } => self.media(id, action),
             UiCmd::IslandDock { dock } => {
@@ -1092,11 +1093,14 @@ impl App {
                         tab.no_sleep = saved_tab.no_sleep;
                         tab.volume = crate::tabs::volume::clamp(saved_tab.volume);
                         tab.loaded = true;
+                        tab.pinned = saved_tab.pinned;
                     }
                     if i == saved.active || self.tabs.active(win).is_none() {
                         self.tabs.set_active(id);
                     }
                 }
+                // Закреплённые — первыми, даже если файл правили руками.
+                self.tabs.settle(win);
             }
         }
         // Окно, которое было впереди, создано последним.
@@ -1495,6 +1499,10 @@ impl App {
                 if let Some(tab) = self.tabs.get_mut(id) {
                     tab.no_sleep = closed.no_sleep;
                     tab.volume = closed.volume;
+                }
+                if closed.pinned {
+                    self.tabs.set_pinned(id, true);
+                    self.tabs.move_to(id, closed.index);
                 }
                 self.activate(id);
             }
@@ -2766,6 +2774,7 @@ impl App {
                     ai: t.ai,
                     no_sleep: t.no_sleep,
                     volume: t.volume,
+                    pinned: t.pinned,
                 });
             }
             // Версии с одним окном откроют все вкладки и эту активной — окна, что было впереди.
@@ -2867,6 +2876,7 @@ impl App {
                     zoom: crate::tabs::zoom::percent(t.zoom),
                     blocked: crate::adblock::blocked(t.id),
                     ads_blocked: !crate::adblock::site_allowed(&t.url),
+                    pinned: t.pinned,
                 })
                 .collect();
             let active = self.tabs.active(win.id);

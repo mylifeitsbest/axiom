@@ -1,5 +1,5 @@
 'use strict';
-// Меню вкладки по правому клику: перезагрузить, дублировать, перенести в новое окно,
+// Меню вкладки по правому клику: перезагрузить, дублировать, закрепить, перенести в новое окно,
 // звук и громкость, «не усыплять» (вкладку или весь её сайт), закрыть эту, другие или
 // те, что справа, и вернуть закрытую.
 // Правый клик по пустому месту панели — меню самой панели: перенести её к другому
@@ -56,9 +56,13 @@ function createTabMenu(ax) {
     // Сайт вкладки в списке «не усыплять»: она не засыпает и без своего флажка,
     // а флажок не переключить, пока сайт в списке.
     const site = !!t.site_no_sleep;
+    // Закреплённые «Закрыть другие» и «справа» не закрывают — как в Chrome и Firefox.
+    const others = tabs.some((x) => x.id !== t.id && !x.pinned);
+    const right = i >= 0 && tabs.slice(i + 1).some((x) => !x.pinned);
     return [
       { a: 'reload', ic: 'reload', t: 'Перезагрузить', k: 'Ctrl+R', off: !page },
       { a: 'duplicate', ic: 'copy', t: 'Дублировать' },
+      t.pinned ? { a: 'unpin', ic: 'untack', t: 'Открепить вкладку' } : { a: 'pin', ic: 'tack', t: 'Закрепить вкладку' },
       // Единственная вкладка и так одна в своём окне.
       { a: 'window', ic: 'popout', t: 'Переместить в новое окно', off: tabs.length < 2 },
       { a: 'mute', ic: t.muted ? 'vol' : 'mute', t: t.muted ? 'Включить звук' : 'Выключить звук', k: 'Ctrl+M', off: !page },
@@ -69,8 +73,8 @@ function createTabMenu(ax) {
       { a: 'sitesleep', ic: 'globe', t: site ? 'Снова усыплять на этом сайте' : 'Не усыплять на этом сайте', off: !/^https?:/i.test(t.url) },
       null,
       { a: 'close', ic: 'x', t: 'Закрыть', k: 'Ctrl+W' },
-      { a: 'others', t: 'Закрыть другие вкладки', off: tabs.length < 2 },
-      { a: 'right', t: 'Закрыть вкладки справа', off: i < 0 || i === tabs.length - 1 },
+      { a: 'others', t: 'Закрыть другие вкладки', off: !others },
+      { a: 'right', t: 'Закрыть вкладки справа', off: !right },
       null,
       { a: 'restore', ic: 'undo', t: 'Открыть закрытую вкладку', k: 'Ctrl+Shift+T', off: !ax.canRestore() },
     ];
@@ -196,6 +200,7 @@ function createTabMenu(ax) {
     if (a === 'newwin') { ax.send({ cmd: 'hotkey', action: 'new_window' }); return; }
     if (a === 'newincog') { ax.send({ cmd: 'hotkey', action: 'new_incognito_window' }); return; }
     if (a.startsWith('bar-')) { ax.bar(a.slice(4)); return; }
+    if (id != null && (a === 'pin' || a === 'unpin')) { ax.send({ cmd: 'pin_tab', id, pinned: a === 'pin' }); return; }
     if (id != null && COMMANDS[a]) ax.send({ cmd: COMMANDS[a], id });
   }
 

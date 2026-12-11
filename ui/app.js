@@ -700,6 +700,13 @@
       el.classList.add('out');
       setTimeout(() => el.remove(), ms(420) + 30);
     }
+    // Rust переставил вкладки (закрепили, открепили) — они плавно едут на новые места.
+    const was = $$('.tab:not(.out)', list).map((x) => +x.dataset.id).filter((id) => ids.has(id));
+    const now = S.tabs.map((t) => t.id).filter((id) => tabEls.has(id));
+    if (was.join() !== now.join() && !$('.tab.drag', list)) flip(() => placeTabs(list));
+    else placeTabs(list);
+  }
+  function placeTabs(list) {
     let prev = null;
     for (const t of S.tabs) {
       let el = tabEls.get(t.id);
@@ -713,6 +720,7 @@
         tabEls.set(t.id, el);
       }
       el.classList.toggle('on', t.id === S.active);
+      el.classList.toggle('pin', !!t.pinned);
       el.classList.toggle('zz', !!t.sleeping);
       el.classList.toggle('ld', !!t.loading && !t.sleeping);
       const awake = !!t.no_sleep || !!t.site_no_sleep;
@@ -855,12 +863,20 @@
       torn = tornOut(ev, vertical);
       el.classList.toggle('torn', torn);
       if (torn) return;
+      // Закреплённая переставляется только среди закреплённых, обычная — только после
+      // них. Сбоку закреплённые стоят плитками в ряд: место среди них — по обеим осям.
+      const pinned = el.classList.contains('pin');
+      const others = $$('.tab:not(.out)', $('#tablist')).filter((s) => s !== el);
+      const grid = vertical && pinned;
       let before = null;
-      for (const s of $$('.tab:not(.out)', $('#tablist'))) {
-        if (s === el) continue;
+      for (const s of others) {
+        if (s.classList.contains('pin') !== pinned) continue;
         const r = s.getBoundingClientRect();
-        if (p < (vertical ? r.top + r.height / 2 : r.left + r.width / 2)) { before = s; break; }
+        const ahead = grid ? ev.clientY < r.top || (ev.clientY < r.bottom && ev.clientX < r.left + r.width / 2)
+          : p < (vertical ? r.top + r.height / 2 : r.left + r.width / 2);
+        if (ahead) { before = s; break; }
       }
+      if (!before && pinned) before = others.find((s) => !s.classList.contains('pin')) || null;
       if (before !== el.nextElementSibling && before !== el) {
         flip(() => $('#tablist').insertBefore(el, before));
         // Переставленный узел теряет захват мыши: без него вкладку, которую сначала

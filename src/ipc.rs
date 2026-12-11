@@ -465,6 +465,11 @@ pub enum UiCmd {
     DuplicateTab {
         id: u64,
     },
+    /// «Закрепить вкладку» и «Открепить вкладку» в меню вкладки.
+    PinTab {
+        id: u64,
+        pinned: bool,
+    },
     ToggleMute {
         id: u64,
     },
@@ -986,6 +991,8 @@ pub struct TabView<'a> {
     pub blocked: u32,
     /// Реклама на сайте вкладки блокируется (не выключена вовсе и не для этого сайта).
     pub ads_blocked: bool,
+    /// Закреплена: узкая, только значок, в начале полосы.
+    pub pinned: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1795,6 +1802,14 @@ mod tests {
             parse(r#"{"cmd":"close_tabs_right","id":5}"#),
             Ok(UiCmd::CloseTabsRight { id: 5 })
         ));
+        assert!(matches!(
+            parse(r#"{"cmd":"pin_tab","id":6,"pinned":true}"#),
+            Ok(UiCmd::PinTab {
+                id: 6,
+                pinned: true
+            })
+        ));
+        assert!(parse(r#"{"cmd":"pin_tab","id":6}"#).is_err());
         // Без номера, с чужим номером вместо числа или с адресом — отказ.
         assert!(parse(r#"{"cmd":"toggle_mute"}"#).is_err());
         assert!(parse(r#"{"cmd":"close_tabs_right","id":-1}"#).is_err());

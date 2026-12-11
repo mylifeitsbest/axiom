@@ -91,6 +91,10 @@ pub struct Tab {
     /// в историю и сессию не попадает. Задаётся окном и не меняется: между обычными
     /// окнами и окнами инкогнито вкладки не переезжают.
     pub private: bool,
+    /// Закреплена: узкая, только значок, стоит в начале полосы перед остальными.
+    /// Меняют через [`TabStore::set_pinned`]; поменяли напрямую — потом
+    /// [`TabStore::settle`]: закреплённые должны стоять первыми.
+    pub pinned: bool,
 }
 
 impl Tab {
@@ -165,6 +169,8 @@ pub struct ClosedTab {
     /// Ctrl+Shift+T возвращает вкладку вместе с «не усыплять» и громкостью.
     pub no_sleep: bool,
     pub volume: u8,
+    /// Закреплённая возвращается закреплённой.
+    pub pinned: bool,
     /// Место в полосе своего окна.
     pub index: usize,
     /// Окно, где вкладка была: Ctrl+Shift+T возвращает её туда, если оно ещё открыто.
@@ -352,30 +358,90 @@ impl TabStore {
             volume: volume::FULL,
             zoom: 1.0,
             private: self.is_private_window(win),
+            pinned: false,
         };
         self.place(tab, at);
     }
 
-    /// Ставит вкладку в полосу её окна: `at` — место в полосе, `None` — после активной.
-    fn place(&mut self, tab: Tab, at: Option<usize>) {
-        let win = tab.win;
-        let at = at.or_else(|| {
-            self.active(win)
-                .and_then(|a| self.index_of(a))
-                .map(|i| i + 1)
-        });
-        let slots: Vec<usize> = self
-            .tabs
+    /// Места вкладок окна `win` в общем списке, по порядку его полосы.
+    fn slots(&self, win: WinId) -> Vec<usize> {
+        self.tabs
             .iter()
             .enumerate()
             .filter(|(_, t)| t.win == win)
             .map(|(i, _)| i)
-            .collect();
-        let index = match at {
-            Some(at) if at < slots.len() => slots[at],
-            _ => slots.last().map_or(self.tabs.len(), |&last| last + 1),
+            .collect()
+    }
+
+    /// Сколько закреплённых вкладок в окне `win` (они всегда первые в полосе).
+    pub fn pinned_count(&self, win: WinId) -> usize {
+        self.in_window(win).filter(|t| t.pinned).count()
+    }
+
+    /// Ставит вкладку в полосу её окна: `at` — место в полосе, `None` — после активной.
+    /// Закреплённая встаёт только среди закреплённых, обычная — только после них.
+    fn place(&mut self, tab: Tab, at: Option<usize>) {
+        let win = tab.win;
+        let at = at
+            .or_else(|| {
+                self.active(win)
+                    .and_then(|a| self.index_of(a))
+                    .map(|i| i + 1)
+            })
+            .unwrap_or(usize::MAX);
+        let pinned = self.pinned_count(win);
+        let at = if tab.pinned {
+            at.min(pinned)
+        } else {
+            at.max(pinned)
+        };
+        let slots = self.slots(win);
+        let index = match slots.get(at) {
+            Some(&slot) => slot,
+            None => slots.last().map_or(self.tabs.len(), |&last| last + 1),
         };
         self.tabs.insert(index, tab);
+    }
+
+    /// Закрепляет вкладку (в конец закреплённых) или открепляет (первой после них),
+    /// как в Chrome и Firefox.
+    pub fn set_pinned(&mut self, id: TabId, pinned: bool) {
+        let Some(from) = self.tabs.iter().position(|t| t.id == id) else {
+            return;
+        };
+        if self.tabs[from].pinned == pinned {
+            return;
+        }
+        let mut tab = self.tabs.remove(from);
+        tab.pinned = pinned;
+        let at = self.pinned_count(tab.win);
+        self.place(tab, Some(at));
+    }
+
+    /// Наводит порядок в полосе окна `win` после того, как вкладкам поменяли флаги
+    /// напрямую (восстановление сессии): закреплённые — первыми, в прежнем порядке.
+    pub fn settle(&mut self, win: WinId) {
+        let mut order: Vec<TabId> = self
+            .in_window(win)
+            .filter(|t| t.pinned)
+            .map(|t| t.id)
+            .collect();
+        order.extend(self.in_window(win).filter(|t| !t.pinned).map(|t| t.id));
+        self.reorder(win, &order);
+    }
+
+    /// Переставляет вкладки окна `win` в порядке `order` (места окна в общем списке
+    /// те же). Вкладки, которых нет в `order`, — в конец, в прежнем порядке.
+    fn reorder(&mut self, win: WinId, order: &[TabId]) {
+        let rank: std::collections::HashMap<TabId, usize> =
+            order.iter().enumerate().map(|(i, &id)| (id, i)).collect();
+        let slots = self.slots(win);
+        let mut strip: Vec<Tab> = slots.iter().rev().map(|&i| self.tabs.remove(i)).collect();
+        strip.reverse();
+        strip.sort_by_key(|t| rank.get(&t.id).copied().unwrap_or(usize::MAX));
+        for (&slot, tab) in slots.iter().zip(strip) {
+            self.tabs.insert(slot, tab);
+        }
     }
 
     /// Удаляет вкладку (webview уничтожается вместе с ней). `remember` — запомнить
@@ -391,6 +457,7 @@ impl TabStore {
                 ai: tab.ai,
                 no_sleep: tab.no_sleep,
                 volume: tab.volume,
+                pinned: tab.pinned,
                 index,
                 win: tab.win,
                 private: tab.private,
@@ -419,7 +486,8 @@ impl TabStore {
         self.closed.retain(|c| !c.private);
     }
 
-    /// Переставляет вкладку на место `to` в полосе её окна.
+    /// Переставляет вкладку на место `to` в полосе её окна (закреплённую — только
+    /// среди закреплённых, обычную — только после них).
     pub fn move_to(&mut self, id: TabId, to: usize) {
         if let Some(from) = self.tabs.iter().position(|t| t.id == id) {
             let tab = self.tabs.remove(from);
@@ -428,6 +496,7 @@ impl TabStore {
     }
 
     /// Переносит вкладку в окно `win` на место `at` его полосы (`None` — в конец).
+    /// Закреплённая остаётся закреплённой и встаёт среди закреплённых того окна.
     /// В прежнем окне она перестаёт быть активной: какую открыть там вместо неё,
     /// решает вызывающий.
     pub fn move_to_window(&mut self, id: TabId, win: WinId, at: Option<usize>) {
@@ -473,10 +542,10 @@ impl TabStore {
 
     /// Куда поставить вкладку, открытую со страницы `opener`: сразу за ней и за теми,
     /// что она уже открыла, — несколько ссылок в фоне встают по порядку, как в Chrome.
-    /// Место — в полосе окна `opener`.
+    /// Место — в полосе окна `opener`; от закреплённой — первой после закреплённых.
     pub fn child_index(&self, opener: TabId) -> Option<usize> {
-        let start = self.index_of(opener)? + 1;
         let win = self.win_of(opener)?;
+        let start = (self.index_of(opener)? + 1).max(self.pinned_count(win));
         let children = self
             .in_window(win)
             .skip(start)
@@ -709,6 +778,89 @@ mod tests {
         assert_eq!(strip, vec![ids[0], ids[2], other]);
         assert_eq!(s.successor_for(2, 3), Some(other));
         assert_eq!(s.successor_for(W, 0), None);
+    }
+
+    fn strip(s: &TabStore, win: WinId) -> Vec<TabId> {
+        s.in_window(win).map(|t| t.id).collect()
+    }
+
+    #[test]
+    fn pinned_tabs_stay_first() {
+        let mut s = store(4);
+        let ids = strip(&s, W);
+        // Закрепили третью — она первая; потом четвёртую — она за третьей.
+        s.set_pinned(ids[2], true);
+        assert_eq!(strip(&s, W), vec![ids[2], ids[0], ids[1], ids[3]]);
+        s.set_pinned(ids[3], true);
+        assert_eq!(strip(&s, W), vec![ids[2], ids[3], ids[0], ids[1]]);
+        assert_eq!(s.pinned_count(W), 2);
+        // Обычную нельзя поставить между закреплёнными, закреплённую — после обычных.
+        s.move_to(ids[0], 0);
+        assert_eq!(strip(&s, W), vec![ids[2], ids[3], ids[0], ids[1]]);
+        s.move_to(ids[2], 3);
+        assert_eq!(strip(&s, W), vec![ids[3], ids[2], ids[0], ids[1]]);
+        // Новая вкладка после активной закреплённой встаёт после закреплённых.
+        s.set_active(ids[3]);
+        let new = s.add(W, "https://n.example/".into(), String::new(), false, None);
+        assert_eq!(s.index_of(new), Some(2));
+        // Открепили — первой после закреплённых.
+        s.set_pinned(ids[3], false);
+        assert_eq!(strip(&s, W), vec![ids[2], ids[3], new, ids[0], ids[1]]);
+        assert_eq!(s.pinned_count(W), 1);
+    }
+
+    #[test]
+    fn links_from_pinned_tab_open_after_pinned_in_order() {
+        let mut s = store(3);
+        let ids = strip(&s, W);
+        s.set_pinned(ids[0], true);
+        s.set_pinned(ids[1], true);
+        let a = s.add(
+            W,
+            "https://a/".into(),
+            String::new(),
+            false,
+            s.child_index(ids[0]),
+        );
+        if let Some(t) = s.get_mut(a) {
+            t.opener = Some(ids[0]);
+        }
+        let b = s.add(
+            W,
+            "https://b/".into(),
+            String::new(),
+            false,
+            s.child_index(ids[0]),
+        );
+        if let Some(t) = s.get_mut(b) {
+            t.opener = Some(ids[0]);
+        }
+        assert_eq!(strip(&s, W), vec![ids[0], ids[1], a, b, ids[2]]);
+        assert!(s.get(a).is_some_and(|t| !t.pinned));
+    }
+
+    #[test]
+    fn pinned_survives_close_and_window_move() {
+        let mut s = store(3);
+        let ids = strip(&s, W);
+        s.set_pinned(ids[1], true);
+        assert!(s.remove(ids[1], true).is_some());
+        let closed = s.pop_closed(false);
+        assert!(closed.as_ref().is_some_and(|c| c.pinned && c.index == 0));
+        // В другом окне закреплённая встаёт среди закреплённых, а не в конец.
+        let other = s.add(2, "https://o.example/".into(), String::new(), false, None);
+        s.set_pinned(ids[2], true);
+        s.move_to_window(ids[2], 2, None);
+        assert_eq!(strip(&s, 2), vec![ids[2], other]);
+        assert!(s.get(ids[2]).is_some_and(|t| t.pinned));
+        // Флаги поменяли напрямую (восстановление сессии) — `settle` наводит порядок.
+        let last = s.add(2, "https://l.example/".into(), String::new(), false, None);
+        if let Some(t) = s.get_mut(last) {
+            t.pinned = true;
+        }
+        s.settle(2);
+        assert_eq!(strip(&s, 2), vec![ids[2], last, other]);
+        assert_eq!(strip(&s, W), vec![ids[0]]);
     }
 
     #[test]

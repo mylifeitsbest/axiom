@@ -114,10 +114,22 @@ input,textarea,select{font:inherit;color:inherit}
 .nt-btn{width:auto;min-width:28px;padding:0 6px;gap:7px;display:flex}
 .nt-label{display:none}
 [data-layout=side] .tabs{flex-direction:column;align-items:stretch;flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;align-self:auto}
-[data-layout=side] .tablist{flex-direction:column;align-items:stretch}
-[data-layout=side] .tab{width:auto;max-width:none;height:32px;flex:none}
+/* Сбоку каждая вкладка — во всю ширину своей строкой, а закреплённые — плитками
+   в ряд над ними (поэтому список переносится, а не стоит столбиком). */
+[data-layout=side] .tablist{flex-direction:row;flex-wrap:wrap;align-items:stretch;align-content:flex-start}
+[data-layout=side] .tab{width:auto;max-width:none;height:32px;flex:1 0 100%}
 [data-layout=side] .nt-btn{justify-content:flex-start;height:32px;padding:0 9px}
 [data-layout=side] .nt-label{display:inline}
+/* Закреплённая вкладка: только значок, без названия и крестика, в начале полосы
+   (сбоку — плиткой над списком). От обычных её отделяет небольшой отступ. */
+.tab.pin,[data-layout=side] .tab.pin{flex:0 0 36px;width:36px;min-width:36px;max-width:36px;padding:0;justify-content:center;gap:0}
+/* Плашки памяти (ui/tasks.css) на узкой закреплённой нет: ей там негде поместиться. */
+.tab.pin .tt,.tab.pin .tx,.tab.pin.tab .tmem{display:none}
+.tab.pin.mem{min-width:36px}
+.tab.pin+.tab:not(.pin){margin-left:6px}
+[data-layout=side] .tab.pin+.tab:not(.pin){margin-left:0;margin-top:4px}
+[data-layout=side] .tab.pin:not(.on){background:color-mix(in oklab,var(--s1) 40%,transparent)}
+[data-layout=side] .tab.pin:not(.on):hover,[data-layout=side] .tab.pin.ctx:not(.on){background:color-mix(in oklab,var(--s1) 75%,transparent)}
 
 /* ---------- адресная строка ---------- */
 /* Ширина в целых пикселях (round): от дробной ширины строки значки и текст в ней сидели на полупикселе. */
@@ -799,6 +811,8 @@ kbd{display:inline-grid;place-items:center;min-width:24px;height:22px;padding:0 
 /* Узкая неактивная вкладка (одна строка): значок звука вместо фавиконки — по нему и выключают звук. */
 [data-layout=one] .tab.snd:not(.on) .fav{display:none}
 [data-layout=one] .tab.snd:not(.on) .ta{order:-1;width:16px;height:16px;margin:0}
+.tab.pin.snd .fav{display:none}
+.tab.pin.snd .ta{width:16px;height:16px;margin:0}
 /* Вкладка, чьё меню открыто (ui/tabmenu.js). */
 .tab.ctx:not(.on){background:color-mix(in oklab,var(--s1) 55%,transparent);color:var(--t1)}
 

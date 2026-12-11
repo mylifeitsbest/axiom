@@ -175,7 +175,7 @@ function createPasswords(ax) {
       pendingAction = '';
       error = '';
     }
-    if (!status.unlocked) { editor = null; close(); }
+    if (!status.unlocked) { editor = null; locked(); }
     syncSheet();
   }
 
@@ -404,6 +404,12 @@ function createPasswords(ax) {
           ${locked ? `<button class="btn primary" data-pwp="unlock">${fill.status.configured ? 'Разблокировать' : 'Создать хранилище'}</button>` : ''}</div></div>`;
     }
     if (isOpen()) place();
+  }
+  // Хранилище заперто: окошко со списком записей или контейнеров устарело. Предложение
+  // и форма мастер-пароля и так ждут разблокировки — их не трогаем (закрытое предложение
+  // Rust забыл бы).
+  function locked() {
+    if ((offer && offer.unlocked) || (fill && fill.status.unlocked)) close();
   }
   function clearMasterInputs() {
     ['#pwpMaster', '#pwpConfirmation'].forEach(s => { const input = $(s, popup); if (input) input.value = ''; });

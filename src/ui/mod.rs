@@ -156,6 +156,11 @@ const ASSETS: &[Asset] = &[
         bytes: include_bytes!("../../ui/warp.js"),
     },
     Asset {
+        path: "/barfit.js",
+        mime: "text/javascript; charset=utf-8",
+        bytes: include_bytes!("../../ui/barfit.js"),
+    },
+    Asset {
         path: "/island.js",
         mime: "text/javascript; charset=utf-8",
         bytes: include_bytes!("../../ui/island.js"),
@@ -289,5 +294,25 @@ mod tests {
         assert_eq!(ok.ok(), Some(StatusCode::OK));
         let missing = req("../Cargo.toml").map(|r| serve(&r).status());
         assert_eq!(missing.ok(), Some(StatusCode::NOT_FOUND));
+    }
+
+    /// Каждый скрипт и стиль из index.html есть в ASSETS: забытый файл в выпуске
+    /// (где читается не с диска, а из ASSETS) молча не загрузился бы.
+    #[test]
+    fn index_files_are_served() {
+        let index = String::from_utf8_lossy(include_bytes!("../../ui/index.html"));
+        let mut files = 0;
+        for attr in ["src=\"", "href=\""] {
+            for part in index.split(attr).skip(1) {
+                let name = part.split('"').next().unwrap_or_default();
+                if !(name.ends_with(".js") || name.ends_with(".css")) {
+                    continue;
+                }
+                files += 1;
+                let path = format!("/{name}");
+                assert!(ASSETS.iter().any(|a| a.path == path), "{name} нет в ASSETS");
+            }
+        }
+        assert!(files > 10, "в index.html не нашлись скрипты и стили");
     }
 }

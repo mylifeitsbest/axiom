@@ -101,7 +101,7 @@
   // видео не замирает на снимке. Эти окна сами закрываются, когда фокус уходит
   // в страницу. Остальные окна закрываются только щелчком по интерфейсу, и под ними
   // по-прежнему снимок: щелчок по нему и закрывает окно.
-  const LIVE = { sug: '#sug', tabm: '#tabm', bmm: '#bmm' };
+  const LIVE = { sug: '#sug', tabm: '#tabm', bmm: '#bmm', actm: '#actm' };
   const holes = (() => {
     const open = new Set();
     let last = '';
@@ -224,6 +224,8 @@
     if (on && !bm.count()) toast('Закладок пока нет: добавьте страницу звёздочкой (Ctrl+D)');
     else toast(on ? 'Панель закладок показана' : 'Панель закладок скрыта — вернуть: Ctrl+Shift+B');
   }
+  // ---------- узкое окно: кнопки справа, которым не хватило места, — в «»» (ui/barfit.js) ----------
+  const bf = createBarFit({ esc, ms, setOverlay, barDown: () => barDown(), layout: () => A.layout });
   // ---------- ссылки на приложения (ui/applink.js) ----------
   const xap = createAppLink({ esc, send, setOverlay });
   // ---------- разрешения сайтов (ui/permissions.js) ----------
@@ -280,7 +282,7 @@
     const order = orderOf(A.barOrder, BAR_PARTS);
     const acts = orderOf(A.actsOrder, ACT_PARTS);
     const key = `${l}|${order}|${acts}`;
-    if (key === placed) { queueLayout(); return; }
+    if (key === placed) { bf.fit(); queueLayout(); return; }
     placed = key;
     const [nav, tabs, omni, actsEl, wc, grow] = ['#nav', '#tabs', '#omni', '#acts', '#wc', '#growA'].map((s) => $(s));
     const part = { nav, tabs, omni, acts: actsEl };
@@ -308,7 +310,9 @@
     }
     // Кнопки справа: «Обновить» и ответы — всегда первыми, остальные — в своём порядке.
     const ACT = { dl: ['#dlBtn'], ext: ['#extensionActions', '#chromeExtensionInstall', '#extensionsBtn'], net: ['#netBtn'], ai: ['#aiBtn'], set: ['#setBtn'] };
-    actsEl.append(...['#bivBtn', '#ansBtn', '#updBtn'].map((s) => $(s)), ...acts.flatMap((a) => ACT[a].map((s) => $(s))));
+    // «»» — то, что не влезло в узкое окно, — всегда последней.
+    actsEl.append(...['#bivBtn', '#ansBtn', '#updBtn'].map((s) => $(s)), ...acts.flatMap((a) => ACT[a].map((s) => $(s))), $('#moreBtn'));
+    bf.fit();
     queueLayout();
   }
 

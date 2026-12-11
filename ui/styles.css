@@ -123,6 +123,9 @@ input,textarea,select{font:inherit;color:inherit}
 .omni.nf{box-shadow:0 0 0 1.5px #e5484d}
 [data-layout=two] .omni{flex:1 1 auto;max-width:820px;margin:0 auto}
 [data-layout=side] .omni{flex:none}
+/* Узкое окно, вкладки в одну строку с адресной: её ширину ограничивает ui/barfit.js —
+   чтобы вкладкам осталось их минимальное место, а кнопкам окна — своё. */
+.omni{max-width:var(--omni-max,none)}
 .omni-ic{display:grid;place-items:center;color:var(--t3);flex:none}
 /* Поле: ввод, а поверх него — домен (.omni-view) или короткое сообщение (.omni-msg).
    Кнопки справа в поле не входят, поэтому текст не заходит под них, сколько бы их ни было. */
@@ -143,15 +146,25 @@ input,textarea,select{font:inherit;color:inherit}
 .omni .ib.on{color:var(--acc)}
 .omni.find .ds{display:none}
 
-.extension-actions{display:flex;align-items:center;gap:1px;max-width:min(188px,25vw);overflow-x:auto;scrollbar-width:none}
-.extension-actions .extension-action{flex:none}
+/* Значки расширений стоят прямо в ряду кнопок: сколько их влезает, решает ui/barfit.js. */
+.extension-actions{display:contents}
+.extension-action{flex:none}
 .extension-action img{width:18px;height:18px;object-fit:contain;pointer-events:none}
 .extension-action[aria-pressed=true]{background:color-mix(in oklab,var(--acc) 20%,transparent)}
-.acts{display:flex;gap:1px}
+.acts{position:relative;display:flex;gap:1px}
 .app.no-ai-btn #aiBtn{display:none}
 [data-layout=side] .acts{justify-content:flex-start;padding:2px 0}
+/* Не влезла в узкое окно — в меню «»» (ui/barfit.js): невидима и стоит на месте «»»,
+   поэтому её окошко (загрузки, WARP, обновление, расширение) открывается у «»». */
+.acts .fold{position:absolute;top:50%;right:var(--fold-r,0px);translate:0 -50%;visibility:hidden;pointer-events:none}
+/* Точка на «»»: в меню ушла плашка («Обновить», «Что нового», ответ разработчика). */
+.more{position:relative}
+.more.dot::after{content:'';position:absolute;top:4px;right:4px;width:6px;height:6px;border-radius:50%;background:var(--acc);box-shadow:0 0 0 1.5px var(--bg);pointer-events:none}
+.actm .tm-i.acc,.actm .tm-i.acc .tm-ic{color:var(--acc)}
+.actm .tm-ic img{width:16px;height:16px;object-fit:contain}
 
-.wc{display:flex;align-self:stretch}
+/* Кнопки окна не сжимаются и лежат поверх соседей: что бы ни случилось с панелью, они видны и нажимаются. */
+.wc{position:relative;z-index:1;display:flex;align-self:stretch;flex:none}
 .wc button{width:46px;display:grid;place-items:center;color:var(--t2);transition:background-color var(--d1),color var(--d1)}
 .wc button:hover{background:var(--s1);color:var(--t1)}
 .wc .close:hover{background:#c42b1c;color:#fff}

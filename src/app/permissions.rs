@@ -17,6 +17,9 @@ use crate::{
 pub(super) struct State {
     /// Читается с диска при первой надобности.
     store: Option<Permissions>,
+    /// Решения, принятые в окнах инкогнито: только в памяти, до закрытия последнего
+    /// из них (см. `permission_state`).
+    private: Permissions,
     /// Запросы, которые ждут ответа человека (по всем вкладкам).
     asks: Vec<Request>,
     /// Окошко, открытое сейчас: для какой вкладки и какого сайта.
@@ -69,7 +72,9 @@ impl App {
         all_allowed.then_some(true)
     }
 
-    /// Решение для вкладки: «только сейчас», потом память.
+    /// Решение для вкладки: «только сейчас», потом память. Вкладке инкогнито — решения
+    /// этого сеанса инкогнито, а из обычного профиля только запреты, как в Chrome:
+    /// разрешённое в обычном окне инкогнито спросит заново.
     fn permission_state(&mut self, tab: TabId, site: Option<&str>, kind: Perm) -> Option<Decision> {
         if self
             .permissions
@@ -79,7 +84,22 @@ impl App {
         {
             return Some(Decision::Allow);
         }
-        site.and_then(|site| self.permission_store().get(site, kind))
+        let site = site?;
+        if self.tabs.is_private(tab) {
+            let own = self.permissions.private.own(site, kind);
+            let blocked = || {
+                self.permission_store()
+                    .get(site, kind)
+                    .filter(|d| *d == Decision::Block)
+            };
+            return own.filter(|_| kind.remembered()).or_else(blocked);
+        }
+        self.permission_store().get(site, kind)
+    }
+
+    /// Закрылось последнее окно инкогнито: его решения забыты.
+    pub(super) fn forget_private_permissions(&mut self) {
+        self.permissions.private = Permissions::default();
     }
 
     /// Страница, которая спрашивает, ещё жива: вкладка не уснула, панель ИИ на месте.
@@ -254,6 +274,8 @@ impl App {
             (answer, _) => answer,
         };
         let mut changed = false;
+        // Ответ во вкладке инкогнито запоминается только на сеанс инкогнито.
+        let private = shown.tab != engine::AI && self.tabs.is_private(shown.tab);
         for &kind in &shown.kinds {
             let remembered = kind.remembered();
             match answer {
@@ -264,7 +286,11 @@ impl App {
                         Decision::Block
                     };
                     if let Some(site) = &shown.site {
-                        changed |= self.permission_store().set(site, kind, Some(decision));
+                        if private {
+                            self.permissions.private.set(site, kind, Some(decision));
+                        } else {
+                            changed |= self.permission_store().set(site, kind, Some(decision));
+                        }
                     }
                 }
                 // Показ экрана не запоминается и не повторяется: «Разрешить» — на этот раз.

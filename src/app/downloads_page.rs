@@ -55,6 +55,9 @@ impl App {
     /// окна она переезжает сюда), нет — открываем рядом с активной (закроют — вернёмся
     /// туда же).
     pub(super) fn open_downloads(&mut self) {
+        if !self.leave_private(DOWNLOADS) {
+            return;
+        }
         if let Some(id) = self.tabs.downloads() {
             self.bring_tab(id);
             return;

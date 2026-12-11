@@ -63,6 +63,8 @@ pub enum DownloadEvent {
         total: Option<u64>,
         /// Вкладка, из которой начали загрузку (известна только на Windows).
         tab: Option<TabId>,
+        /// Из окружения инкогнито (на Windows это знает вкладка, см. `App::on_download`).
+        private: bool,
     },
     // Прогресс и отмену сейчас присылает только WebView2 (Windows).
     #[cfg_attr(not(windows), allow(dead_code))]
@@ -149,6 +151,10 @@ pub struct Download {
     /// Ждёт решения именно программа под видом обычного файла.
     #[serde(skip)]
     pub program: bool,
+    /// Скачано в окне инкогнито: файл остаётся, а строка в списке — только до
+    /// закрытия последнего окна инкогнито, в профиль она не пишется.
+    #[serde(skip)]
+    pub private: bool,
 }
 
 impl Download {
@@ -219,9 +225,19 @@ impl Downloads {
         if !self.dirty {
             return Ok(());
         }
-        write_json(&paths.root.join(FILE), &self.items)?;
+        let kept: Vec<&Download> = self.items.iter().filter(|d| !d.private).collect();
+        write_json(&paths.root.join(FILE), &kept)?;
         self.dirty = false;
         Ok(())
+    }
+
+    /// Закрылось последнее окно инкогнито: его загрузки — из списка (файлы остаются).
+    /// Идущие доживают до конца: их строка пропадёт при выходе из Axiom.
+    pub fn forget_private(&mut self) -> bool {
+        let before = self.items.len();
+        self.items
+            .retain(|d| !d.private || d.status == Status::Active);
+        before != self.items.len()
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Download> {
@@ -242,6 +258,7 @@ impl Downloads {
                 path,
                 total,
                 tab,
+                private,
             } => {
                 self.items.insert(
                     0,
@@ -260,6 +277,7 @@ impl Downloads {
                         ask: false,
                         disguised: false,
                         program: false,
+                        private,
                     },
                 );
                 self.trim();
@@ -773,6 +791,7 @@ pub fn keep(_id: DownloadId) {}
 pub fn attach<'a>(
     builder: wry::WebViewBuilder<'a>,
     _events: &tao::event_loop::EventLoopProxy<crate::events::UserEvent>,
+    _private: bool,
 ) -> wry::WebViewBuilder<'a> {
     builder
 }
@@ -790,6 +809,10 @@ mod tests {
     use super::*;
 
     fn started(store: &mut Downloads, tab: Option<TabId>) -> DownloadId {
+        started_in(store, tab, false)
+    }
+
+    fn started_in(store: &mut Downloads, tab: Option<TabId>, private: bool) -> DownloadId {
         let id = next_id();
         store.apply(DownloadEvent::Started {
             id,
@@ -797,8 +820,38 @@ mod tests {
             path: PathBuf::from("a.zip"),
             total: None,
             tab,
+            private,
         });
         id
+    }
+
+    #[test]
+    fn private_downloads_stay_off_disk() {
+        let root = std::env::temp_dir().join(format!("axiom-dl-private-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::create_dir_all(&root);
+        let paths = Paths { root: root.clone() };
+        let mut store = Downloads::default();
+        let normal = started_in(&mut store, None, false);
+        let secret = started_in(&mut store, None, true);
+        let going = started_in(&mut store, None, true);
+        for id in [normal, secret] {
+            store.apply(DownloadEvent::Finished {
+                id,
+                outcome: Outcome::Done,
+                path: None,
+                received: Some(1),
+            });
+        }
+        assert!(store.save_if_dirty(&paths).is_ok());
+        // В профиль — только обычная загрузка, хотя в списке, пока открыто инкогнито, все.
+        assert_eq!(store.iter().count(), 3);
+        assert_eq!(Downloads::load(&paths).iter().count(), 1);
+        // Окна инкогнито закрылись: скачанная из списка ушла, идущая — доживает.
+        assert!(store.forget_private());
+        let left: Vec<DownloadId> = store.iter().map(|d| d.id).collect();
+        assert_eq!(left, vec![going, normal]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

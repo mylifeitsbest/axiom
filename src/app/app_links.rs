@@ -200,7 +200,8 @@ impl App {
         let id = self.app_links.next_id;
         let shown_site = shown.as_deref().map(display_host).unwrap_or_default();
         let shown_link: String = link.chars().take(300).collect();
-        let remember = clicked && site.is_some();
+        // В окне инкогнито «Всегда разрешать» не предлагаем: оно записалось бы в профиль.
+        let remember = clicked && site.is_some() && !self.tabs.is_private(request.tab);
         self.send(&ToUi::AppLink {
             id,
             site: &shown_site,

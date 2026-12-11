@@ -27,9 +27,11 @@ thread_local! {
     static PENDING: RefCell<Vec<Pending>> = const { RefCell::new(Vec::new()) };
 }
 
+/// `private` — webview окружения инкогнито: его загрузки в профиль не пишутся.
 pub fn attach<'a>(
     builder: WebViewBuilder<'a>,
     events: &EventLoopProxy<UserEvent>,
+    private: bool,
 ) -> WebViewBuilder<'a> {
     let (start_tx, done_tx) = (events.clone(), events.clone());
     builder
@@ -58,6 +60,7 @@ pub fn attach<'a>(
                 path: path.clone(),
                 total: None,
                 tab: None,
+                private,
             }));
             true
         })

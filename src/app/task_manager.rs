@@ -48,6 +48,9 @@ impl App {
     }
 
     pub(super) fn open_tasks(&mut self) {
+        if !self.leave_private(TASKS) {
+            return;
+        }
         if let Some(id) = self.tabs.tasks() {
             self.bring_tab(id);
             return;

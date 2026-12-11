@@ -115,6 +115,8 @@ pub struct TabSpec<'a> {
     pub muted: bool,
     /// Масштаб страницы (1.0 — 100 %).
     pub zoom: f64,
+    /// Вкладка окна инкогнито: страница — в окружении без записи на диск (см. [`Incognito`]).
+    pub private: bool,
 }
 
 pub fn build_tab(
@@ -131,6 +133,11 @@ pub fn build_tab(
     let builder = WebViewBuilder::new_with_web_context(context);
     #[cfg(windows)]
     let builder = wry::WebViewBuilderExtWindows::with_browser_extensions_enabled(builder, true);
+    let builder = if spec.private {
+        incognito_tab(builder)?
+    } else {
+        builder
+    };
     let builder = if defer {
         builder
     } else {
@@ -158,7 +165,9 @@ pub fn build_popup(
     spec: TabSpec<'_>,
 ) -> Result<WebView> {
     use wry::WebViewBuilderExtWindows;
-    let builder = WebViewBuilder::new().with_environment(environment);
+    let builder = WebViewBuilder::new()
+        .with_environment(environment)
+        .with_incognito(spec.private);
     let builder = tab_builder(builder, events, &spec);
     let webview = builder
         .build_as_child(parent)
@@ -175,6 +184,8 @@ fn tab_builder<'a>(
 ) -> WebViewBuilder<'a> {
     let id = spec.id;
     let ai = spec.ai;
+    #[cfg(windows)]
+    let private = spec.private;
     // Исходный код (Ctrl+U) открывается только во вкладке, созданной для него браузером:
     // сайты сами на `view-source:` перейти не могут.
     let source = super::tools::is_source(spec.url);
@@ -250,7 +261,7 @@ fn tab_builder<'a>(
                 #[cfg(windows)]
                 if super::popups::engine_opens(&url, &features)
                     && let Some(webview) =
-                        super::popups::open_linked(&url, id, ai, features, look, &open_tx)
+                        super::popups::open_linked(&url, id, ai, private, features, look, &open_tx)
                 {
                     return NewWindowResponse::Create { webview };
                 }
@@ -268,7 +279,7 @@ fn tab_builder<'a>(
             NewWindowResponse::Deny
         });
     let builder = styled(builder, spec.look);
-    downloads::attach(builder, events)
+    downloads::attach(builder, events, spec.private)
 }
 
 /// Обработчики готового webview вкладки — до первой загрузки.
@@ -296,15 +307,16 @@ fn finish_tab(webview: &WebView, events: &EventLoopProxy<UserEvent>, spec: TabSp
     if !super::zoom::same(spec.zoom, 1.0) {
         super::zoom::set(webview, spec.zoom);
     }
-    enable_autofill(webview);
+    enable_autofill(webview, !spec.private);
     super::identity::install(webview);
     // Последним: видит, какие переходы отменили обработчики выше.
     super::tools::watch_navigation(webview, id, events.clone());
 }
 
 /// Сохранение паролей и автозаполнение форм (хранятся зашифрованными в профиле WebView2).
+/// В окне инкогнито — выключены: там ничего не сохраняется.
 #[cfg(windows)]
-pub fn enable_autofill(webview: &WebView) {
+pub fn enable_autofill(webview: &WebView, on: bool) {
     use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings4;
     use windows_core::Interface;
     use wry::WebViewExtWindows;
@@ -313,14 +325,162 @@ pub fn enable_autofill(webview: &WebView) {
         if let Ok(settings) = webview.webview().Settings()
             && let Ok(settings) = settings.cast::<ICoreWebView2Settings4>()
         {
-            let _ = settings.SetIsPasswordAutosaveEnabled(true);
-            let _ = settings.SetIsGeneralAutofillEnabled(true);
+            let _ = settings.SetIsPasswordAutosaveEnabled(on);
+            let _ = settings.SetIsGeneralAutofillEnabled(on);
         }
     }
 }
 
 #[cfg(not(windows))]
-pub fn enable_autofill(_webview: &WebView) {}
+pub fn enable_autofill(_webview: &WebView, _on: bool) {}
+
+/// Окружение вкладок инкогнито: cookies, хранилища и кэш сайтов — только в памяти,
+/// общие для всех окон инкогнито, и пропадают, когда закрылось последнее из них.
+///
+/// Держится за спрятанный пустой webview: движок хранит данные такого окружения,
+/// пока жив хоть один его webview, а вкладки инкогнито засыпают и закрываются.
+/// Windows: окружение WebView2 то же, что у вкладок (общие аргументы и прокси), а
+/// контроллеры — InPrivate. Linux: эфемерное окружение WebKitGTK; его создаёт этот
+/// webview, а вкладки встают в него как «связанные» с ним (`related_view`).
+pub struct Incognito {
+    anchor: WebView,
+}
+
+#[cfg(target_os = "linux")]
+thread_local! {
+    /// Webview, с которым связаны вкладки инкогнито (см. [`Incognito`]).
+    static RELATED: std::cell::RefCell<Option<webkit2gtk::WebView>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+impl Incognito {
+    /// Открылось первое окно инкогнито.
+    pub fn start(
+        window: &Window,
+        context: &mut WebContext,
+        events: &EventLoopProxy<UserEvent>,
+        look: Look,
+    ) -> Result<Self> {
+        let builder = WebViewBuilder::new_with_web_context(context)
+            .with_incognito(true)
+            .with_visible(false);
+        #[cfg(windows)]
+        let builder = wry::WebViewBuilderExtWindows::with_browser_extensions_enabled(builder, true);
+        // Linux: окружение — его, а с ним и то, что wry ставит на окружение: папку
+        // расширения веб-процесса (Referer) и загрузки (они в списке — инкогнито).
+        let builder = super::identity::with_extension(builder);
+        let builder = downloads::attach(styled(builder, look), events, true);
+        let anchor =
+            build_child(builder, window).context("не удалось открыть окружение инкогнито")?;
+        // Старый WebView2 без InPrivate молча открыл бы обычное окружение: такое окно
+        // инкогнито хуже, чем никакого.
+        #[cfg(windows)]
+        anyhow::ensure!(
+            is_in_private(&anchor),
+            "WebView2 не умеет InPrivate: обновите среду выполнения WebView2"
+        );
+        #[cfg(target_os = "linux")]
+        {
+            use wry::WebViewExtUnix;
+            crate::net::apply_to(&anchor);
+            super::identity::install(&anchor);
+            RELATED.with(|r| *r.borrow_mut() = Some(anchor.webview()));
+        }
+        Ok(Self { anchor })
+    }
+
+    /// Закрылось окно, где лежит спрятанный webview: он переезжает в другое окно.
+    pub fn reparent(&self, window: &Window) {
+        if let Err(err) = reparent(&self.anchor, window) {
+            eprintln!("окружение инкогнито не переехало в другое окно: {err}");
+        }
+    }
+}
+
+impl Drop for Incognito {
+    fn drop(&mut self) {
+        // WebView2 стирает данные InPrivate, когда закрылся последний его webview, но
+        // не сразу: окно инкогнито, открытое тут же, могло бы застать старые cookies.
+        // Поэтому стираем и сами.
+        #[cfg(windows)]
+        clear_private_data(&self.anchor);
+        #[cfg(target_os = "linux")]
+        RELATED.with(|r| r.borrow_mut().take());
+    }
+}
+
+/// Профиль webview, если он InPrivate.
+#[cfg(windows)]
+fn private_profile(
+    webview: &WebView,
+) -> Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Profile> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_13;
+    use windows_core::{BOOL, Interface};
+    use wry::WebViewExtWindows;
+
+    let mut on = BOOL::default();
+    // SAFETY: ядро webview живое, вызов идёт в потоке интерфейса.
+    let profile = unsafe {
+        webview
+            .webview()
+            .cast::<ICoreWebView2_13>()
+            .and_then(|core| core.Profile())
+            .ok()?
+    };
+    // SAFETY: как выше.
+    unsafe { profile.IsInPrivateModeEnabled(&mut on) }.ok()?;
+    on.as_bool().then_some(profile)
+}
+
+#[cfg(windows)]
+fn is_in_private(webview: &WebView) -> bool {
+    private_profile(webview).is_some()
+}
+
+/// Стереть все данные сайтов профиля InPrivate. Обычный профиль не трогаем ни при каких
+/// условиях: профиль проверен на InPrivate тут же, перед стиранием.
+#[cfg(windows)]
+fn clear_private_data(webview: &WebView) {
+    use webview2_com::{
+        ClearBrowsingDataCompletedHandler, Microsoft::Web::WebView2::Win32::ICoreWebView2Profile2,
+    };
+    use windows_core::Interface;
+
+    let Some(profile) = private_profile(webview) else {
+        return;
+    };
+    let handler = ClearBrowsingDataCompletedHandler::create(Box::new(|result| {
+        if let Err(err) = result {
+            eprintln!("данные инкогнито не стёрты: {err}");
+        }
+        Ok(())
+    }));
+    // SAFETY: профиль живой, вызов идёт в потоке интерфейса; обработчик COM держит сам.
+    let result = unsafe {
+        profile
+            .cast::<ICoreWebView2Profile2>()
+            .and_then(|profile| profile.ClearBrowsingDataAll(&handler))
+    };
+    if let Err(err) = result {
+        eprintln!("данные инкогнито не стёрты: {err}");
+    }
+}
+
+/// Вкладка инкогнито. Windows: контроллер InPrivate в общем окружении вкладок.
+/// Linux: связанная с webview окружения инкогнито — без него вкладку не создаём, чтобы
+/// страница по ошибке не открылась в обычном окружении.
+fn incognito_tab(builder: WebViewBuilder<'_>) -> Result<WebViewBuilder<'_>> {
+    let builder = builder.with_incognito(true);
+    #[cfg(target_os = "linux")]
+    let builder = {
+        use wry::WebViewBuilderExtUnix;
+        let Some(related) = RELATED.with(|r| r.borrow().clone()) else {
+            anyhow::bail!("окружение инкогнито закрыто");
+        };
+        builder.with_related_view(related)
+    };
+    Ok(builder)
+}
 
 /// Дочерний webview поверх окна. На Windows и macOS — нативный child.
 #[cfg(not(target_os = "linux"))]

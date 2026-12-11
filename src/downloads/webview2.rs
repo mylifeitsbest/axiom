@@ -311,6 +311,7 @@ unsafe fn on_starting(
                 path: path.clone(),
                 total,
                 tab,
+                private: false,
             }));
         }
 

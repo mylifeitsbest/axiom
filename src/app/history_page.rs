@@ -17,6 +17,9 @@ impl App {
     /// заменило расширение (`chrome_url_overrides`, как в Chrome), — его страница;
     /// `own` — всё равно своя (кнопка в настройках).
     pub(super) fn open_history(&mut self, own: bool) {
+        if !self.leave_private(HISTORY) {
+            return;
+        }
         #[cfg(windows)]
         if !own && self.open_extension_history() {
             return;

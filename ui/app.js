@@ -6,6 +6,10 @@
   const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
   const root = document.documentElement;
   const app = $('#app');
+  // Окно инкогнито (Ctrl+Shift+N): Rust открывает его интерфейс с ?incognito. Вид у окна
+  // свой (incognitoLook), значков сайтов, AI Mode и расширений в нём нет.
+  const INCOGNITO = new URLSearchParams(location.search).has('incognito');
+  root.toggleAttribute('data-incognito', INCOGNITO);
   const NEWTAB = 'axiom://newtab';
   // Вкладка настроек: своего webview нет, пока она активна, интерфейс показывает лист настроек.
   const SETTINGS = 'axiom://settings';
@@ -265,7 +269,8 @@
     let h = 0;
     for (const ch of host) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
     const letter = esc((host[0] || '?').toUpperCase());
-    const img = /^https?:$/.test(u.protocol) ? `<img class="fi" alt="" src="${esc(u.origin)}/favicon.ico">` : '';
+    // Значок сайта интерфейс кэширует в своём профиле на диске: в окне инкогнито — только буква.
+    const img = /^https?:$/.test(u.protocol) && !INCOGNITO ? `<img class="fi" alt="" src="${esc(u.origin)}/favicon.ico">` : '';
     return `<span class="fav" style="--f:${FAV_COLORS[h % FAV_COLORS.length]}"><b>${letter}</b>${img}</span>`;
   }
   document.addEventListener('load', (e) => { if (e.target.matches?.('img.fi')) e.target.parentElement.classList.add('ok'); }, true);
@@ -355,6 +360,8 @@
   }
   let lastColors = '';
   function sendThemeColors() {
+    // Окно инкогнито своего цвета: тему для страниц и других окон задают обычные окна.
+    if (INCOGNITO) return;
     requestAnimationFrame(() => {
       probe.style.color = 'var(--bg)';
       const win = toHex(getComputedStyle(probe).color);
@@ -514,6 +521,7 @@
     const custom = String(A.customFont || '').replace(/["\\;{}<>]/g, '').trim();
     st.setProperty('--font', A.font === 'custom' && custom ? `"${custom}",${FONTS.system}` : (FONTS[A.font] || FONTS.system));
     applyLook(st);
+    if (INCOGNITO) incognitoLook(st);
     app.classList.toggle('no-nav', !A.showNav);
     app.classList.toggle('no-ai-btn', !A.showAiBtn);
     app.classList.toggle('no-net-btn', A.showNetBtn === false);
@@ -531,6 +539,20 @@
     sendThemeColors();
   }
   darkScheme.addEventListener('change', () => { if (A.mode === 'system') applyAppearance(); });
+
+  // Окно инкогнито всегда тёмное и приглушённое, без своих обоев и цветов частей: его
+  // сразу видно и не спутать с обычным. Размеры, шрифт и раскладка — как у всех окон.
+  const INCOGNITO_ACCENT = '#b9b2cc';
+  function incognitoLook(st) {
+    root.dataset.mode = 'dark';
+    root.dataset.oled = 'false';
+    st.setProperty('--h', 290);
+    st.setProperty('--c', 0.02);
+    st.setProperty('--acc', INCOGNITO_ACCENT);
+    st.setProperty('--acc-fg', fgFor(INCOGNITO_ACCENT));
+    for (const a of ['data-wall', 'data-wall-nt', 'data-col-tab', 'data-col-omni']) root.removeAttribute(a);
+    for (const k of ['--wall', '--tab-on', '--tab-on-fg', '--omni-bg', '--omni-bg-fg', '--ic', '--t1', '--t2', '--t3']) st.removeProperty(k);
+  }
 
   // Плавная смена темы: новый вид «разливается» кругом от точки клика.
   // Выбор без щелчка (клавиатура, «Помощник»), пока круг ещё идёт, применяется сразу и
@@ -1507,6 +1529,7 @@
     if (mod && e.shiftKey && c === 'KeyT') return 'restore_tab';
     if (mod && !e.shiftKey && c === 'KeyT') return 'new_tab';
     if (mod && !e.shiftKey && c === 'KeyN') return 'new_window';
+    if (mod && e.shiftKey && c === 'KeyN') return 'new_incognito_window';
     if (mod && c === 'KeyW') return 'close_tab';
     if (mod && c === 'Tab') return e.shiftKey ? 'prev_tab' : 'next_tab';
     if (mod && c === 'KeyL') return 'focus_omnibox';
@@ -1816,7 +1839,7 @@
         else if (screen === 'translate') tr.debug(arg);
         else if (screen === 'history') openHistory(arg);
         else if (screen === 'tasks') send({ cmd: 'open_tasks' });
-        else if (!B.onboarded) panels.openOnboarding();
+        else if (!B.onboarded && !INCOGNITO) panels.openOnboarding();
       }
       firstSettings = false;
     },

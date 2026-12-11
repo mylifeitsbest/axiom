@@ -161,7 +161,7 @@ impl AiPanel {
                         .with_browser_extensions_enabled(true)
                         .with_profile_name(PROFILE)
                 };
-                let builder = downloads::attach(builder, events);
+                let builder = downloads::attach(builder, events, false);
                 // Linux: расширение веб-процесса не даёт панели обращаться к локальной сети
                 // (как и вкладкам). Окружение своё — папку расширений ставим и ему.
                 let builder = crate::tabs::identity::with_extension(builder);

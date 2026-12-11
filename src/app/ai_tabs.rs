@@ -12,6 +12,7 @@ use crate::{
         pages,
     },
     events::UserEvent,
+    ipc::ToUi,
     tabs::{TabId, omnibox, script},
 };
 
@@ -21,6 +22,14 @@ impl App {
     pub(super) fn ai_command(&mut self, open: bool, query: Option<&str>) -> Result<()> {
         if !open {
             return self.ai_step(Step::Close);
+        }
+        // Панель ИИ живёт в обычном профиле и вошла там в Google: вопрос из окна
+        // инкогнито попал бы в его историю. В окне инкогнито её нет.
+        if self.win().private {
+            self.send(&ToUi::Toast {
+                text: "В окне инкогнито нет AI Mode",
+            });
+            return Ok(());
         }
         let query = query.map(str::trim).filter(|q| !q.is_empty());
         let tab = self.active_tab().and_then(|t| t.ai_query.as_deref());
@@ -77,6 +86,10 @@ impl App {
 
     /// Двойной поиск: вкладка `id` перешла на выдачу с запросом `query`.
     pub(super) fn ai_search(&mut self, id: TabId, query: &str) {
+        // Двойного поиска в окне инкогнито нет: запрос ушёл бы в обычный профиль.
+        if self.tabs.is_private(id) {
+            return;
+        }
         let active = self.tabs.is_active(id);
         let Some(tab) = self.tabs.get_mut(id) else {
             return;

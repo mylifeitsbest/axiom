@@ -87,6 +87,10 @@ pub struct Tab {
     /// Масштаб страницы (1.0 — 100 %). Новая страница во вкладке получает масштаб
     /// своего сайта (см. `storage::zoom`), адрес без сайта — оставляет этот.
     pub zoom: f64,
+    /// Вкладка окна инкогнито: страница — в отдельном окружении без записи на диск,
+    /// в историю и сессию не попадает. Задаётся окном и не меняется: между обычными
+    /// окнами и окнами инкогнито вкладки не переезжают.
+    pub private: bool,
 }
 
 impl Tab {
@@ -165,6 +169,9 @@ pub struct ClosedTab {
     pub index: usize,
     /// Окно, где вкладка была: Ctrl+Shift+T возвращает её туда, если оно ещё открыто.
     pub win: WinId,
+    /// Из окна инкогнито: её вернёт только окно инкогнито, а с последним из них она
+    /// забывается.
+    pub private: bool,
 }
 
 /// Вкладки всех окон. Порядок в полосе окна — порядок его вкладок в общем списке.
@@ -175,6 +182,8 @@ pub struct TabStore {
     active: Vec<(WinId, TabId)>,
     next_id: TabId,
     closed: Vec<ClosedTab>,
+    /// Окна инкогнито: их вкладки — `private`.
+    private_wins: Vec<WinId>,
 }
 
 impl TabStore {
@@ -208,6 +217,23 @@ impl TabStore {
     /// Окно вкладки.
     pub fn win_of(&self, id: TabId) -> Option<WinId> {
         self.get(id).map(|t| t.win)
+    }
+
+    /// Окно `win` — окно инкогнито: новые вкладки в нём — `private`.
+    pub fn mark_private(&mut self, win: WinId) {
+        if !self.private_wins.contains(&win) {
+            self.private_wins.push(win);
+        }
+    }
+
+    /// Окно `win` — окно инкогнито.
+    pub fn is_private_window(&self, win: WinId) -> bool {
+        self.private_wins.contains(&win)
+    }
+
+    /// Вкладка из окна инкогнито.
+    pub fn is_private(&self, id: TabId) -> bool {
+        self.get(id).is_some_and(|t| t.private)
     }
 
     /// Активная вкладка окна `win`.
@@ -325,6 +351,7 @@ impl TabStore {
             sound: sound::Sound::default(),
             volume: volume::FULL,
             zoom: 1.0,
+            private: self.is_private_window(win),
         };
         self.place(tab, at);
     }
@@ -366,6 +393,7 @@ impl TabStore {
                 volume: tab.volume,
                 index,
                 win: tab.win,
+                private: tab.private,
             });
             if self.closed.len() > MAX_CLOSED {
                 self.closed.remove(0);
@@ -375,12 +403,20 @@ impl TabStore {
         Some(tab)
     }
 
-    pub fn pop_closed(&mut self) -> Option<ClosedTab> {
-        self.closed.pop()
+    /// Последняя закрытая вкладка окна такого же вида: обычное окно возвращает
+    /// только обычные вкладки, окно инкогнито — только вкладки инкогнито.
+    pub fn pop_closed(&mut self, private: bool) -> Option<ClosedTab> {
+        let at = self.closed.iter().rposition(|c| c.private == private)?;
+        Some(self.closed.remove(at))
     }
 
-    pub fn can_restore(&self) -> bool {
-        !self.closed.is_empty()
+    pub fn can_restore(&self, private: bool) -> bool {
+        self.closed.iter().any(|c| c.private == private)
+    }
+
+    /// Закрылось последнее окно инкогнито: его закрытые вкладки больше не вернуть.
+    pub fn forget_private_closed(&mut self) {
+        self.closed.retain(|c| !c.private);
     }
 
     /// Переставляет вкладку на место `to` в полосе её окна.
@@ -409,6 +445,7 @@ impl TabStore {
     /// Окно закрылось: его активная больше не нужна.
     pub fn forget_window(&mut self, win: WinId) {
         self.active.retain(|(w, _)| *w != win);
+        self.private_wins.retain(|&w| w != win);
     }
 
     /// Соседняя вкладка в полосе её окна по кругу: `step = 1` — следующая, `-1` — предыдущая.
@@ -496,9 +533,9 @@ mod tests {
         let first = s.iter().next().map(|t| t.id).unwrap_or_default();
         assert!(s.remove(first, true).is_some());
         assert_eq!(s.count(W), 1);
-        let closed = s.pop_closed();
+        let closed = s.pop_closed(false);
         assert_eq!(closed.map(|c| c.index), Some(0));
-        assert!(!s.can_restore());
+        assert!(!s.can_restore(false));
     }
 
     #[test]
@@ -510,7 +547,7 @@ mod tests {
         assert!(tab.is_some_and(|t| t.is_internal() && !t.is_sleeping()));
         // Закрытые настройки не возвращаются по Ctrl+Shift+T как обычная страница.
         assert!(s.remove(id, true).is_some());
-        assert!(!s.can_restore());
+        assert!(!s.can_restore(false));
         assert_eq!(s.settings(), None);
     }
 
@@ -559,7 +596,7 @@ mod tests {
         );
         // Закрытая вкладка загрузок не возвращается по Ctrl+Shift+T.
         assert!(s.remove(id, true).is_some());
-        assert!(!s.can_restore());
+        assert!(!s.can_restore(false));
     }
 
     #[test]
@@ -603,7 +640,7 @@ mod tests {
             tab.no_sleep = true;
         }
         assert!(s.remove(first, true).is_some());
-        assert_eq!(s.pop_closed().map(|c| c.no_sleep), Some(true));
+        assert_eq!(s.pop_closed(false).map(|c| c.no_sleep), Some(true));
     }
 
     #[test]
@@ -616,7 +653,7 @@ mod tests {
             tab.volume = 35;
         }
         assert!(s.remove(ids[1], true).is_some());
-        assert_eq!(s.pop_closed().map(|c| c.volume), Some(35));
+        assert_eq!(s.pop_closed(false).map(|c| c.volume), Some(35));
     }
 
     #[test]
@@ -680,7 +717,7 @@ mod tests {
         let other = s.add(2, "https://o.example/".into(), String::new(), false, None);
         s.add(2, "https://p.example/".into(), String::new(), false, None);
         assert!(s.remove(other, true).is_some());
-        let closed = s.pop_closed();
+        let closed = s.pop_closed(false);
         assert_eq!(closed.as_ref().map(|c| c.win), Some(2));
         assert_eq!(closed.map(|c| c.index), Some(0));
         // Закрыли окно: его активной больше нет.
@@ -689,5 +726,30 @@ mod tests {
         s.forget_window(2);
         assert_eq!(s.active(2), None);
         assert!(s.active(W).is_some());
+    }
+
+    #[test]
+    fn private_window_keeps_its_own_closed_tabs() {
+        let mut s = store(2);
+        s.mark_private(2);
+        let secret = s.add(2, "https://p.example/".into(), String::new(), false, None);
+        s.add(2, "https://q.example/".into(), String::new(), false, None);
+        assert!(s.is_private(secret) && s.is_private_window(2));
+        assert!(!s.iter().filter(|t| t.win == W).any(|t| t.private));
+        let first = s.nth(W, 1).unwrap_or_default();
+        assert!(s.remove(first, true).is_some());
+        assert!(s.remove(secret, true).is_some());
+        // Обычное окно не вернёт вкладку инкогнито, и наоборот.
+        assert_eq!(
+            s.pop_closed(false).map(|c| c.url),
+            Some("https://t0.example/".to_string())
+        );
+        assert!(!s.can_restore(false));
+        assert!(s.can_restore(true));
+        // Последнее окно инкогнито закрылось — его закрытых вкладок больше нет.
+        s.forget_window(2);
+        s.forget_private_closed();
+        assert!(!s.can_restore(true));
+        assert!(!s.is_private_window(2));
     }
 }

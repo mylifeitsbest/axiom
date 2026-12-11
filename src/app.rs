@@ -66,6 +66,8 @@ use crate::{
 const SETTINGS_LEAVE_LIMIT: Duration = Duration::from_secs(1);
 /// Номер первого окна.
 const FIRST_WIN: WinId = 1;
+/// Фон окна инкогнито, пока не загрузился интерфейс: его `--bg` (см. `ui/styles.css`).
+const INCOGNITO_BG: RGBA = (10, 9, 18, 255);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Flow {
@@ -79,6 +81,8 @@ pub(crate) struct Win {
     id: WinId,
     ui: WebView,
     window: Window,
+    /// Окно инкогнито (см. `app/windows.rs`).
+    private: bool,
     /// Область контента и панели ИИ от интерфейса (логические px).
     content: Option<Rect>,
     ai_rect: Option<Rect>,
@@ -110,6 +114,10 @@ pub struct App {
     /// перестаёт сообщать о загрузке и не может её завершить, поэтому держим
     /// его скрытым, пока загрузка не закончится.
     parked: Vec<(TabId, WebView)>,
+    /// Окружение вкладок инкогнито, пока открыто хоть одно окно инкогнито.
+    incognito: Option<tab_webview::Incognito>,
+    /// Окно, где лежит спрятанный webview окружения инкогнито.
+    incognito_win: WinId,
     ai: AiPanel,
     /// Окно, в котором панель ИИ (она одна: открывают в другом окне — переезжает туда).
     ai_win: WinId,
@@ -250,7 +258,7 @@ impl App {
             .as_ref()
             .and_then(|s| s.windows().next().map(|(w, _)| *w))
             .unwrap_or_default();
-        let window = build_window(event_loop, first.place, first.maximized)?;
+        let window = build_window(event_loop, first.place, first.maximized, false)?;
         // Окна, которые открывают сайты, создаются в этом окне, а потом переезжают
         // в окно своей вкладки.
         #[cfg(windows)]
@@ -288,12 +296,13 @@ impl App {
                 &events,
                 ui_look,
                 FIRST_WIN,
+                false,
             )?
         };
         #[cfg(windows)]
         let extension_host = extensions::build_host(&window, &mut context, ui_look)?;
         #[cfg(not(windows))]
-        let ui = build_ui(&window, &mut context, &events, ui_look, FIRST_WIN)?;
+        let ui = build_ui(&window, &mut context, &events, ui_look, FIRST_WIN, false)?;
         // Linux: прокси — на окружение WebKitGTK, общее для интерфейса и вкладок.
         #[cfg(target_os = "linux")]
         crate::net::apply_to(&ui);
@@ -316,6 +325,8 @@ impl App {
         let mut app = Self {
             tabs: TabStore::default(),
             parked: Vec::new(),
+            incognito: None,
+            incognito_win: 0,
             ai,
             ai_win: FIRST_WIN,
             #[cfg(windows)]
@@ -339,7 +350,7 @@ impl App {
             #[cfg(windows)]
             host_win: FIRST_WIN,
             context,
-            wins: vec![Win::new(FIRST_WIN, window, ui)],
+            wins: vec![Win::new(FIRST_WIN, window, ui, false)],
             cur: FIRST_WIN,
             last_win: FIRST_WIN,
             only: None,
@@ -457,6 +468,21 @@ impl App {
             UserEvent::DownloadsTrashed(result) => self.on_downloads_trashed(result),
             UserEvent::Update(event) => return Ok(self.on_update(event)),
             UserEvent::External(urls) => {
+                // Ссылки из других программ — в обычное окно, а не в окно инкогнито.
+                if self.win().private {
+                    match self.normal_window() {
+                        Some(win) => self.enter(win),
+                        None => {
+                            self.pending_windows.push(windows::NewWindow {
+                                tabs: Vec::new(),
+                                at: None,
+                                private: false,
+                                then: Some(windows::Then::External(urls)),
+                            });
+                            return Ok(Flow::Continue);
+                        }
+                    }
+                }
                 self.open_external(&urls);
                 let window = &self.win().window;
                 window.set_minimized(false);
@@ -762,6 +788,8 @@ impl App {
                 });
             }
             UiCmd::SaveSettings { settings } => self.save_settings(settings),
+            // Окно инкогнито всегда своего цвета: тему человека оно не меняет.
+            UiCmd::ThemeColors { .. } if self.win().private => {}
             UiCmd::ThemeColors {
                 window,
                 page,
@@ -985,7 +1013,8 @@ impl App {
         let active = self.active();
         match hotkey {
             Hotkey::NewTab => self.new_tab(None),
-            Hotkey::NewWindow => self.new_window(),
+            Hotkey::NewWindow => self.new_window(false),
+            Hotkey::NewIncognitoWindow => self.new_window(true),
             Hotkey::CloseTab => {
                 if let Some(id) = active {
                     self.close_tab(id);
@@ -1186,7 +1215,7 @@ impl App {
         }
         let (url, ai, muted) = (tab.url.clone(), tab.ai, tab.engine_muted());
         // Масштаб сайта мог поменяться в другой вкладке, пока эта спала.
-        let zoom = self.zoom.for_url(&url).unwrap_or(tab.zoom);
+        let zoom = self.zoom.for_tab(&url, tab.private).unwrap_or(tab.zoom);
         let shown = self.tabs.is_active(id);
         // Уснувшую страницу показываем, когда она нарисуется, а пока — заглушку
         // (см. `app/waking.rs`). Новую ссылку грузим на виду, как обычно.
@@ -1209,6 +1238,7 @@ impl App {
             ai,
             muted,
             zoom,
+            private: tab.private,
         };
         let webview =
             tab_webview::build_tab(&self.wins[at].window, &mut self.context, &self.events, spec)?;
@@ -1391,6 +1421,9 @@ impl App {
     /// Кнопка настроек и Ctrl+,: вкладка настроек одна — есть, так переходим на неё,
     /// нет — открываем рядом с активной.
     fn open_settings(&mut self) {
+        if !self.leave_private(SETTINGS) {
+            return;
+        }
         if let Some(id) = self.tabs.settings() {
             self.bring_tab(id);
             return;
@@ -1448,7 +1481,7 @@ impl App {
     }
 
     fn restore_tab(&mut self) {
-        match self.tabs.pop_closed() {
+        match self.tabs.pop_closed(self.win().private) {
             Some(closed) => {
                 // В своё окно, если оно ещё открыто, иначе — в это.
                 let win = if self.win_by(closed.win).is_some() {
@@ -1487,7 +1520,9 @@ impl App {
         }
         if !title.trim().is_empty() {
             tab.title = title;
-            self.history.retitle(&tab.url, &tab.title);
+            if !tab.private {
+                self.history.retitle(&tab.url, &tab.title);
+            }
         }
         self.session_dirty = true;
         self.mirror_search(id, &prev);
@@ -1530,8 +1565,9 @@ impl App {
         // Новая страница во вкладке начинает с полной громкости — даём ей громкость вкладки.
         Self::apply_volume(tab);
         if !started {
-            // Вкладка, открытая ради загрузки, страницу так и не показала — в историю её не пишем.
-            if !blank && !source {
+            // Вкладка, открытая ради загрузки, страницу так и не показала — в историю её не
+            // пишем. Инкогнито в историю не пишется вовсе.
+            if !blank && !source && !tab.private {
                 self.history.record(&tab.url, &tab.title);
             }
             if let (Some(y), Some(webview)) = (tab.scroll.take(), &tab.webview) {
@@ -1578,6 +1614,10 @@ impl App {
     // ---------- панель ИИ ----------
 
     fn open_ai(&mut self, query: Option<&str>) -> Result<()> {
+        // Панели ИИ в окне инкогнито нет (см. `ai_command`).
+        if self.win().private {
+            return Ok(());
+        }
         let look = self.look();
         let bounds = self.ai_bounds();
         // Панель одна: открывают в другом окне — она переезжает туда вместе с разговором.
@@ -1634,6 +1674,16 @@ impl App {
                 });
             }
             return;
+        }
+        // На Windows загрузку инкогнито узнаём по вкладке (на Linux — по окружению).
+        let mut event = event;
+        if let DownloadEvent::Started {
+            tab: Some(tab),
+            private,
+            ..
+        } = &mut event
+        {
+            *private |= self.tabs.is_private(*tab);
         }
         // С какой страницы файл и не повтор ли это со страницы загрузок.
         let origin = match &event {
@@ -1728,10 +1778,23 @@ impl App {
         self.send(&ToUi::Toast { text: &text });
     }
 
+    /// Список загрузок окнам: загрузки инкогнито видны только в окнах инкогнито.
     fn push_downloads(&self) {
+        if self.only.is_some() {
+            let win = self.win();
+            windows::send_ui(&win.ui, &self.downloads_view(win.private));
+            return;
+        }
+        for win in &self.wins {
+            windows::send_ui(&win.ui, &self.downloads_view(win.private));
+        }
+    }
+
+    fn downloads_view(&self, private: bool) -> ToUi<'_> {
         let items = self
             .downloads
             .iter()
+            .filter(|d| private || !d.private)
             .map(|d| DownloadView {
                 id: d.id,
                 name: d.name(),
@@ -1748,11 +1811,11 @@ impl App {
                 disguised: d.disguised && d.program,
             })
             .collect();
-        self.send(&ToUi::Downloads {
+        ToUi::Downloads {
             items,
             can_cancel: downloads::CAN_CANCEL,
             can_drag: downloads::drag::CAN_DRAG,
-        });
+        }
     }
 
     // ---------- закладки, импорт, ссылки извне ----------
@@ -2683,6 +2746,12 @@ impl App {
     // ---------- сохранение ----------
 
     fn save_session(&mut self) {
+        // Открыты только окна инкогнито: в сессии остаётся последнее обычное окно, как
+        // в Chrome, — после выхода из инкогнито вернутся его вкладки.
+        if self.wins.iter().all(|w| w.private) {
+            self.session_dirty = false;
+            return;
+        }
         let mut session = Session::default();
         for (win, tabs) in self.session_windows() {
             let start = session.tabs.len();
@@ -2802,15 +2871,21 @@ impl App {
                 .collect();
             let active = self.tabs.active(win.id);
             let on_newtab = self.tabs.active_tab(win.id).is_some_and(|t| t.is_newtab());
-            let top_sites =
-                on_newtab.then(|| tiles.get_or_insert_with(|| self.newtab_tiles()).clone());
+            // На новой вкладке инкогнито плиток нет — там рассказ об инкогнито.
+            let top_sites = on_newtab.then(|| {
+                if win.private {
+                    Vec::new()
+                } else {
+                    tiles.get_or_insert_with(|| self.newtab_tiles()).clone()
+                }
+            });
             windows::send_ui(
                 &win.ui,
                 &ToUi::State {
                     tabs,
                     active,
                     ai_open: self.ai.open && self.ai_win == win.id,
-                    can_restore: self.tabs.can_restore(),
+                    can_restore: self.tabs.can_restore(win.private),
                     top_sites,
                 },
             );
@@ -2894,9 +2969,16 @@ fn build_window(
     target: &EventLoopWindowTarget<UserEvent>,
     place: Option<Place>,
     maximized: bool,
+    private: bool,
 ) -> Result<Window> {
+    // Заголовок видят панель задач и Alt+Tab: окно инкогнито — и там.
+    let title = if private {
+        "Axiom — инкогнито"
+    } else {
+        "Axiom"
+    };
     let builder = WindowBuilder::new()
-        .with_title("Axiom")
+        .with_title(title)
         .with_inner_size(LogicalSize::new(1280.0, 820.0))
         .with_min_inner_size(LogicalSize::new(560.0, 380.0))
         .with_decorations(false)
@@ -2946,6 +3028,7 @@ fn build_ui(
     events: &EventLoopProxy<UserEvent>,
     look: Look,
     win: WinId,
+    private: bool,
 ) -> Result<WebView> {
     let ipc_events = events.clone();
     // Linux: интерфейсы всех окон — в одном окружении WebKitGTK, а протокол
@@ -2958,7 +3041,7 @@ fn build_ui(
         builder.with_custom_protocol("axiom".into(), |_id, request| ui::serve(&request))
     };
     let builder = builder
-        .with_url(ui::url())
+        .with_url(ui::url_for(private))
         .with_bounds(full_bounds(window))
         .with_devtools(cfg!(debug_assertions))
         .with_hotkeys_zoom(false)
@@ -2981,7 +3064,7 @@ fn build_ui(
     let builder = tab_webview::styled(builder, look);
     // На Linux обработчик загрузок общий для всех webview, а путь выбирает первый
     // зарегистрированный — интерфейс создаётся раньше вкладок.
-    let builder = downloads::attach(builder, events);
+    let builder = downloads::attach(builder, events, false);
     let ui = tab_webview::build_child(builder, window).context("не удалось создать интерфейс")?;
     crate::reports::watch(&ui, crate::reports::Source::Ui);
     tab_webview::fill_window(&ui, full_bounds(window));

@@ -42,6 +42,7 @@ function createTabMenu(ax) {
       { a: 'bar-layout', ic: 'layout', t: 'Раскладка…' },
       { a: 'bar-tasks', ic: 'cpu', t: 'Диспетчер задач', k: 'Shift+Esc' },
       { a: 'newwin', ic: 'popout', t: 'Новое окно', k: 'Ctrl+N' },
+      { a: 'newincog', ic: 'incognito', t: 'Новое окно инкогнито', k: 'Ctrl+Shift+N' },
       null,
       { a: 'restore', ic: 'undo', t: 'Открыть закрытую вкладку', k: 'Ctrl+Shift+T', off: !ax.canRestore() },
     ];
@@ -193,6 +194,7 @@ function createTabMenu(ax) {
     close();
     if (a === 'restore') { ax.send({ cmd: 'restore_tab' }); return; }
     if (a === 'newwin') { ax.send({ cmd: 'hotkey', action: 'new_window' }); return; }
+    if (a === 'newincog') { ax.send({ cmd: 'hotkey', action: 'new_incognito_window' }); return; }
     if (a.startsWith('bar-')) { ax.bar(a.slice(4)); return; }
     if (id != null && COMMANDS[a]) ax.send({ cmd: COMMANDS[a], id });
   }

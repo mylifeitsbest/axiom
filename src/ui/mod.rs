@@ -25,6 +25,19 @@ pub fn url() -> String {
     format!("{ORIGIN}index.html")
 }
 
+/// Интерфейс окна: у окна инкогнито — с пометкой, чтобы он с первого кадра выглядел
+/// как окно инкогнито (см. `ui/app.js`).
+pub fn url_for(private: bool) -> String {
+    let url = url();
+    if !private {
+        return url;
+    }
+    match url.split_once('#') {
+        Some((page, hash)) => format!("{page}?incognito#{hash}"),
+        None => format!("{url}?incognito"),
+    }
+}
+
 /// Источник сообщения — страница интерфейса, а не сайт.
 pub fn is_ui_origin(url: &str) -> bool {
     url.starts_with(ORIGIN)
@@ -257,6 +270,9 @@ mod tests {
     #[test]
     fn origin_check() {
         assert!(is_ui_origin(&url()));
+        assert!(is_ui_origin(&url_for(true)));
+        assert!(url_for(true).contains("index.html?incognito"));
+        assert!(!url_for(false).contains("incognito"));
         assert!(!is_ui_origin("https://evil.example/axiom.localhost/"));
         assert!(!is_ui_origin("https://axiom.localhost.evil.example/"));
     }

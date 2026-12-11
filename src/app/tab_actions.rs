@@ -810,11 +810,16 @@ impl App {
                     false
                 }
             };
-            let Some(webview) = crate::tabs::popups::take_linked(id) else {
+            let Some((webview, private)) = crate::tabs::popups::take_linked(id) else {
                 return;
             };
             // Окно сайта создано в служебном окне — вкладкой оно встаёт в окно открывшей.
             let win = self.tabs.win_of(from).unwrap_or(self.cur);
+            // Открывшую уже закрыли, а окно здесь другого вида: страница инкогнито
+            // не встаёт в обычное окно, и наоборот.
+            if self.tabs.is_private_window(win) != private {
+                return;
+            }
             self.enter(win);
             if win != self.host_win
                 && let Err(err) = tab_webview::reparent(&webview, &self.win().window)

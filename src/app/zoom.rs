@@ -1,7 +1,10 @@
 //! Масштаб страниц: ступени по клавишам и кнопкам окошка, Ctrl+колёсико,
 //! масштаб по сайтам и вырез в странице под окошком (см. `tabs::zoom`).
 
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
 use super::App;
 use crate::{
@@ -20,6 +23,9 @@ const RESET_WINDOW: Duration = Duration::from_secs(1);
 
 pub(super) struct State {
     sites: SiteZoom,
+    /// Масштаб сайтов, заданный в окнах инкогнито: только в памяти, до закрытия
+    /// последнего из них. Чего тут нет — как в обычных окнах.
+    private: HashMap<String, f64>,
     /// Масштаб сайтов поменялся, а файл ещё не записан.
     dirty: bool,
     /// Окошко масштаба на экране: где оно (логические px окна) и радиус его углов.
@@ -38,6 +44,7 @@ impl State {
     pub(super) fn load(paths: &Paths) -> Self {
         Self {
             sites: SiteZoom::load(paths),
+            private: HashMap::new(),
             dirty: false,
             bubble: None,
             bubble_win: 0,
@@ -64,10 +71,20 @@ impl State {
         }
     }
 
-    /// Масштаб для страницы по адресу: запомненный для её сайта (незнакомый — 100 %).
+    /// Масштаб для страницы по адресу: запомненный для её сайта (незнакомый — 100 %),
+    /// во вкладке инкогнито (`private`) — сначала заданный в инкогнито.
     /// `None` — у адреса нет сайта, остаётся масштаб вкладки.
-    pub(super) fn for_url(&self, url: &str) -> Option<f64> {
-        zoom::site(url).map(|site| self.sites.get(&site))
+    pub(super) fn for_tab(&self, url: &str, private: bool) -> Option<f64> {
+        let site = zoom::site(url)?;
+        Some(match self.private.get(&site) {
+            Some(&level) if private => level,
+            _ => self.sites.get(&site),
+        })
+    }
+
+    /// Закрылось последнее окно инкогнито.
+    pub(super) fn forget_private(&mut self) {
+        self.private.clear();
     }
 }
 
@@ -101,6 +118,7 @@ impl App {
             return;
         };
         let changed = !zoom::same(tab.zoom, level);
+        let private = tab.private;
         tab.zoom = level;
         // WebView2: заданный нами масштаб — масштаб вкладки, его не сбросит переход
         // на другую страницу (масштаб от Ctrl+колёсика сбросил бы). Поэтому задаём
@@ -109,10 +127,17 @@ impl App {
             zoom::set(webview, level);
         }
         if let Some(site) = zoom::site(&tab.url) {
-            if self.zoom.sites.set(&site, level) {
+            // Масштаб из окна инкогнито в профиль не пишется.
+            if private {
+                self.zoom.private.insert(site.clone(), level);
+            } else if self.zoom.sites.set(&site, level) {
                 self.zoom.dirty = true;
             }
-            for other in self.tabs.iter_mut().filter(|t| t.id != id) {
+            for other in self
+                .tabs
+                .iter_mut()
+                .filter(|t| t.id != id && t.private == private)
+            {
                 if zoom::same(other.zoom, level) || zoom::site(&other.url).as_ref() != Some(&site) {
                     continue;
                 }
@@ -176,7 +201,7 @@ impl App {
         let Some(tab) = self.tabs.get_mut(id) else {
             return;
         };
-        let level = self.zoom.for_url(&tab.url).unwrap_or(tab.zoom);
+        let level = self.zoom.for_tab(&tab.url, tab.private).unwrap_or(tab.zoom);
         let engine = tab.webview.as_ref().and_then(zoom::current);
         if zoom::same(tab.zoom, level) && engine.is_none_or(|e| zoom::same(e, level)) {
             return;

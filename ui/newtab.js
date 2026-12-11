@@ -517,6 +517,19 @@ function createNewtab(ax) {
   helpBtn.addEventListener('click', () => ax.toggleHelper());
   $('#newtab').append(helpBtn);
 
+  // ---------- инкогнито ----------
+  // Плиток в окне инкогнито нет (Rust их не присылает): вместо них — что здесь
+  // не сохраняется, а перенос закладок и подсказки пустого профиля не нужны.
+  const incognito = document.documentElement.hasAttribute('data-incognito');
+  if (incognito) {
+    const note = document.createElement('div');
+    note.className = 'nt-incog';
+    note.innerHTML = `<span class="nt-incog-h">${icon('incognito')}<b>Инкогнито</b></span>`
+      + '<p>Axiom не запомнит сайты из этого окна: их не будет в истории и подсказках, а вкладки не вернутся после перезапуска. Cookies и данные сайтов пропадут, когда закроется последнее окно инкогнито.</p>'
+      + '<p>Скачанные файлы и закладки останутся. Сайты, провайдер и администратор сети по-прежнему видят, куда вы заходите.</p>';
+    tilesEl.after(note);
+  }
+
   // ---------- пустой профиль ----------
   // Плиток нет, потому что пуста история. Если частые сайты выключили сами, профиль
   // не новый: перенос закладок и подсказки клавиш не предлагаем.
@@ -573,7 +586,7 @@ function createNewtab(ax) {
     if (!Array.isArray(list)) return;
     // Только что открытая вкладка проявляется целиком, плитки при этом не двигаются.
     renderTiles(list, was);
-    renderEmpty(looksEmpty());
+    renderEmpty(!incognito && looksEmpty());
   }
 
   // Перенос мог начаться и здесь, и в настройках. Удачный убирает кнопку,
@@ -590,11 +603,11 @@ function createNewtab(ax) {
       else importNote = m.history ? '' : 'Переносить нечего: в браузере нет закладок и истории';
     }
     emptyKey = '';
-    if (shown) renderEmpty(looksEmpty());
+    if (shown) renderEmpty(!incognito && looksEmpty());
   }
 
   function onSystem() {
-    if (shown) renderEmpty(looksEmpty());
+    if (shown) renderEmpty(!incognito && looksEmpty());
   }
 
   return {

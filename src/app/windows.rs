@@ -10,6 +10,13 @@
 //!
 //! Вкладка переезжает в другое окно вместе со своим webview (`tab_webview::reparent`):
 //! страница не перезагружается, видео и набранный текст остаются.
+//!
+//! Окно инкогнито (Ctrl+Shift+N) — такое же окно, но его вкладки живут в отдельном
+//! окружении движка без записи на диск (`tab_webview::Incognito`): cookies и данные
+//! сайтов общие для всех окон инкогнито и пропадают с последним из них. Его вкладки
+//! не пишутся в историю и сессию, а между обычными окнами и окнами инкогнито вкладки
+//! не переезжают. Настройки, история, загрузки и диспетчер задач открываются
+//! в обычном окне.
 
 use tao::event::WindowEvent;
 
@@ -28,14 +35,27 @@ pub(super) struct NewWindow {
     pub tabs: Vec<TabId>,
     /// Левый верхний угол окна на экране (физические px); `None` — со сдвигом от текущего.
     pub at: Option<PhysicalPosition<i32>>,
+    /// Окно инкогнито.
+    pub private: bool,
+    /// Что открыть в новом окне без вкладок вместо новой вкладки.
+    pub then: Option<Then>,
+}
+
+/// Что открыть в новом обычном окне, когда открыты только окна инкогнито.
+pub(super) enum Then {
+    /// Настройки, история, загрузки или диспетчер задач.
+    Page(&'static str),
+    /// Ссылки из других программ.
+    External(Vec<String>),
 }
 
 impl Win {
-    pub(super) fn new(id: WinId, window: Window, ui: WebView) -> Self {
+    pub(super) fn new(id: WinId, window: Window, ui: WebView, private: bool) -> Self {
         let mut win = Self {
             id,
             ui,
             window,
+            private,
             content: None,
             ai_rect: None,
             overlay: false,
@@ -230,6 +250,36 @@ impl App {
         }
     }
 
+    /// Обычное окно (не инкогнито), где человек сейчас или был последним; `None` —
+    /// открыты только окна инкогнито.
+    pub(super) fn normal_window(&self) -> Option<WinId> {
+        [self.front(), self.last_win]
+            .into_iter()
+            .find(|&id| self.win_by(id).is_some_and(|w| !w.private))
+            .or_else(|| self.wins.iter().find(|w| !w.private).map(|w| w.id))
+    }
+
+    /// Настройки, история, загрузки и диспетчер задач — общие и в окне инкогнито не
+    /// открываются: дальше — ради обычного окна, а нет его — главный цикл откроет новое
+    /// обычное окно со страницей `page` (тогда `false`: открывать больше нечего).
+    pub(super) fn leave_private(&mut self, page: &'static str) -> bool {
+        if !self.win().private {
+            return true;
+        }
+        if let Some(win) = self.normal_window() {
+            self.enter(win);
+            self.raise_window();
+            return true;
+        }
+        self.pending_windows.push(NewWindow {
+            tabs: Vec::new(),
+            at: None,
+            private: false,
+            then: Some(Then::Page(page)),
+        });
+        false
+    }
+
     /// Окно с вкладкой `id` вышло вперёд (диспетчер задач, вкладка из другого окна).
     pub(super) fn raise_window(&self) {
         let win = self.win();
@@ -276,14 +326,21 @@ impl App {
         target: &EventLoopWindowTarget<UserEvent>,
         place: Option<Place>,
         maximized: bool,
+        private: bool,
     ) -> Result<WinId> {
+        let window = build_window(target, place, maximized, private)?;
         let id = self.next_win;
         self.next_win += 1;
-        let window = build_window(target, place, maximized)?;
         #[cfg(any(windows, target_os = "linux"))]
         crate::ui::hotkeys::install_window(&window, self.events.clone());
+        // Окно инкогнито всегда тёмное (см. `ui/app.js`): и фон до загрузки интерфейса.
+        let background = if private {
+            INCOGNITO_BG
+        } else {
+            ipc::parse_hex(&self.settings.colors.window).unwrap_or((20, 20, 24, 255))
+        };
         let look = Look {
-            background: ipc::parse_hex(&self.settings.colors.window).unwrap_or((20, 20, 24, 255)),
+            background,
             theme: self.settings.colors.theme(),
             force_dark: self.force_dark,
         };
@@ -296,13 +353,28 @@ impl App {
                 &self.events,
                 look,
                 id,
+                private,
             )?
         };
         #[cfg(not(windows))]
-        let ui = build_ui(&window, &mut self.context, &self.events, look, id)?;
+        let ui = build_ui(&window, &mut self.context, &self.events, look, id, private)?;
         crate::tabs::identity::install_ui(&ui);
         crate::tabs::identity::apply_ui(&ui);
-        self.wins.push(Win::new(id, window, ui));
+        // Первое окно инкогнито открывает и его окружение.
+        if private && self.incognito.is_none() {
+            let look = self.look();
+            self.incognito = Some(tab_webview::Incognito::start(
+                &window,
+                &mut self.context,
+                &self.events,
+                look,
+            )?);
+            self.incognito_win = id;
+        }
+        if private {
+            self.tabs.mark_private(id);
+        }
+        self.wins.push(Win::new(id, window, ui, private));
         // Интерфейс так и не сказал `ready` — окно всё равно показать (как первое).
         let events = self.events.clone();
         std::thread::spawn(move || {
@@ -319,7 +391,7 @@ impl App {
         target: &EventLoopWindowTarget<UserEvent>,
         saved: &SavedWindow,
     ) -> Option<WinId> {
-        match self.create_window(target, saved.place, saved.maximized) {
+        match self.create_window(target, saved.place, saved.maximized, false) {
             Ok(id) => Some(id),
             Err(err) => {
                 eprintln!("окно из сессии не открылось: {err:#}");
@@ -375,13 +447,24 @@ impl App {
             w: size.0,
             h: size.1,
         });
-        let win = self.create_window(target, place, false)?;
+        let win = self.create_window(target, place, false, request.private)?;
         if tabs.is_empty() {
             self.enter(win);
-            let id = self
-                .tabs
-                .add(win, NEWTAB.into(), String::new(), false, None);
-            self.activate(id);
+            match request.then {
+                Some(Then::Page(crate::tabs::SETTINGS)) => self.open_settings(),
+                Some(Then::Page(crate::tabs::HISTORY)) => self.open_history(false),
+                Some(Then::Page(crate::tabs::TASKS)) => self.open_tasks(),
+                Some(Then::Page(crate::tabs::DOWNLOADS)) => self.open_downloads(),
+                Some(Then::External(urls)) => self.open_external(&urls),
+                Some(Then::Page(_)) | None => {}
+            }
+            self.enter(win);
+            if self.tabs.count(win) == 0 {
+                let id = self
+                    .tabs
+                    .add(win, NEWTAB.into(), String::new(), false, None);
+                self.activate(id);
+            }
         }
         for (i, id) in tabs.into_iter().enumerate() {
             self.move_tab(id, win, Some(i));
@@ -391,11 +474,14 @@ impl App {
         Ok(())
     }
 
-    /// Ctrl+N: новое окно с новой вкладкой.
-    pub(super) fn new_window(&mut self) {
+    /// Ctrl+N: новое окно с новой вкладкой (и из окна инкогнито — обычное, как в Chrome);
+    /// Ctrl+Shift+N — новое окно инкогнито.
+    pub(super) fn new_window(&mut self, private: bool) {
         self.pending_windows.push(NewWindow {
             tabs: Vec::new(),
             at: None,
+            private,
+            then: None,
         });
     }
 
@@ -411,6 +497,8 @@ impl App {
         self.pending_windows.push(NewWindow {
             tabs: vec![id],
             at: None,
+            private: self.tabs.is_private(id),
+            then: None,
         });
     }
 
@@ -433,9 +521,12 @@ impl App {
                 f64::from(origin.y) + y * scale,
             )
         });
+        let private = self.tabs.is_private(id);
         if let Some(screen) = screen
             && let Some(target) = self.window_at(screen, from)
             && let Some(w) = self.win_by(target)
+            // В полосу окна другого вида (обычного или инкогнито) вкладка не встаёт.
+            && w.private == private
             && let Some((x, y)) = w.to_local(screen)
         {
             // Над страницей другого окна вкладка не встаёт в полосу — как в Chrome,
@@ -464,7 +555,12 @@ impl App {
             }
             return;
         }
-        self.pending_windows.push(NewWindow { tabs: vec![id], at });
+        self.pending_windows.push(NewWindow {
+            tabs: vec![id],
+            at,
+            private,
+            then: None,
+        });
     }
 
     /// Окно Axiom (кроме `except`) в точке экрана `screen` (физические px).
@@ -524,7 +620,12 @@ impl App {
         let Some(from) = self.tabs.win_of(id) else {
             return;
         };
-        if self.win_by(win).is_none() {
+        let Some(to) = self.win_by(win) else {
+            return;
+        };
+        // Страница инкогнито живёт в своём окружении движка: в обычное окно она не
+        // переезжает, и наоборот.
+        if to.private != self.tabs.is_private(id) {
             return;
         }
         if from == win {
@@ -600,6 +701,11 @@ impl App {
         let Some(index) = self.wins.iter().position(|w| w.id == win) else {
             return;
         };
+        // Закрывают последнее обычное окно, а окна инкогнито ещё открыты: сессия
+        // запоминает его, как при выходе из Axiom, — окна инкогнито её уже не меняют.
+        if !self.wins[index].private && self.wins.iter().filter(|w| !w.private).count() == 1 {
+            self.save_session();
+        }
         self.enter(win);
         if let Some(show) = self.mini.as_ref().map(|s| s.id)
             && self.tabs.win_of(show) == Some(win)
@@ -620,10 +726,12 @@ impl App {
             self.ai_tab_closed(closed.as_ref().and_then(|t| t.ai_query.as_deref()));
         }
         self.tabs.forget_window(win);
+        // Общее из закрытого окна — лучше в обычное окно, чем в окно инкогнито.
         let next = self
             .wins
             .iter()
-            .find(|w| w.id != win)
+            .filter(|w| w.id != win)
+            .min_by_key(|w| w.private)
             .map_or(FIRST_WIN, |w| w.id);
         self.adopt_children(win, next);
         // Сначала интерфейс, потом окно (порядок полей `Win`).
@@ -632,8 +740,28 @@ impl App {
         if self.last_win == win {
             self.last_win = next;
         }
+        if !self.wins.iter().any(|w| w.private) {
+            self.end_incognito();
+        }
         self.session_dirty = true;
         self.push_state();
+    }
+
+    /// Закрылось последнее окно инкогнито: его cookies и данные сайтов пропадают
+    /// вместе с окружением, закрытые вкладки больше не вернуть, загрузки и решения
+    /// о разрешениях и масштабе — забыты (файлы загрузок остаются).
+    fn end_incognito(&mut self) {
+        let Some(incognito) = self.incognito.take() else {
+            return;
+        };
+        drop(incognito);
+        self.incognito_win = 0;
+        self.tabs.forget_private_closed();
+        self.forget_private_permissions();
+        self.zoom.forget_private();
+        if self.downloads.forget_private() {
+            self.push_downloads();
+        }
     }
 
     /// Окно `from` закрывается: общее, что жило в нём, переезжает в окно `to` — панель
@@ -661,6 +789,18 @@ impl App {
         for (_, webview) in &self.parked {
             let _ = tab_webview::reparent(webview, window);
         }
+        if self.incognito_win == from
+            && let Some(incognito) = &self.incognito
+        {
+            // Окно инкогнито ещё открыто, если `to` не последнее: туда и окружение.
+            let target = self
+                .wins
+                .iter()
+                .find(|w| w.private && w.id != from)
+                .unwrap_or(&self.wins[target]);
+            incognito.reparent(&target.window);
+            self.incognito_win = target.id;
+        }
         #[cfg(windows)]
         if self.host_win == from {
             let _ = tab_webview::reparent(&self.extension_host, window);
@@ -673,10 +813,12 @@ impl App {
 
     /// Окна для сессии: окно, где человек сейчас, — последним, чтобы при запуске
     /// оно открылось поверх остальных.
+    /// Окна инкогнито в сессию не попадают.
     pub(super) fn session_windows(&self) -> Vec<(&Win, Vec<&crate::tabs::Tab>)> {
         let front = self.front();
-        let mut order: Vec<&Win> = self.wins.iter().filter(|w| w.id != front).collect();
-        order.extend(self.wins.iter().filter(|w| w.id == front));
+        let normal = || self.wins.iter().filter(|w| !w.private);
+        let mut order: Vec<&Win> = normal().filter(|w| w.id != front).collect();
+        order.extend(normal().filter(|w| w.id == front));
         order
             .into_iter()
             .map(|w| (w, self.tabs.in_window(w.id).collect::<Vec<_>>()))

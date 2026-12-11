@@ -23,6 +23,9 @@
   --shadow:0 18px 40px -16px rgb(0 0 0/.22),0 0 0 .5px oklch(0 0 0/.07);
 }
 [data-mode=dark][data-oled=true]{--bg:#000;--s1:#111;--s2:#1c1c1c;--s3:#272727;--pg:#0a0a0a}
+/* Окно инкогнито: темнее обычной тёмной темы; оттенок и акцент — incognitoLook в app.js,
+   --bg — и INCOGNITO_BG в src/app.rs (фон окна до загрузки интерфейса). */
+[data-incognito][data-mode=dark]{--bg:oklch(.145 var(--c) var(--h));--s1:oklch(.195 var(--c) var(--h));--s2:oklch(.245 var(--c) var(--h));--s3:oklch(.3 var(--c) var(--h));--pg:oklch(.165 var(--c) var(--h))}
 
 html,body{margin:0;height:100%;overflow:hidden}
 body{background:var(--bg);color:var(--t1);font:var(--fs)/1.4 var(--font);-webkit-font-smoothing:antialiased;user-select:none;cursor:default;transition:background-color var(--d3),color var(--d3)}
@@ -172,6 +175,15 @@ input,textarea,select{font:inherit;color:inherit}
 .wc .i.cap>*{vector-effect:none}
 [data-layout=side] .wc{align-self:center}
 [data-layout=side] .wc button{width:30px;height:30px;border-radius:calc(var(--r)*.7)}
+/* Пометка окна инкогнито — у кнопок окна, в любой раскладке; сбоку — только значок. */
+.incog{display:none}
+[data-incognito] .incog{display:flex;align-items:center;gap:6px;align-self:center;height:26px;margin-right:6px;padding:0 10px 0 8px;border-radius:999px;background:color-mix(in oklab,var(--acc) 14%,transparent);color:var(--acc);font-size:calc(var(--fs) - .5px);font-weight:550;white-space:nowrap}
+.incog .i{width:16px;height:16px}
+[data-layout=side] .incog{padding:0 5px;margin-right:2px}
+[data-layout=side] .incog-t{display:none}
+/* Чего в окне инкогнито нет: AI Mode и двойной поиск (панель ИИ живёт в обычном профиле),
+   расширения, а на новой вкладке — плитки, история и помощник по настройкам. */
+[data-incognito] :is(#aiBtn,#dsBtn,#extensionActions,#chromeExtensionInstall,#extensionsBtn,#tiles,.nt-hist,.nt-help){display:none!important}
 
 /* ---------- подсказки ---------- */
 .sug{position:fixed;z-index:20;display:flex;flex-direction:column;padding:5px;background:var(--s1);border-radius:calc(var(--r) + 2px);box-shadow:var(--shadow);opacity:0;transform:translateY(-4px) scale(.985);transform-origin:top center;pointer-events:none;transition:opacity var(--d2) var(--e),transform var(--d2) var(--e)}
@@ -288,6 +300,11 @@ input,textarea,select{font:inherit;color:inherit}
 .nt-undo.on{opacity:1;transform:none;pointer-events:auto}
 .nt-undo button{height:28px;padding:0 12px;border-radius:999px;color:var(--acc);font-weight:600;transition:background-color var(--d1)}
 .nt-undo button:hover{background:color-mix(in oklab,var(--acc) 14%,transparent)}
+/* Новая вкладка инкогнито: вместо плиток — что здесь не сохраняется. */
+.nt-incog{display:flex;flex-direction:column;align-items:center;gap:8px;max-width:470px;margin-top:clamp(18px,5cqh,38px);color:var(--t2);text-align:center;font-size:12.5px;line-height:1.5;animation:rise var(--d3) var(--e) both}
+.nt-incog-h{display:inline-flex;align-items:center;gap:8px;color:var(--t1);font-size:15px}
+.nt-incog-h .i{width:22px;height:22px;color:var(--acc)}
+.nt-incog p{margin:0}
 /* Низкое окно: плитки мельче, без подписей и в один ряд, если влезают. */
 @container nt (max-height:430px){
   .tiles{--tw:64px;--pw:52px;gap:6px;width:min(100%,calc(8*var(--tw) + 7*6px))}

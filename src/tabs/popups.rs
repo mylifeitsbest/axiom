@@ -208,8 +208,9 @@ mod linked {
     thread_local! {
         /// Окно браузера: вкладки — его дочерние окна.
         static PARENT: Cell<isize> = const { Cell::new(0) };
-        /// Созданные webview, которые приложение ещё не забрало во вкладки.
-        static READY: RefCell<Vec<(TabId, WebView)>> = const { RefCell::new(Vec::new()) };
+        /// Созданные webview, которые приложение ещё не забрало во вкладки
+        /// (и из окна ли инкогнито их открыли).
+        static READY: RefCell<Vec<(TabId, WebView, bool)>> = const { RefCell::new(Vec::new()) };
     }
 
     /// Id таких вкладок — далеко от обычных (`TabStore::add` считает с 1).
@@ -233,11 +234,13 @@ mod linked {
 
     /// Вкладка под окно сайта: webview для `NewWindowResponse::Create`. Вкладку
     /// приложение заберёт по событию `PopupTab`. `None` — не вышло: тогда окно
-    /// откроется обычной вкладкой по адресу, как раньше.
+    /// откроется обычной вкладкой по адресу, как раньше. Окно страницы инкогнито
+    /// (`private`) — тоже инкогнито: в своём окружении, а не в обычном.
     pub fn open_linked(
         url: &str,
         from: TabId,
         ai: bool,
+        private: bool,
         features: NewWindowFeatures,
         look: Look,
         events: &EventLoopProxy<UserEvent>,
@@ -257,6 +260,7 @@ mod linked {
             ai,
             muted: false,
             zoom: 1.0,
+            private,
         };
         let webview = match crate::tabs::webview::build_popup(
             &Parent(parent),
@@ -272,7 +276,7 @@ mod linked {
         };
         watch_close(&webview, id, events.clone());
         let core = webview.webview();
-        READY.with(|r| r.borrow_mut().push((id, webview)));
+        READY.with(|r| r.borrow_mut().push((id, webview, private)));
         let _ = events.send_event(UserEvent::PopupTab {
             id,
             url: url.to_string(),
@@ -283,12 +287,13 @@ mod linked {
         Some(core)
     }
 
-    /// Webview для вкладки `id`, созданный [`open_linked`].
-    pub fn take_linked(id: TabId) -> Option<WebView> {
+    /// Webview для вкладки `id`, созданный [`open_linked`], и из окна ли инкогнито он.
+    pub fn take_linked(id: TabId) -> Option<(WebView, bool)> {
         READY.with(|r| {
             let mut ready = r.borrow_mut();
-            let i = ready.iter().position(|(t, _)| *t == id)?;
-            Some(ready.remove(i).1)
+            let i = ready.iter().position(|(t, _, _)| *t == id)?;
+            let (_, webview, private) = ready.remove(i);
+            Some((webview, private))
         })
     }
 

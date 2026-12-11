@@ -6,8 +6,9 @@
 //! часто спрашивать, решает он сам ([`Limiter`], [`Batch::parse`]). Поэтому сайт не
 //! может ни заставить браузер слать запросы, ни занять его работой.
 //!
-//! Текст страницы уходит в Google, только когда человек нажал «Перевести» или
-//! сам включил «Всегда переводить» для этого языка. Сам по себе — никогда.
+//! Текст страницы уходит в Google, только когда человек нажал «Перевести» (кнопку
+//! 文A или пункт «Перевести страницу» в меню правого щелчка по странице) или сам
+//! включил «Всегда переводить» для этого языка. Сам по себе — никогда.
 
 pub mod google;
 pub mod lang;
@@ -19,13 +20,14 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::tabs::TabId;
+use crate::tabs::{TabId, page_menu::Item as MenuItem};
 
 /// Скрипт перевода для страницы. Вставляется только при переводе.
 const PAGE: &str = include_str!("page.js");
 
-/// Вопрос странице после загрузки: язык из атрибута, образец текста и не
-/// переведена ли она уже (страница из кэша «назад-вперёд» или переход по якорю).
+/// Вопрос странице после загрузки: язык из атрибута, образец текста, не
+/// переведена ли она уже (страница из кэша «назад-вперёд» или переход по якорю)
+/// и текст ли это вообще, а не PDF, картинка или видео, открытые во вкладке.
 pub const PROBE: &str = r#"(() => {
   const t = window.__axiomTr;
   const root = document.querySelector('main,article,[role=main]') || document.body;
@@ -42,7 +44,8 @@ pub const PROBE: &str = r#"(() => {
   const lang = document.documentElement.getAttribute('lang') || (meta && meta.content) || '';
   let active = false;
   try { active = !!(t && t.active()); } catch { active = false; }
-  return { lang: String(lang).slice(0, 40), text: text.slice(0, 2000), active };
+  const media = !/^text\/|xml$/i.test(String(document.contentType || 'text/html'));
+  return { lang: String(lang).slice(0, 40), text: text.slice(0, 2000), active, media };
 })()"#;
 
 /// Вернуть оригинал и снять наблюдение за страницей.
@@ -80,6 +83,12 @@ pub const ASK_TIMEOUT: Duration = Duration::from_secs(10);
 pub const MAX_PROBES: u8 = 3;
 /// Подряд неудачных запросов, после которых бросаем дозапросы нового текста.
 pub const MAX_ERRORS: u8 = 3;
+
+/// Можно ли перевести страницу по адресу: сайты и файлы. Свои страницы Axiom,
+/// страницы расширений и исходный код (`view-source:`) — нет.
+pub fn can_translate(url: &str) -> bool {
+    url::Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https" | "file"))
+}
 
 /// Настройки перевода (часть settings.json).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -218,6 +227,8 @@ pub struct Page {
     /// Про предел размера уже сказали.
     pub capped: bool,
     pub errors: u8,
+    /// Во вкладке не текст, а PDF, картинка или видео: переводить нечего.
+    pub media: bool,
 }
 
 impl Page {
@@ -238,6 +249,7 @@ impl Page {
             first: true,
             capped: false,
             errors: 0,
+            media: false,
         }
     }
 
@@ -268,6 +280,19 @@ impl Page {
         self.asking = None;
         self.polling = false;
         self.resume = false;
+    }
+
+    /// Пункт перевода в меню правого щелчка по странице. Его показываем и там,
+    /// где кнопки 文A нет: язык не ясен или «Предлагать перевод» выключен. Нет его,
+    /// только когда язык страницы известен и совпадает с языком перевода или
+    /// переводить нечего.
+    pub fn menu(&self) -> Option<MenuItem> {
+        match self.stage {
+            Stage::Busy | Stage::Done => Some(MenuItem::Original),
+            _ if self.media => None,
+            Stage::Native if !self.lang.is_empty() => None,
+            Stage::Probing | Stage::Native | Stage::Foreign => Some(MenuItem::Translate),
+        }
     }
 
     pub fn phase(&self, prefs: &Prefs) -> Phase {
@@ -430,6 +455,7 @@ pub struct Probe {
     pub lang: String,
     pub text: String,
     pub active: bool,
+    pub media: bool,
 }
 
 impl Probe {
@@ -638,13 +664,56 @@ mod tests {
         let p = Probe::parse(r#"{"lang":"en-US","text":"Hello","active":true}"#);
         assert_eq!(p.lang, "en-US");
         assert!(p.active);
+        assert!(!p.media);
+        assert!(Probe::parse(r#"{"lang":"","text":"","active":false,"media":true}"#).media);
+        // Страница не ответила — это ещё не повод считать её картинкой.
         assert_eq!(Probe::parse("oops"), Probe::default());
+        assert!(!Probe::parse("").media);
         assert_eq!(
             document_url("https://en.wikipedia.org/wiki/Rust#History"),
             "https://en.wikipedia.org/wiki/Rust"
         );
         let js = apply_script(&[(1, "Привет \"мир\"</script>".into())]).unwrap_or_default();
         assert!(js.contains(r#"[[1,"Привет \"мир\"</script>"]]"#));
+    }
+
+    #[test]
+    fn menu_item_follows_page() {
+        let mut page = Page::new(1, "https://example.com/".into());
+        // Язык ещё не ясен — перевести можно.
+        assert_eq!(page.menu(), Some(MenuItem::Translate));
+        page.stage = Stage::Foreign;
+        page.lang = "en".into();
+        assert_eq!(page.menu(), Some(MenuItem::Translate));
+        page.begin(2, "ru");
+        assert_eq!(page.menu(), Some(MenuItem::Original));
+        page.stage = Stage::Done;
+        assert_eq!(page.menu(), Some(MenuItem::Original));
+        // Уже на языке перевода — пункта нет.
+        page.stop(3, Stage::Native);
+        page.lang = "ru".into();
+        assert_eq!(page.menu(), None);
+        // Язык так и не определили — пусть человек решит сам.
+        page.lang.clear();
+        assert_eq!(page.menu(), Some(MenuItem::Translate));
+        // PDF или картинка: переводить нечего.
+        page.media = true;
+        assert_eq!(page.menu(), None);
+
+        assert!(can_translate("https://en.wikipedia.org/wiki/Rust"));
+        assert!(can_translate("http://127.0.0.1:8000/a.html"));
+        assert!(can_translate("file:///C:/docs/readme.html"));
+        for url in [
+            "axiom://newtab",
+            "axiom://settings",
+            "view-source:https://example.com/",
+            "chrome-extension://abcdefghijklmnop/options.html",
+            "about:blank",
+            "data:text/html,hi",
+            "",
+        ] {
+            assert!(!can_translate(url), "{url}");
+        }
     }
 
     #[test]

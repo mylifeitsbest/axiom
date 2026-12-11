@@ -485,6 +485,7 @@ impl App {
             },
             UserEvent::Imported(browser, result) => self.finish_import(browser, result),
             UserEvent::Translate(event) => self.on_translate(event),
+            UserEvent::PageMenu(id, item) => self.on_page_menu(id, item),
             UserEvent::ShowFallback => {
                 for win in self.wins.iter().map(|w| w.id).collect::<Vec<_>>() {
                     self.enter(win);

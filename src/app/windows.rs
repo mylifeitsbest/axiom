@@ -176,6 +176,7 @@ impl App {
             | UserEvent::MiniEnded(id)
             | UserEvent::PopupClosed(id)
             | UserEvent::PermissionPageLeft(id)
+            | UserEvent::PageMenu(id, _)
             | UserEvent::TabLoad { id, .. }
             | UserEvent::TabAudio { id, .. }
             | UserEvent::TabMedia { id, .. }

@@ -280,6 +280,7 @@ fn finish_tab(webview: &WebView, events: &EventLoopProxy<UserEvent>, spec: TabSp
     super::popups::install(webview);
     super::external::install(webview, id, events.clone());
     super::permissions::install(webview, id, events.clone());
+    super::page_menu::install(webview, id, events.clone());
     super::tracking::install(webview, id, events.clone());
     super::fullscreen::install(webview, super::fullscreen::Owner::Tab(id), events.clone());
     downloads::install(webview, Some(id), events.clone());

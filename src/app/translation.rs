@@ -8,7 +8,7 @@ use super::App;
 use crate::{
     events::UserEvent,
     ipc::ToUi,
-    tabs::{TabId, script},
+    tabs::{TabId, page_menu, script},
     translate::{
         self, Batch, Event, MAX_ERRORS, MAX_GLOBAL_PER_MINUTE, MAX_PROBES, MAX_RESUMES_PER_MINUTE,
         MAX_RUNNING, Page, Prefs, Probe, Stage, View, google::Output, lang,
@@ -27,6 +27,19 @@ impl App {
     pub(super) fn translate_original(&mut self) {
         if let Some(id) = self.active() {
             self.revert_page(id, Stage::Foreign);
+        }
+    }
+
+    /// Пункт меню правого щелчка по странице: «Перевести страницу» или «Показать
+    /// оригинал» — как кнопка 文A и «Показать оригинал» в её окошке, только для
+    /// той вкладки, где щёлкнули. Пока меню было открыто, страница могла
+    /// перевестись сама или вернуться к оригиналу: тогда делать нечего.
+    pub(super) fn on_page_menu(&mut self, id: TabId, item: page_menu::Item) {
+        let translating = self.translate.pages.get(&id).is_some_and(Page::translating);
+        match item {
+            page_menu::Item::Translate if !translating => self.start_translate(id),
+            page_menu::Item::Original if translating => self.revert_page(id, Stage::Foreign),
+            _ => {}
         }
     }
 
@@ -75,6 +88,7 @@ impl App {
         self.translate
             .pages
             .retain(|tab, _| tabs.get(*tab).is_some());
+        page_menu::retain(|tab| tabs.get(tab).is_some());
         let page = self
             .translate
             .pages
@@ -176,6 +190,13 @@ impl App {
         let Some(page) = self.translate.current(id, epoch) else {
             return;
         };
+        if probe.media {
+            // PDF, картинка или видео во вкладке: ни кнопки, ни пункта в меню.
+            page.media = true;
+            page.stage = Stage::Native;
+            self.push_translate(id);
+            return;
+        }
         let Some(found) = lang::detect(&probe.lang, &probe.text) else {
             // Сайт ещё рисует себя скриптом: спросим чуть позже.
             if page.probes < MAX_PROBES {
@@ -424,10 +445,16 @@ impl App {
         }
     }
 
+    /// Состояние перевода — кнопке 文A в интерфейсе и меню правого щелчка по странице.
     fn push_translate(&self, id: TabId) {
         let Some(page) = self.translate.pages.get(&id) else {
             return;
         };
+        let web = self
+            .tabs
+            .get(id)
+            .is_some_and(|t| translate::can_translate(&t.url));
+        page_menu::set(id, page.menu().filter(|_| web));
         let prefs = &self.settings.translate;
         let to = if page.translating() {
             &page.to

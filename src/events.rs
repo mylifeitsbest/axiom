@@ -136,6 +136,16 @@ pub enum UserEvent {
     Waking(TabId, crate::tabs::waking::Event),
     /// Ссылка на приложение (`mailto:`, `tg:`…): запрос страницы или итог запуска.
     AppLink(crate::tabs::external::Event),
+    /// Локальный менеджер паролей: ответ фонового хранилища или итог вставки.
+    Passwords(crate::app::passwords::Event),
+    /// Отправленная форма входа (односторонний канал страницы, секреты в Debug скрыты).
+    PasswordSubmit(crate::tabs::passwords::Submission),
+    PasswordField {
+        tab: TabId,
+        origin: String,
+        x: f64,
+        y: f64,
+    },
     /// Сайт просит микрофон, камеру, место, уведомления…: решить или спросить.
     Permission(crate::tabs::permissions::Request),
     /// Панель ИИ ушла на другую страницу: её запросы разрешений устарели.

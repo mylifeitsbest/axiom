@@ -4,6 +4,7 @@ pub mod app_links;
 pub mod bookmarks;
 pub mod history;
 pub mod import;
+pub mod passwords;
 pub mod permissions;
 pub mod pinned;
 pub mod session;

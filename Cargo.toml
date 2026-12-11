@@ -13,10 +13,14 @@ publish = false
 # RuAdList, сетевые и косметические. Без встроенного списка публичных суффиксов
 # (он весит 0,8 МБ): домен сайта считает src/adblock/domain.rs.
 adblock = { version = "0.13.6", default-features = false, features = ["full-regex-handling"] }
+# Локальный менеджер паролей: AES-256-GCM и Argon2id, без сетевого хранилища.
+aes-gcm = "0.10"
+argon2 = "0.5"
 anyhow = "1.0.105"
 directories = "6.0.0"
 # Встроенные списки фильтров сжаты build.rs: распаковка при запуске.
 miniz_oxide = "0.9.1"
+rand = "0.9"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.157"
@@ -27,13 +31,15 @@ thiserror = "2.0.21"
 url = "2.5.9"
 # devtools: F12 и Ctrl+Shift+I открывают инструменты разработчика и в release-сборке.
 wry = { version = "0.57.3", features = ["devtools"] }
+zeroize = { version = "1", features = ["derive"] }
+csv = "1"
+tempfile = "3.27.0"
 
 [target.'cfg(windows)'.dependencies]
 base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }
 prost = { version = "0.14.6", default-features = false, features = ["derive", "std"] }
 ring = { version = "0.17.14", default-features = false, features = ["alloc"] }
 spki = { version = "0.8.1", default-features = false }
-tempfile = "3.27.0"
 # Та же версия, что использует wry: нужна для перехвата горячих клавиш внутри страниц.
 webview2-com = "0.39"
 # Поток в памяти для снимка страницы (CapturePreview); те же версия и возможности, что у wry.
@@ -73,6 +79,8 @@ gtk = "0.18"
 webkit2gtk = "2.0"
 # Уже есть среди зависимостей (tao, wry): труба журнала в терминал и обработчик вылетов.
 libc = "0.2.191"
+# Односторонние сообщения формы входа в менеджер паролей (src/tabs/passwords.rs).
+javascriptcore-rs = "1.1"
 
 [build-dependencies]
 # Сжатие встроенных списков фильтров (assets/adblock).

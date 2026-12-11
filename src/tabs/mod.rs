@@ -10,6 +10,7 @@ pub mod local_net;
 pub mod media;
 pub mod mini;
 pub mod omnibox;
+pub mod passwords;
 pub mod permissions;
 pub mod popups;
 pub mod script;

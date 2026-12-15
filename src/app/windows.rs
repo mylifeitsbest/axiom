@@ -362,6 +362,11 @@ impl App {
         };
         #[cfg(not(windows))]
         let ui = build_ui(&window, &mut self.context, &self.events, look, id, private)?;
+        // Интерфейс нового окна — так же, как первого (см. `App::new`).
+        #[cfg(target_os = "linux")]
+        if self.settings.ui_cpu {
+            tab_webview::render_on_cpu(&ui);
+        }
         crate::tabs::identity::install_ui(&ui);
         crate::tabs::identity::apply_ui(&ui);
         // Первое окно инкогнито открывает и его окружение.

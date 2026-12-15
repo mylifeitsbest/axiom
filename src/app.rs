@@ -338,6 +338,11 @@ impl App {
         let extension_host = extensions::build_host(&window, &mut context, ui_look)?;
         #[cfg(not(windows))]
         let ui = build_ui(&window, &mut context, &events, ui_look, FIRST_WIN, false)?;
+        #[cfg(target_os = "linux")]
+        if settings.ui_cpu {
+            tab_webview::render_on_cpu(&ui);
+            eprintln!("интерфейс рисует процессор (настройка «Интерфейс без видеокарты»)");
+        }
         // Linux: прокси — на окружение WebKitGTK, общее для интерфейса и вкладок.
         #[cfg(target_os = "linux")]
         crate::net::apply_to(&ui);
@@ -1292,7 +1297,8 @@ impl App {
         // остаются на экране, меняется только активная). Вторую половину прежней пары
         // спрячет `apply_layout`.
         let side = self.tabs.partner(id);
-        if let Some(prev) = self.active().filter(|&p| p != id)
+        let prev = self.active().filter(|&p| p != id);
+        if let Some(prev) = prev
             && let Some(tab) = self.tabs.get_mut(prev)
         {
             tab.last_active = Instant::now();
@@ -1341,6 +1347,10 @@ impl App {
         self.ai_follow_tab();
         // На вкладке настроек панель ИИ спрятана, при уходе с неё — снова на месте.
         self.apply_layout();
+        // Прежняя ушла с экрана — в экономный режим памяти (пару сверяет `apply_layout`).
+        if let Some(prev) = prev {
+            self.sync_memory_level(prev);
+        }
         // Вырезы под окнами интерфейса — только у страницы на экране.
         self.sync_holes();
         if self.win().fullscreen.is_on() {
@@ -1419,6 +1429,11 @@ impl App {
             tab.zoom = zoom;
             // Звук прежней страницы до усыпления к новой не относится.
             tab.sound = Default::default();
+        }
+        // Проснулась в фоне («не усыплять» при запуске, ссылка в фоновую вкладку) —
+        // сразу в экономном режиме, как вкладка, с которой ушли (см. `activate`).
+        if !shown {
+            self.sync_memory_level(id);
         }
         if waking {
             self.begin_waking(id);
@@ -2561,6 +2576,7 @@ impl App {
         {
             let _ = webview.set_visible(visible && tab.page_visible());
         }
+        let on_screen: Vec<TabId> = places.iter().map(|&(id, _)| id).collect();
         for (id, place) in places {
             if let Some(tab) = self.tabs.get(id)
                 && let Some(webview) = &tab.webview
@@ -2568,6 +2584,11 @@ impl App {
                 tab_webview::set_bounds(webview, place);
                 let _ = webview.set_visible(visible && tab.page_visible());
             }
+        }
+        // Экономный режим памяти — по тому, что теперь на экране: пару могли собрать
+        // или разъединить и без переключения вкладки.
+        for id in old.into_iter().chain(on_screen) {
+            self.sync_memory_level(id);
         }
         // Панель ИИ — только в своём окне.
         if self.ai_win == win.id {

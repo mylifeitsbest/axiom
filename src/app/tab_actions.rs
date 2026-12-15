@@ -251,7 +251,10 @@ impl App {
             return;
         };
         match tab.sound.heard(playing, Instant::now()) {
-            Heard::Lit => self.push_state(),
+            Heard::Lit => {
+                self.sync_memory_level(id);
+                self.push_state();
+            }
             // Значок гаснет, только если тишина продлится (паузы в видео, см. `tabs::sound`).
             Heard::Quiet => {
                 let events = self.events.clone();
@@ -276,8 +279,25 @@ impl App {
             return;
         };
         if tab.sound.settle(Instant::now()) {
+            self.sync_memory_level(id);
             self.push_state();
         }
+    }
+
+    /// Вкладка не на экране отдаёт память (экономный режим WebView2, см.
+    /// `tab_webview::set_background`), на экране — снова обычный. Звучащая — тоже
+    /// обычный: память экономной вкладки система может выгрузить на диск, и музыка
+    /// или стрим в фоне заикались бы.
+    pub(super) fn sync_memory_level(&self, id: TabId) {
+        let Some(tab) = self.tabs.get(id) else {
+            return;
+        };
+        let Some(webview) = &tab.webview else {
+            return;
+        };
+        // На экране: активная, вторая половина её пары или видео в островке.
+        let shown = self.tabs.is_shown(id) || self.mini.as_ref().is_some_and(|s| s.id == id);
+        tab_webview::set_background(webview, !shown && !tab.sound.on());
     }
 
     // ---------- островок: что играет и кнопки (tabs::media) ----------
@@ -417,6 +437,7 @@ impl App {
         };
         self.place_mini();
         if let Some(webview) = self.tabs.get(id).and_then(|t| t.webview.as_ref()) {
+            tab_webview::set_background(webview, false);
             let _ = webview.set_visible(true);
             tab_webview::raise(webview);
         }
@@ -592,6 +613,7 @@ impl App {
                 tab_webview::set_bounds(webview, rect);
             }
         }
+        self.sync_memory_level(id);
         let win = self.tabs.win_of(id).unwrap_or(self.cur);
         self.send_to(
             win,

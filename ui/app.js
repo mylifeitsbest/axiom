@@ -958,10 +958,13 @@
       el.classList.toggle('grp', !!g);
       if (g) { el.dataset.g = g.id; el.dataset.gc = g.color; } else { delete el.dataset.g; delete el.dataset.gc; }
     };
+    // Обработчики снимаются те же, что повешены ниже (`done`): иначе каждое нажатие
+    // оставляло бы их на вкладке навсегда, и следующие щелчки повторяли бы все прежние
+    // команды — `activate_tab`, `toggle_mute`, `move_tab` со старой группой.
     const up = (ev) => {
       el.removeEventListener('pointermove', move);
-      el.removeEventListener('pointerup', up);
-      el.removeEventListener('pointercancel', up);
+      el.removeEventListener('pointerup', done);
+      el.removeEventListener('pointercancel', done);
       el.classList.toggle('torn', false);
       if (dragging && torn && ev.type === 'pointerup') {
         el.classList.toggle('drag', false);

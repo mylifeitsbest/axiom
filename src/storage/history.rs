@@ -369,7 +369,9 @@ impl History {
         by_text.into_values().collect()
     }
 
-    /// Самые посещаемые сайты (по домену) для новой вкладки.
+    /// Самые посещаемые сайты (по домену) для новой вкладки. Плитка ведёт
+    /// на самую посещаемую страницу сайта, а не на главную: у панели, которая
+    /// открывается только по адресу с ключом, главная — «not found».
     pub fn top_sites(&self, limit: usize) -> Vec<Site> {
         if let Some((cached_limit, sites)) = self.top_cache.borrow().as_ref()
             && *cached_limit == limit
@@ -382,7 +384,15 @@ impl History {
     }
 
     fn compute_top_sites(&self, limit: usize) -> Vec<Site> {
-        let mut by_host: HashMap<String, (u32, String)> = HashMap::new();
+        /// Сайт на плитке: все его посещения и страница, куда ведёт плитка.
+        struct Slot<'a> {
+            visits: u32,
+            page: &'a Entry,
+            /// Адрес плитки: у главной — без косой черты, как у закреплённых.
+            url: String,
+            root: bool,
+        }
+        let mut by_host: HashMap<String, Slot<'_>> = HashMap::new();
         for e in self.entries.iter().filter(|e| !is_search_page(&e.url)) {
             let Ok(url) = Url::parse(&e.url) else {
                 continue;
@@ -393,21 +403,39 @@ impl History {
             if self.hidden.contains(&host) {
                 continue;
             }
-            let slot = by_host
-                .entry(host)
-                .or_insert_with(|| (0, url.origin().ascii_serialization()));
-            slot.0 = slot.0.saturating_add(e.visits);
+            let root = url.path() == "/" && url.query().is_none() && url.fragment().is_none();
+            let page_url = || {
+                if root {
+                    url.origin().ascii_serialization()
+                } else {
+                    e.url.clone()
+                }
+            };
+            let slot = by_host.entry(host).or_insert_with(|| Slot {
+                visits: 0,
+                page: e,
+                url: page_url(),
+                root,
+            });
+            slot.visits = slot.visits.saturating_add(e.visits);
+            // Чаще открытая страница; поровну — главная, потом открытая позже.
+            // Совсем поровну остаётся первая: порядок истории не прыгает.
+            if (e.visits, root, e.last) > (slot.page.visits, slot.root, slot.page.last) {
+                slot.page = e;
+                slot.url = page_url();
+                slot.root = root;
+            }
         }
-        let mut sites: Vec<(String, (u32, String))> = by_host.into_iter().collect();
+        let mut sites: Vec<(String, Slot<'_>)> = by_host.into_iter().collect();
         // При равном числе посещений — по имени: порядок HashMap случайный,
         // и плитки перемешивались бы при каждом обновлении.
-        sites.sort_by(|a, b| b.1.0.cmp(&a.1.0).then_with(|| a.0.cmp(&b.0)));
+        sites.sort_by(|a, b| b.1.visits.cmp(&a.1.visits).then_with(|| a.0.cmp(&b.0)));
         sites
             .into_iter()
             .take(limit)
-            .map(|(host, (_, url))| Site {
+            .map(|(host, slot)| Site {
                 title: host.trim_start_matches("www.").to_string(),
-                url,
+                url: slot.url,
                 pinned: false,
             })
             .collect()
@@ -467,8 +495,9 @@ mod tests {
         assert!(h.search("wry github", 10).len() == 1);
         assert!(h.search("   ", 10).is_empty());
 
+        // Плитка github.com ведёт на страницу, которую открывали дважды.
         let top = h.top_sites(5);
-        assert_eq!(top[0].url, "https://github.com");
+        assert_eq!(top[0].url, "https://github.com/tauri-apps/wry");
     }
 
     #[test]
@@ -612,7 +641,8 @@ mod tests {
             ("https://github.com/a", "a", 10),
             ("https://github.com/b", "b", 20),
         ]);
-        assert_eq!(h.top_sites(8)[0].url, "https://github.com");
+        // Обе страницы открывали по разу — плитка ведёт на открытую позже.
+        assert_eq!(h.top_sites(8)[0].url, "https://github.com/b");
         assert!(h.remove("https://github.com/a"));
         assert!(!h.remove("https://github.com/a"));
         assert_eq!(urls(&h.page("", 0, 10)), ["https://github.com/b"]);
@@ -704,7 +734,7 @@ mod tests {
         h.record("https://github.com/a", "a");
         h.record("https://github.com/b", "b");
         h.record("https://docs.rs/", "docs");
-        assert_eq!(h.top_sites(8)[0].url, "https://github.com");
+        assert_eq!(h.top_sites(8)[0].title, "github.com");
 
         // Крестик на плитке: домен пропадает с плиток, следующий сайт встаёт на его место.
         assert!(h.set_hidden("https://GitHub.com", true));
@@ -716,7 +746,47 @@ mod tests {
 
         // «Вернуть».
         assert!(h.set_hidden("https://github.com", false));
-        assert_eq!(h.top_sites(8)[0].url, "https://github.com");
+        assert_eq!(h.top_sites(8)[0].title, "github.com");
         assert!(!h.set_hidden("not a url", true));
+    }
+
+    #[test]
+    fn tile_opens_the_page_people_visit() {
+        let mut h = History::default();
+        // Панель открывается только по адресу с ключом, главная сайта — «not found».
+        for _ in 0..5 {
+            h.record("https://stats.example/d/key", "Статистика");
+        }
+        h.record("https://stats.example/d/key/r/1", "Отчёт");
+        h.record("https://stats.example/", "not found");
+        // Главную открывают чаще отдельных статей — плитка ведёт на главную.
+        for _ in 0..3 {
+            h.record("https://news.example/", "Новости");
+        }
+        h.record("https://news.example/a", "Статья");
+        h.record("https://news.example/b", "Статья");
+        // Поровну с другой страницей — тоже главная.
+        h.record("https://docs.example/guide", "Руководство");
+        h.record("https://docs.example/", "Документация");
+        // Адрес с # — своя страница веб-приложения, а не главная.
+        h.record("https://app.example/#/inbox", "Входящие");
+        h.record("https://app.example/#/inbox", "Входящие");
+        h.record("https://app.example/", "Почта");
+
+        let top = h.top_sites(8);
+        let url = |site: &str| top.iter().find(|s| s.title == site).map(|s| s.url.as_str());
+        assert_eq!(url("stats.example"), Some("https://stats.example/d/key"));
+        assert_eq!(url("news.example"), Some("https://news.example"));
+        assert_eq!(url("docs.example"), Some("https://docs.example"));
+        assert_eq!(url("app.example"), Some("https://app.example/#/inbox"));
+        // Порядок плиток — по всем посещениям сайта, как и раньше.
+        assert_eq!(top[0].title, "stats.example");
+
+        // Поровну и не главная — та, что открыта позже.
+        let h = with(&[
+            ("https://git.example/b", "b", 20),
+            ("https://git.example/a", "a", 10),
+        ]);
+        assert_eq!(h.top_sites(8)[0].url, "https://git.example/b");
     }
 }

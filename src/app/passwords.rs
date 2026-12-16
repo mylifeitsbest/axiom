@@ -42,6 +42,11 @@ const MAX_OFFERS: usize = 8;
 const OFFER_GAP: Duration = Duration::from_secs(2);
 /// Не чаще одного окошка выбора записи с вкладки за это время.
 const FIELD_GAP: Duration = Duration::from_secs(1);
+/// После «Не сейчас» сайт на той же вкладке молчит: в первый раз недолго (человек мог
+/// отказаться от неверного пароля и сразу войти с верным), с каждым отказом подряд
+/// вдвое дольше, но не дольше [`DISMISS_QUIET_MAX`].
+const DISMISS_QUIET: Duration = Duration::from_secs(10);
+const DISMISS_QUIET_MAX: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct Snapshot {
@@ -239,6 +244,21 @@ pub(crate) enum Event {
     },
 }
 
+/// Сколько раз подряд на вкладке отказались сохранять пароль этого сайта.
+struct Muted {
+    origin: String,
+    at: Instant,
+    times: u32,
+}
+
+impl Muted {
+    fn quiet(&self) -> Duration {
+        DISMISS_QUIET
+            .saturating_mul(1 << self.times.saturating_sub(1).min(8))
+            .min(DISMISS_QUIET_MAX)
+    }
+}
+
 pub(super) struct Manager {
     tx: Sender<Command>,
     worker: Option<JoinHandle<()>>,
@@ -249,6 +269,8 @@ pub(super) struct Manager {
     /// Когда вкладка в последний раз прислала форму и щелчок по полю.
     last_offer: HashMap<TabId, Instant>,
     last_field: HashMap<TabId, Instant>,
+    /// «Не сейчас»: этот сайт на этой вкладке какое-то время не предлагает сохранить.
+    muted: HashMap<TabId, Muted>,
 }
 
 impl Manager {
@@ -268,6 +290,7 @@ impl Manager {
             next_offer: 1,
             last_offer: HashMap::new(),
             last_field: HashMap::new(),
+            muted: HashMap::new(),
         }
     }
 
@@ -285,6 +308,11 @@ impl Manager {
             .get(&submission.tab)
             .is_some_and(|at| now.duration_since(*at) < OFFER_GAP)
         {
+            return None;
+        }
+        if self.muted.get(&submission.tab).is_some_and(|muted| {
+            muted.origin == submission.origin && now.duration_since(muted.at) < muted.quiet()
+        }) {
             return None;
         }
         // На экране уже предложение этой вкладки: другое его не заменит. Тот же сайт и
@@ -319,6 +347,32 @@ impl Manager {
             at: now,
             existing: Existing::Unknown,
         })
+    }
+
+    /// «Не сейчас»: предложение забыто, а сайт этой вкладки какое-то время не
+    /// предлагает сохранить снова — иначе страница, отправляя форму раз за разом,
+    /// показывала бы окошко сразу после каждого отказа.
+    fn dismiss(&mut self, id: u64) {
+        let Some(offer) = self.offers.remove(&id) else {
+            return;
+        };
+        let now = Instant::now();
+        let times = self
+            .muted
+            .get(&offer.tab)
+            .filter(|muted| {
+                muted.origin == offer.draft.origin
+                    && now.duration_since(muted.at) < muted.quiet() + DISMISS_QUIET_MAX
+            })
+            .map_or(1, |muted| muted.times.saturating_add(1));
+        self.muted.insert(
+            offer.tab,
+            Muted {
+                origin: offer.draft.origin.clone(),
+                at: now,
+                times,
+            },
+        );
     }
 
     /// Предложение вкладки, которое сейчас на экране.
@@ -358,6 +412,7 @@ impl Manager {
     /// Вкладка закрылась: её предложение больше не нужно.
     fn forget_tab(&mut self, tab: TabId) -> Vec<u64> {
         self.last_offer.remove(&tab);
+        self.muted.remove(&tab);
         self.last_field.remove(&tab);
         let ids: Vec<u64> = self
             .offers
@@ -1094,7 +1149,7 @@ impl App {
     }
 
     pub(super) fn password_offer_dismiss(&mut self, id: u64) {
-        self.passwords.offers.remove(&id);
+        self.passwords.dismiss(id);
     }
 
     pub(super) fn password_fill_panel(&mut self, tab: TabId) {
@@ -1227,6 +1282,7 @@ mod tests {
             next_offer: 1,
             last_offer: HashMap::new(),
             last_field: HashMap::new(),
+            muted: HashMap::new(),
         }
     }
 
@@ -1280,6 +1336,31 @@ mod tests {
         // Закрыли вкладку — предложения больше нет.
         assert_eq!(m.forget_tab(1), vec![id]);
         assert!(m.offers.is_empty() && m.last_offer.is_empty());
+    }
+
+    #[test]
+    fn dismissed_site_stays_quiet_on_its_tab() {
+        let mut m = manager();
+        let shown = m.submit(&form(1, "alice", "a")).unwrap();
+        let id = shown.id;
+        m.show(shown);
+        m.dismiss(id);
+        assert!(m.offers.is_empty());
+        m.last_offer.clear();
+        // Тот же сайт на той же вкладке молчит; другая вкладка — своё предложение.
+        assert!(m.submit(&form(1, "bob", "b")).is_none());
+        assert!(m.submit(&form(2, "bob", "b")).is_some());
+        m.last_offer.clear();
+        m.muted.get_mut(&1).unwrap().at = Instant::now() - DISMISS_QUIET;
+        let again = m.submit(&form(1, "bob", "b")).unwrap();
+        // Отказались ещё раз — пауза вдвое дольше, и так до пяти минут.
+        let id = again.id;
+        m.show(again);
+        m.dismiss(id);
+        assert_eq!(m.muted[&1].times, 2);
+        assert_eq!(m.muted[&1].quiet(), DISMISS_QUIET * 2);
+        m.muted.get_mut(&1).unwrap().times = 30;
+        assert_eq!(m.muted[&1].quiet(), DISMISS_QUIET_MAX);
     }
 
     #[test]

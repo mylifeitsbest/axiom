@@ -202,6 +202,8 @@ impl Popup {
                 let _ = ipc_events.send_event(UserEvent::Extensions(Event::Popup(change)));
             });
         let webview = webview::build_child(webview::styled(builder, look), window)?;
+        // Свой размер окошко меряет в CSS-пикселях, а ставится в пикселях окна (#166).
+        webview::pin_scale(&webview, window.scale_factor());
         local_net::install(&webview);
         popups::install(&webview);
 

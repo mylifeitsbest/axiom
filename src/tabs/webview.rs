@@ -555,7 +555,83 @@ fn incognito_tab(builder: WebViewBuilder<'_>) -> Result<WebViewBuilder<'_>> {
 /// Дочерний webview поверх окна. На Windows и macOS — нативный child.
 #[cfg(not(target_os = "linux"))]
 pub fn build_child(builder: WebViewBuilder<'_>, window: &Window) -> wry::Result<WebView> {
-    builder.build_as_child(window)
+    let webview = builder.build_as_child(window)?;
+    #[cfg(windows)]
+    text_scale_test(&webview);
+    Ok(webview)
+}
+
+/// Масштаб отрисовки webview — ровно масштаб экрана окна (`scale`), без «Размера
+/// текста» из специальных возможностей Windows. WebView2 сам умножает масштаб экрана
+/// на размер текста, и при 120 % CSS-пиксель интерфейса становился в 1,2 раза крупнее
+/// пикселя окна: страница, панель ИИ и окошко расширения, поставленные по раскладке
+/// интерфейса, выходили в 1,2 раза меньше своего места и наезжали на закладки (#166).
+/// За масштабом экрана WebView2 после этого не следит — при переезде окна на монитор
+/// с другим масштабом его снова задаёт `App::on_resize`.
+#[cfg(windows)]
+pub fn pin_scale(webview: &WebView, scale: f64) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller3;
+    use windows_core::Interface;
+    use wry::WebViewExtWindows;
+    if !(scale.is_finite() && scale > 0.0) {
+        return;
+    }
+    let Ok(controller) = webview.controller().cast::<ICoreWebView2Controller3>() else {
+        return;
+    };
+    // SAFETY: контроллер принадлежит живому webview, указатели — на локальные переменные.
+    unsafe {
+        // Иначе размер текста, сменённый при открытом Axiom, вернул бы ошибку.
+        let mut detect = windows_core::BOOL(0);
+        if controller
+            .ShouldDetectMonitorScaleChanges(&mut detect)
+            .is_err()
+            || detect.as_bool()
+        {
+            let _ = controller.SetShouldDetectMonitorScaleChanges(false);
+        }
+        let mut now = 0.0;
+        if controller.RasterizationScale(&mut now).is_ok() && now == scale {
+            return;
+        }
+        if let Err(err) = controller.SetRasterizationScale(scale) {
+            eprintln!("масштаб отрисовки {scale} не задан: {err}");
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn pin_scale(_webview: &WebView, _scale: f64) {}
+
+/// Тест #166 без смены настроек Windows: отладочная сборка с `AXIOM_TEXT_SCALE=1.2`
+/// рисует каждый новый webview так, как WebView2 при «Размере текста» 120 % — масштаб
+/// отрисовки умножен на 1,2.
+#[cfg(windows)]
+fn text_scale_test(webview: &WebView) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller3;
+    use windows_core::Interface;
+    use wry::WebViewExtWindows;
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let Some(text) = std::env::var("AXIOM_TEXT_SCALE")
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok())
+        .filter(|v| (0.5..=3.0).contains(v))
+    else {
+        return;
+    };
+    let Ok(controller) = webview.controller().cast::<ICoreWebView2Controller3>() else {
+        return;
+    };
+    // SAFETY: контроллер принадлежит живому webview, указатель — на локальную переменную.
+    unsafe {
+        let mut scale = 0.0;
+        if controller.RasterizationScale(&mut scale).is_ok() {
+            let _ = controller.SetShouldDetectMonitorScaleChanges(false);
+            let _ = controller.SetRasterizationScale(scale * text);
+        }
+    }
 }
 
 /// На Linux все webview окна живут в одном `gtk::Fixed`: так работают и X11, и Wayland.

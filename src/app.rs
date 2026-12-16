@@ -2840,6 +2840,8 @@ impl App {
             self.close_extension_popup();
         }
         let win = self.win();
+        // Окно могло переехать на монитор с другим масштабом.
+        tab_webview::pin_scale(&win.ui, win.window.scale_factor());
         tab_webview::fill_window(&win.ui, full_bounds(&win.window));
         // Окно разворачивается на монитор не сразу, а размер монитора может смениться.
         if win.fullscreen.is_on() {
@@ -3611,6 +3613,8 @@ fn build_ui(
     // зарегистрированный — интерфейс создаётся раньше вкладок.
     let builder = downloads::attach(builder, events, false);
     let ui = tab_webview::build_child(builder, window).context("не удалось создать интерфейс")?;
+    // Раскладку интерфейс шлёт в своих CSS-пикселях — они должны быть пикселями окна.
+    tab_webview::pin_scale(&ui, window.scale_factor());
     crate::reports::watch(&ui, crate::reports::Source::Ui);
     tab_webview::fill_window(&ui, full_bounds(window));
     Ok(ui)

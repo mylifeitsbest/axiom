@@ -338,15 +338,33 @@ pub enum UiCmd {
     PasswordLock {
         request: u64,
     },
-    PasswordCsv {
+    /// Импорт в контейнер: `source` — `csv` (файл, выбранный в системном окне),
+    /// `axiom` (пароли прежних версий) или браузер (`chrome`, `edge`…).
+    PasswordImport {
         request: u64,
         container: String,
-        path: String,
-        export: bool,
+        source: String,
+    },
+    /// Экспорт в CSV, куда человек выберет в системном окне: один контейнер или все
+    /// (`None`).
+    PasswordExport {
+        request: u64,
+        #[serde(default)]
+        container: Option<String>,
         /// Мастер-пароль ещё раз: без него экспорт не выполняется.
         #[serde(default)]
         master: Secret,
     },
+    /// Показать в папке файл последнего экспорта.
+    PasswordExportShow,
+    /// Удалить файл CSV, из которого только что перенесены пароли: в нём они открыты.
+    PasswordImportDelete,
+    /// Откуда можно перенести пароли: браузеры и прежние версии Axiom.
+    PasswordSources {
+        request: u64,
+    },
+    /// Убрать пароли, которые сохранял сам движок прежних версий Axiom (после переноса).
+    PasswordEngineClear,
     PasswordContainerCreate {
         request: u64,
         name: String,
@@ -755,11 +773,6 @@ pub enum UiCmd {
     DownloadsFolderPick,
     /// «Как в системе»: загрузки снова в системную папку «Загрузки».
     DownloadsFolderReset,
-    /// «Выбрать файл» у переноса паролей: системное окно выбора CSV — открыть
-    /// (импорт) или сохранить (`export`). Путь приходит в `ToUi::CsvPicked`.
-    PickCsv {
-        export: bool,
-    },
     /// «Все загрузки»: открыть вкладку загрузок (или перейти на неё).
     OpenDownloads,
     /// Страница загрузок на экране: прислать список заново — файлы могли удалить
@@ -1132,7 +1145,9 @@ fn validate(cmd: &UiCmd) -> Result<(), IpcError> {
             short(confirmation.expose(), 1024, "master")?;
         }
         UiCmd::PasswordLock { request }
-        | UiCmd::PasswordCsv { request, .. }
+        | UiCmd::PasswordImport { request, .. }
+        | UiCmd::PasswordExport { request, .. }
+        | UiCmd::PasswordSources { request }
         | UiCmd::PasswordContainerDelete { request, .. }
         | UiCmd::PasswordContainerCreate { request, .. }
         | UiCmd::PasswordContainerRename { request, .. }
@@ -1150,14 +1165,18 @@ fn validate(cmd: &UiCmd) -> Result<(), IpcError> {
             short(name, 80, "container_name")?;
         }
         UiCmd::PasswordContainerDelete { id, .. } => short(id, 32, "password_id")?,
-        UiCmd::PasswordCsv {
-            container,
-            path,
-            master,
-            ..
+        UiCmd::PasswordImport {
+            container, source, ..
         } => {
             short(container, 32, "password_id")?;
-            short(path, 4096, "path")?;
+            short(source, 16, "password_source")?;
+        }
+        UiCmd::PasswordExport {
+            container, master, ..
+        } => {
+            if let Some(container) = container {
+                short(container, 32, "password_id")?;
+            }
             short(master.expose(), 1024, "master")?;
         }
         UiCmd::PasswordSave { draft, .. } => {
@@ -1689,6 +1708,11 @@ pub enum ToUi<'a> {
         entries: Vec<crate::storage::passwords::EntrySummary>,
         error: Option<String>,
     },
+    /// Откуда можно перенести пароли (ответ на `password_sources`).
+    PasswordSources {
+        request: u64,
+        sources: Vec<crate::storage::passwords::browsers::SourceInfo>,
+    },
     /// Записи для страницы истории: ответ на `history` с теми же `q` и `offset`.
     History {
         q: &'a str,
@@ -1710,11 +1734,6 @@ pub enum ToUi<'a> {
     #[cfg(windows)]
     ExtensionPopup {
         id: Option<&'a str>,
-    },
-    /// Файл CSV для переноса паролей выбран в системном окне (`UiCmd::PickCsv`).
-    CsvPicked {
-        path: String,
-        export: bool,
     },
     #[cfg(windows)]
     ExtensionInstallState {
@@ -1770,7 +1789,7 @@ mod tests {
             r#"{"cmd":"password_unlock","request":1,"master":"hunter2 master","confirmation":"hunter2 master"}"#,
             r#"{"cmd":"password_fill_unlock","id":1,"master":"hunter2 master"}"#,
             r#"{"cmd":"password_offer_save","id":1,"master":"hunter2 master","confirmation":"hunter2 master"}"#,
-            r#"{"cmd":"password_csv","request":1,"container":"c","path":"/x.csv","export":true,"master":"hunter2 master"}"#,
+            r#"{"cmd":"password_export","request":1,"container":"c","master":"hunter2 master"}"#,
             r#"{"cmd":"password_save","request":1,"draft":{"id":null,"container":"c","origin":"https://a.example","username":"u","password":"hunter2 master","note":"hunter2 master"}}"#,
         ] {
             let Ok(cmd) = parse(raw) else {
@@ -1779,12 +1798,16 @@ mod tests {
             let shown = format!("{cmd:?}");
             assert!(!shown.contains("hunter2"), "{shown}");
         }
-        let Ok(UiCmd::PasswordCsv { master, .. }) = parse(
-            r#"{"cmd":"password_csv","request":1,"container":"c","path":"/x.csv","export":false}"#,
-        ) else {
-            panic!("импорт без мастер-пароля не разобран");
-        };
-        assert!(master.expose().is_empty());
+        // Источник импорта — короткое слово.
+        assert!(
+            parse(r#"{"cmd":"password_import","request":1,"container":"c","source":"chrome"}"#)
+                .is_ok()
+        );
+        let long = format!(
+            r#"{{"cmd":"password_import","request":1,"container":"c","source":"{}"}}"#,
+            "x".repeat(17)
+        );
+        assert!(parse(&long).is_err());
     }
 
     #[test]

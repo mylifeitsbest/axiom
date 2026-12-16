@@ -224,8 +224,10 @@ impl App {
             UserEvent::PasswordField { tab, .. } => Some(*tab),
             UserEvent::Passwords(event) => {
                 use crate::app::passwords::Event as Password;
-                match event {
-                    Password::State { win, .. } | Password::Record { win, .. } => {
+                match event.as_ref() {
+                    Password::State { win, .. }
+                    | Password::Record { win, .. }
+                    | Password::Sources { win, .. } => {
                         return self.known(*win);
                     }
                     Password::FillList { tab, .. }

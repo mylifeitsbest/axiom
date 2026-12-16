@@ -2445,6 +2445,7 @@
     password_offers_clear(m) { pw.onOffersClear(m); },
     password_fill_panel(m) { pw.onFillPanel(m); },
     password_field(m) { pw.onField(m); },
+    password_sources(m) { pw.onSources(m); },
     adblock(m) { ab.onState(m); },
     blocked(m) { ab.onBlocked(m); },
     zoom(m) { zm.onZoom(m); },

@@ -24,8 +24,18 @@ function createPasswords(ax) {
   let confirmTimer = 0;
   let offer = null;
   let fill = null;
-  // Итог последнего импорта или экспорта (строка под полем пути).
+  // Итог последнего импорта или экспорта.
   let csvResult = '';
+  // Откуда можно перенести пароли (браузеры и прежний Axiom) и чья подсказка открыта.
+  let sources = null;
+  let sourcesAsked = false;
+  let howto = '';
+  // «Оставить» у предложения убрать копии паролей из движка: до блокировки не показываем.
+  let engineKept = false;
+  // Показать в папке файл последнего экспорта.
+  let exported = false;
+  // Пароли только что перенесены из файла CSV: предложить удалить его.
+  let importedFile = false;
   // Пароль, показанный в форме записи, живёт в ней недолго.
   const REVEAL_MS = 30 * 1000;
   let revealTimer = 0;
@@ -52,12 +62,17 @@ function createPasswords(ax) {
             <span class="inline"><select id="pwContainer"></select><input type="text" id="pwContainerName" maxlength="80" placeholder="Название нового контейнера"><button class="btn" data-pw="container-add">Создать</button></span>
             <span class="inline"><button class="btn" data-pw="container-rename">Переименовать</button><button class="btn ghost danger" data-pw="container-delete">Удалить контейнер</button></span>
             <small class="pw-confirm" id="pwContainerConfirm" hidden>Нажмите удаление ещё раз: записи этого контейнера будут удалены безвозвратно.</small></div>
-          <div class="srow col" data-kw="перенос импорт экспорт csv google chrome edge opera brave firefox bitwarden"><label class="sl" for="pwCsvPath"><b>Перенос паролей выбранного контейнера</b><small>Полный путь к файлу CSV. Импорт понимает выгрузку Google, Chrome, Edge, Opera, Brave, Firefox и Bitwarden и не меняет уже сохранённые пароли. Для экспорта введите мастер-пароль ещё раз.</small></label>
-            <span class="inline"><input id="pwCsvPath" placeholder="Полный путь к файлу .csv" spellcheck="false"><button class="btn" data-pw="import">Импортировать</button></span>
-            <span class="inline"><input id="pwCsvMaster" type="password" maxlength="1024" autocomplete="off" placeholder="Мастер-пароль для экспорта"><button class="btn" data-pw="export">Экспортировать</button></span>
-            <small class="pw-warn">${icon('shield')}<span>В файле экспорта пароли не зашифрованы — удалите его после переноса. Не открывайте его в Excel и других таблицах: они могут выполнить формулы из полей.</span></small>
-            <small class="pw-result" id="pwCsvResult" role="status" hidden></small></div>
           <div class="srow" data-kw="поиск паролей сайты логины"><label class="sfind pw-find">${icon('search')}<input id="pwSearch" type="text" placeholder="Сайт или логин" spellcheck="false"></label></div>
+        </div>
+        <div class="pw-engine" id="pwEngine" hidden></div>
+        <div class="card pw-move" id="pwMove">
+          <div class="srow col" data-kw="перенос перенести импорт из браузера csv google chrome edge яндекс opera brave vivaldi firefox bitwarden файл"><span class="sl"><b>Перенести пароли из другого браузера</b><small>В выбранный контейнер (если выбраны все — в первый). Уже сохранённые пароли не меняются.</small></span>
+            <div class="pw-sources" id="pwSources"></div>
+            <div class="pw-howto" id="pwHowto" hidden></div>
+            <small class="pw-result" id="pwCsvResult" role="status" hidden></small></div>
+          <div class="srow col" data-kw="экспорт выгрузить сохранить файл csv"><label class="sl" for="pwCsvMaster"><b>Выгрузить пароли в файл</b><small>Выбранный контейнер или все — в CSV, как у Chrome: его принимают другие браузеры и менеджеры паролей.</small></label>
+            <span class="inline"><input id="pwCsvMaster" type="password" maxlength="1024" autocomplete="off" placeholder="Мастер-пароль ещё раз"><button class="btn" data-pw="export">Выгрузить</button></span>
+            <small class="pw-warn">${icon('shield')}<span>В этом файле пароли не зашифрованы — удалите его после переноса. Не открывайте его в Excel и других таблицах: они могут выполнить формулы из полей.</span></small></div>
         </div>
         <div class="pw-error" id="pwError" role="alert" hidden></div>
         <div class="pw-damaged" id="pwDamaged" role="status" hidden></div>
@@ -93,19 +108,120 @@ function createPasswords(ax) {
     if (del) del.textContent = confirmAction === 'container' ? 'Подтвердить удаление' : 'Удалить контейнер';
   }
 
+  // Тысячи записей (после переноса из браузера) рисуются долго: сначала LIST_LIMIT
+  // строк, остальные — поиском или кнопкой «Показать все».
+  const LIST_LIMIT = 200;
+  let listAll = false;
   function renderList() {
     const box = $('#pwList', sheet);
     if (!box) return;
     const q = query.trim().toLowerCase();
-    const shown = entries.filter(e => (!selected || e.container === selected) &&
+    const found = entries.filter(e => (!selected || e.container === selected) &&
       (!q || e.origin.toLowerCase().includes(q) || e.username.toLowerCase().includes(q)));
+    const shown = listAll ? found : found.slice(0, LIST_LIMIT);
+    const more = found.length - shown.length;
     box.innerHTML = !entries.length
       ? '<div class="srow pw-empty"><span class="sl"><b>Паролей пока нет</b><small>Добавьте запись здесь или войдите на сайт — Axiom предложит сохранить пароль.</small></span></div>'
       : !shown.length ? '<div class="srow pw-empty"><span class="sl"><small>В этом контейнере ничего не найдено.</small></span></div>'
       : shown.map(e => `<div class="srow pw-row">
           <span class="pw-site">${icon('key')}<span class="sl"><b>${esc(host(e.origin))}</b><small>${esc(e.username || 'Без логина')} · ${esc(containerName(e.container))}</small></span></span>
           <span class="sc"><button class="btn" data-pw-edit="${esc(e.id)}" data-container="${esc(e.container)}">Изменить</button>
-          <button class="ib sm danger" data-pw-delete="${esc(e.id)}" data-container="${esc(e.container)}" title="${confirmAction === `entry:${e.id}` ? 'Нажмите ещё раз для удаления' : 'Удалить запись'}">${icon(confirmAction === `entry:${e.id}` ? 'check' : 'trash')}</button></span></div>`).join('');
+          <button class="ib sm danger" data-pw-delete="${esc(e.id)}" data-container="${esc(e.container)}" title="${confirmAction === `entry:${e.id}` ? 'Нажмите ещё раз для удаления' : 'Удалить запись'}">${icon(confirmAction === `entry:${e.id}` ? 'check' : 'trash')}</button></span></div>`).join('') +
+        (more > 0 ? `<div class="srow pw-more"><span class="sl"><small>Показаны первые ${shown.length} из ${found.length}. Нужную запись быстрее найти поиском.</small></span><span class="sc"><button class="btn" data-pw="list-all">Показать все</button></span></div>` : '');
+  }
+
+  // ---------- перенос из других браузеров ----------
+  // Как выгрузить пароли файлом из каждого браузера: адрес страницы (если его можно
+  // открыть прямо) и шаги. Chrome и Edge часть паролей шифруют ключом, который отдают
+  // только себе, — такие переезжают только так. Firefox и Яндекс — всегда так.
+  const HOWTO = {
+    chrome: { addr: 'chrome://password-manager/settings', steps: ['Откройте этот адрес в Chrome', 'Нажмите «Экспортировать» у пункта «Экспорт паролей» и сохраните файл'] },
+    chromium: { addr: 'chrome://password-manager/settings', steps: ['Откройте этот адрес в Chromium', 'Нажмите «Экспортировать» у пункта «Экспорт паролей» и сохраните файл'] },
+    brave: { addr: 'brave://password-manager/settings', steps: ['Откройте этот адрес в Brave', 'Нажмите «Экспортировать» у пункта «Экспорт паролей» и сохраните файл'] },
+    edge: { steps: ['В Edge нажмите Alt+F и выберите «Пароли»', 'Нажмите «⋯» справа вверху → «Экспорт паролей» → «Экспорт» и сохраните файл'] },
+    opera: { addr: 'opera://settings/passwords', steps: ['Откройте этот адрес в Opera', 'Нажмите «⋮» напротив «Сохранённые пароли» → «Экспорт паролей» и сохраните файл'] },
+    opera_gx: { addr: 'opera://settings/passwords', steps: ['Откройте этот адрес в Opera GX', 'Нажмите «⋮» напротив «Сохранённые пароли» → «Экспорт паролей» и сохраните файл'] },
+    vivaldi: { addr: 'vivaldi://password-manager/settings', steps: ['Откройте этот адрес в Vivaldi', 'Нажмите «Экспортировать» у пункта «Экспорт паролей» и сохраните файл'] },
+    yandex: { steps: ['В Яндекс Браузере нажмите ☰ → «Пароли и данные»', 'Нажмите «⋯» справа вверху → «Экспортировать пароли» → «В файл CSV» и сохраните файл'] },
+    firefox: { addr: 'about:logins', steps: ['Откройте этот адрес в Firefox', 'Нажмите «⋯» справа вверху → «Экспорт паролей…» и сохраните файл'] },
+    zen: { addr: 'about:logins', steps: ['Откройте этот адрес в Zen', 'Нажмите «⋯» справа вверху → «Экспорт паролей…» и сохраните файл'] },
+  };
+  const target = () => selected || containers[0]?.id || '';
+  const count = (n, one, few, many) => {
+    const m10 = n % 10, m100 = n % 100;
+    return `${n} ${m10 === 1 && m100 !== 11 ? one : m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? few : many}`;
+  };
+  const browserList = () => (sources || []).filter(src => src.id !== 'axiom');
+
+  function renderSources() {
+    const box = $('#pwSources', sheet);
+    if (!box) return;
+    const busy = pendingAction === 'import';
+    box.innerHTML = browserList().map(src => {
+      const sub = src.direct ? count(src.direct, 'пароль', 'пароля', 'паролей')
+        : src.locked ? `${count(src.locked, 'пароль', 'пароля', 'паролей')} · файлом` : 'файлом';
+      return `<button class="pick pw-src${howto === src.id ? ' on' : ''}" data-pw-src="${esc(src.id)}" ${busy ? 'disabled' : ''}><span>${esc(src.name)}</span><small>${esc(sub)}</small></button>`;
+    }).join('') + `<button class="pick pw-src" data-pw="csv-pick" ${busy ? 'disabled' : ''}><span>${icon('download')}Файл CSV…</span><small>Bitwarden, Safari и другие</small></button>`;
+    box.classList.toggle('busy', busy);
+
+    const how = $('#pwHowto', sheet);
+    const src = (sources || []).find(item => item.id === howto);
+    const text = HOWTO[howto];
+    how.hidden = !src || !text;
+    if (!how.hidden) {
+      const lead = src.direct && src.locked
+        ? `Остальные ${count(src.locked, 'пароль', 'пароля', 'паролей')} ${esc(src.from)} зашифровал ключом, который отдаёт только сам себе. Их переносят файлом:`
+        : `Пароли ${esc(src.from)} переносятся файлом:`;
+      const steps = [...text.steps, 'Выберите сохранённый файл здесь — и удалите его после переноса: пароли в нём не зашифрованы'];
+      how.innerHTML = `<b>${lead}</b>
+        ${text.addr ? `<span class="pw-addr"><code>${esc(text.addr)}</code><button class="ib sm" data-pw="copy-addr" data-addr="${esc(text.addr)}" title="Копировать адрес">${icon('copy')}</button></span>` : ''}
+        <ol>${steps.map(step => `<li>${esc(step)}</li>`).join('')}</ol>
+        <span class="pw-actions"><button class="btn primary" data-pw="csv-pick" ${busy ? 'disabled' : ''}>Выбрать файл…</button><button class="btn ghost" data-pw="howto-close">Закрыть</button></span>`;
+    }
+
+    // Прежний Axiom сам запоминал пароли на сайтах: перенести их — одна кнопка, а
+    // когда все они уже в хранилище — убрать их копии у движка.
+    const engine = $('#pwEngine', sheet);
+    const old = (sources || []).find(item => item.id === 'axiom');
+    const copies = !!old?.direct && !old.fresh && !engineKept;
+    engine.hidden = !old?.fresh && !copies;
+    if (copies) {
+      engine.innerHTML = `<span class="sl"><b>Пароли перенесены</b><small>Их копии остались и у самого движка — он подставляет их без мастер-пароля, а защищены они только вашей учётной записью Windows. Хранилищу Axiom эти копии больше не нужны.</small></span>
+        <span class="sc"><button class="btn" data-pw="engine-clear">Убрать копии из движка</button><button class="ib sm" data-pw="engine-keep" title="Оставить">${icon('x')}</button></span>`;
+    } else if (old?.fresh) {
+      engine.innerHTML = `<span class="sl"><b>Axiom раньше сам запоминал пароли: ${count(old.fresh, 'пароль', 'пароля', 'паролей')}</b><small>Их не было видно в настройках. Перенесите их в хранилище — здесь их можно смотреть, менять и защищать мастер-паролем.</small></span>
+        <span class="sc"><button class="btn primary" data-pw-src="axiom" ${busy ? 'disabled' : ''}>Перенести</button></span>`;
+    }
+  }
+
+  function askSources() {
+    if (sourcesAsked || !status.unlocked) return;
+    sourcesAsked = true;
+    ax.send({ cmd: 'password_sources', request: serial++ });
+  }
+
+  function onSources(m) {
+    sources = Array.isArray(m.sources) ? m.sources : [];
+    renderSources();
+  }
+
+  function importFrom(id) {
+    const src = (sources || []).find(item => item.id === id);
+    if (!src || !target()) return;
+    if (!src.direct) { howto = howto === id ? '' : id; renderSources(); return; }
+    howto = '';
+    csvResult = '';
+    request('password_import', { container: target(), source: id }, 'import');
+    syncSheet();
+  }
+
+  // Файл выбирается в системном окне: его читает Rust, и путь к файлу интерфейсу не нужен.
+  function importFile() {
+    if (!target() || pendingAction === 'import') return;
+    howto = '';
+    csvResult = '';
+    request('password_import', { container: target(), source: 'csv' }, 'import');
+    syncSheet();
   }
 
   function renderEditor(force = false) {
@@ -145,7 +261,13 @@ function createPasswords(ax) {
     const err = $('#pwError', sheet);
     if (err) { err.hidden = !error; err.textContent = error; }
     const result = $('#pwCsvResult', sheet);
-    if (result) { result.hidden = !csvResult; result.textContent = csvResult; }
+    if (result) {
+      result.hidden = !csvResult;
+      result.textContent = csvResult;
+      if (exported && csvResult) result.insertAdjacentHTML('beforeend', ` <button class="btn ghost sm" data-pw="export-show">Показать в папке</button>`);
+      if (importedFile && csvResult) result.insertAdjacentHTML('beforeend', ` <button class="btn ghost sm danger" data-pw="import-delete">Удалить этот файл CSV</button>`);
+    }
+    renderSources();
     const damaged = $('#pwDamaged', sheet);
     if (damaged) {
       const lines = [];
@@ -204,7 +326,9 @@ function createPasswords(ax) {
   new MutationObserver(onVisibility).observe(sheet, { attributes: true, attributeFilter: ['class'] });
   document.addEventListener('visibilitychange', onVisibility);
 
-  function arm(key) {
+  // Опасное действие — вторым нажатием за 5 секунд. (Имя не `arm`: так ниже зовётся
+  // взвод кнопок окошка у адресной строки, и одно объявление перекрыло бы другое.)
+  function confirmTwice(key) {
     clearTimeout(confirmTimer);
     if (confirmAction === key) { confirmAction = ''; return true; }
     confirmAction = key;
@@ -225,11 +349,16 @@ function createPasswords(ax) {
     if (m.error) {
       if (m.request !== awaiting) return;
       awaiting = 0;
+      pendingAction = '';
       error = m.error;
       syncSheet();
       return;
     }
-    if (!m.state) return;
+    if (!m.state) {
+      // Окно выбора файла закрыли — ждать нечего.
+      if (m.request && m.request === awaiting) { awaiting = 0; pendingAction = ''; syncSheet(); }
+      return;
+    }
     if (m.request !== 0 && m.request !== awaiting) return;
     status = m.state.status || status;
     containers = Array.isArray(m.state.containers) ? m.state.containers : [];
@@ -237,14 +366,26 @@ function createPasswords(ax) {
     if (m.request === awaiting) {
       awaiting = 0;
       if (['save', 'lock'].includes(pendingAction)) { editor = null; editorVersion++; clearTimeout(revealTimer); }
-      if (pendingAction === 'export') ax.toast('Контейнер экспортирован в CSV');
-      if (pendingAction === 'import') ax.toast('Импорт паролей завершён');
+      if (pendingAction === 'export') { ax.toast('Пароли выгружены в файл'); exported = true; importedFile = false; }
+      if (pendingAction === 'import') {
+        exported = false;
+        const done = m.state.imported;
+        ax.toast(done?.added ? `Перенесено: ${count(done.added, 'пароль', 'пароля', 'паролей')}` : 'Перенос паролей завершён');
+        // Браузер оставил часть паролей себе — сразу показываем, как забрать их файлом.
+        if (done && done.locked && HOWTO[done.source]) howto = done.source;
+        importedFile = done?.source === 'csv';
+        sourcesAsked = false;
+      }
       if (['export', 'import'].includes(pendingAction)) csvResult = m.state.notice || '';
       pendingAction = '';
       error = '';
     }
-    if (!status.unlocked) { editor = null; csvResult = ''; clearTimeout(revealTimer); locked(); }
+    if (!status.unlocked) {
+      editor = null; csvResult = ''; clearTimeout(revealTimer); locked();
+      sources = null; sourcesAsked = false; howto = ''; engineKept = false; exported = false; importedFile = false;
+    }
     syncSheet();
+    askSources();
   }
 
   function onRecord(m) {
@@ -309,7 +450,7 @@ function createPasswords(ax) {
     syncSheet();
   });
   sheet.addEventListener('input', e => {
-    if (e.target.id === 'pwSearch') { query = e.target.value; renderList(); }
+    if (e.target.id === 'pwSearch') { query = e.target.value; listAll = false; renderList(); }
     updateEditorField(e.target);
   });
   sheet.addEventListener('change', e => {
@@ -323,25 +464,38 @@ function createPasswords(ax) {
       request('password_reveal', { container: b.dataset.container, id: b.dataset.pwEdit }, 'reveal');
       return;
     }
+    if (b.dataset.pwSrc) { importFrom(b.dataset.pwSrc); return; }
     if (b.dataset.pwDelete) {
-      if (!arm(`entry:${b.dataset.pwDelete}`)) return;
+      if (!confirmTwice(`entry:${b.dataset.pwDelete}`)) return;
       request('password_delete', { container: b.dataset.container, id: b.dataset.pwDelete }, 'delete');
       return;
     }
     switch (b.dataset.pw) {
-      case 'import':
       case 'export': {
-        const path = $('#pwCsvPath', sheet).value.trim();
-        if (!selected || !path) { error = 'Выберите контейнер и укажите полный путь к CSV'; syncSheet(); break; }
-        const action = b.dataset.pw;
-        const master = action === 'export' ? $('#pwCsvMaster', sheet)?.value || '' : '';
-        if (action === 'export' && !master) { error = 'Для экспорта введите мастер-пароль'; syncSheet(); $('#pwCsvMaster', sheet)?.focus(); break; }
+        const master = $('#pwCsvMaster', sheet)?.value || '';
+        if (!master) { error = 'Чтобы выгрузить пароли, введите мастер-пароль ещё раз'; syncSheet(); $('#pwCsvMaster', sheet)?.focus(); break; }
         csvResult = '';
-        request('password_csv', { container: selected, path, export: action === 'export', master }, action);
+        exported = false;
+        importedFile = false;
+        request('password_export', { container: selected || null, master }, 'export');
         forgetExportMaster();
         syncSheet();
         break;
       }
+      case 'export-show': ax.send({ cmd: 'password_export_show' }); break;
+      case 'import-delete': importedFile = false; ax.send({ cmd: 'password_import_delete' }); syncSheet(); break;
+      case 'list-all': listAll = true; renderList(); break;
+      case 'csv-pick': importFile(); break;
+      case 'copy-addr': ax.copyText(b.dataset.addr || ''); ax.toast('Адрес скопирован'); break;
+      case 'howto-close': howto = ''; renderSources(); break;
+      case 'engine-clear':
+        ax.send({ cmd: 'password_engine_clear' });
+        // Движок стирает не сразу: список источников спросим чуть позже.
+        engineKept = true;
+        syncSheet();
+        setTimeout(() => { engineKept = false; sourcesAsked = false; askSources(); }, 2500);
+        break;
+      case 'engine-keep': engineKept = true; syncSheet(); break;
       case 'lock': request('password_lock', {}, 'lock'); break;
       case 'new': newEditor(); break;
       case 'show':
@@ -373,7 +527,7 @@ function createPasswords(ax) {
       }
       case 'container-delete': {
         if (!selected) break;
-        if (!arm('container')) break;
+        if (!confirmTwice('container')) break;
         request('password_container_delete', { id: selected }, 'container');
         break;
       }
@@ -621,5 +775,5 @@ function createPasswords(ax) {
     if (isOpen() && ((fill && fill.id !== t?.id) || (offer && offer.tab !== t?.id))) close();
   }
 
-  return { sectionHtml, syncSheet, onState, onRecord, onGenerated, onOffer, onOfferDone, onOffersClear, onFillPanel, onField, render, close, refresh };
+  return { sectionHtml, syncSheet, onState, onRecord, onGenerated, onOffer, onOfferDone, onOffersClear, onFillPanel, onField, onSources, render, close, refresh };
 }

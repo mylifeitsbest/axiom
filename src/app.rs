@@ -586,7 +586,7 @@ impl App {
             }
             UserEvent::Waking(id, event) => self.on_waking(id, event),
             UserEvent::AppLink(event) => self.on_app_link(event),
-            UserEvent::Passwords(event) => self.password_event(event),
+            UserEvent::Passwords(event) => self.password_event(*event),
             UserEvent::PasswordSubmit(submission) => self.password_submit(submission),
             UserEvent::PasswordField { tab, origin, x, y } => {
                 self.password_field(tab, origin, x, y)
@@ -766,22 +766,25 @@ impl App {
                 win: self.cur,
                 request,
             }),
-            UiCmd::PasswordCsv {
+            UiCmd::PasswordImport {
                 request,
                 container,
-                path,
-                export,
+                source,
+            } => self.password_import(request, container, &source),
+            UiCmd::PasswordExport {
+                request,
+                container,
                 master,
-            } => {
-                self.passwords.command(passwords::Command::Csv {
+            } => self.password_export(request, container, master),
+            UiCmd::PasswordExportShow => self.password_export_show(),
+            UiCmd::PasswordImportDelete => self.password_import_delete(),
+            UiCmd::PasswordSources { request } => {
+                self.passwords.command(passwords::Command::Sources {
                     win: self.cur,
                     request,
-                    container,
-                    path,
-                    export,
-                    master,
-                });
+                })
             }
+            UiCmd::PasswordEngineClear => self.password_engine_clear(),
             UiCmd::PasswordContainerCreate { request, name } => {
                 self.passwords.command(passwords::Command::ContainerCreate {
                     win: self.cur,
@@ -1093,7 +1096,6 @@ impl App {
             },
             UiCmd::DownloadsFolderPick => self.pick_download_folder(),
             UiCmd::DownloadsFolderReset => self.set_download_folder(String::new()),
-            UiCmd::PickCsv { export } => self.pick_csv(export),
             UiCmd::UpdateCheck => {
                 if self.updater.check(&self.events, true) {
                     self.push_update(false);

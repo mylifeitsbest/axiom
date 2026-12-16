@@ -1,5 +1,6 @@
-//! Перенос паролей через CSV: экспорт контейнера и импорт из других браузеров
-//! (Google, Chrome, Edge, Opera, Brave, Firefox, Bitwarden, Safari).
+//! Перенос паролей: экспорт в CSV, импорт CSV из других браузеров и менеджеров
+//! (Google, Chrome, Edge, Opera, Brave, Яндекс, Firefox, Bitwarden, Safari) и импорт
+//! записей, прочитанных прямо из профиля браузера ([`super::browsers`]).
 
 use std::{collections::HashMap, fs, io::Read, path::Path};
 
@@ -13,8 +14,8 @@ use super::{
     new_id, normalize_origin, now_secs,
 };
 
-/// Больше этого CSV не читаем: 10 000 записей — несколько мегабайт.
-const MAX_CSV: u64 = 128 * 1024 * 1024;
+/// Больше этого CSV не принимаем: 10 000 записей — несколько мегабайт.
+pub const MAX_CSV: usize = 32 * 1024 * 1024;
 /// Сколько пропущенных строк показать примером.
 const EXAMPLES: usize = 5;
 
@@ -28,18 +29,32 @@ pub struct ImportReport {
     pub unchanged: usize,
     /// Тот же сайт и логин с другим паролем: сохранённая запись не тронута.
     pub conflicts: usize,
-    /// Повторы сайта и логина внутри файла: в счёт идёт последняя строка.
+    /// Повторы сайта и логина внутри файла (или в разных профилях браузера):
+    /// в счёт идёт последняя строка.
     pub repeated: usize,
     pub skipped: usize,
-    /// Первые пропущенные строки: номер строки таблицы (заголовок — первая) и причина.
+    /// Первые пропущенные строки файла: номер строки таблицы (заголовок — первая) и причина.
     pub examples: Vec<(usize, &'static str)>,
+    /// Пропуски записей браузера по причинам (у них нет номеров строк).
+    pub reasons: Vec<(&'static str, usize)>,
+    /// Пароли, которые браузер зашифровал ключом, выдаваемым только ему самому:
+    /// их переносят файлом из самого браузера.
+    pub locked: usize,
+    /// Из файла CSV (итог называет строки) или из профиля браузера.
+    pub from_file: bool,
 }
 
 impl ImportReport {
     fn skip(&mut self, row: usize, reason: Skip) {
         self.skipped += 1;
-        if self.examples.len() < EXAMPLES {
-            self.examples.push((row, reason.text()));
+        let text = reason.text();
+        if !self.from_file {
+            match self.reasons.iter_mut().find(|(known, _)| *known == text) {
+                Some((_, count)) => *count += 1,
+                None => self.reasons.push((text, 1)),
+            }
+        } else if self.examples.len() < EXAMPLES {
+            self.examples.push((row, text));
         }
     }
 
@@ -58,10 +73,14 @@ impl ImportReport {
             ));
         }
         if self.repeated > 0 {
-            text.push_str(&format!(
-                " Повторы в файле: {} (взята последняя строка).",
-                self.repeated
-            ));
+            text.push_str(&if self.from_file {
+                format!(
+                    " Повторы в файле: {} (взята последняя строка).",
+                    self.repeated
+                )
+            } else {
+                format!(" Повторы в профилях браузера: {}.", self.repeated)
+            });
         }
         if !self.examples.is_empty() {
             let examples: Vec<String> = self
@@ -76,13 +95,21 @@ impl ImportReport {
             }
             text.push('.');
         }
+        if !self.reasons.is_empty() {
+            let reasons: Vec<String> = self
+                .reasons
+                .iter()
+                .map(|(reason, count)| format!("{reason} — {count}"))
+                .collect();
+            text.push_str(&format!(" Пропущены: {}.", reasons.join("; ")));
+        }
         text
     }
 }
 
-/// Почему строку CSV не перенесли.
+/// Почему строку CSV или запись браузера не перенесли.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Skip {
+pub(super) enum Skip {
     Android,
     NotWeb,
     NoAddress,
@@ -157,23 +184,43 @@ impl Columns {
     }
 }
 
-/// Строка файла, прошедшая проверки. Пароль и заметка затираются при сбросе.
+/// Логин из файла или из профиля браузера, ещё не проверенный. Затирается при сбросе.
+#[derive(Default, Zeroize, ZeroizeOnDrop)]
+pub(super) struct Login {
+    /// Адрес как есть: полный URL страницы входа или только сайт.
+    pub address: String,
+    pub username: String,
+    pub password: String,
+    /// `None` — заметок в источнике нет: сохранённую заметку не трогаем.
+    pub note: Option<String>,
+}
+
+/// Строка, прошедшая проверки. Пароль и заметка затираются при сбросе.
 #[derive(Zeroize, ZeroizeOnDrop)]
 struct Row {
     password: String,
-    /// `None` — в файле нет колонки заметок: сохранённую заметку не трогаем.
     note: Option<String>,
 }
 
 impl PasswordStore {
-    /// Экспорт контейнера в новый CSV в формате Chrome. Мастер-пароль спрашивается
-    /// заново: открытое хранилище ещё не повод выгрузить все пароли в файл.
-    pub fn export_csv(&mut self, container: &str, path: &Path, master: &str) -> Result<usize> {
+    /// Экспорт в новый CSV в формате Chrome: один контейнер или все (`None`).
+    /// Мастер-пароль спрашивается заново: открытое хранилище ещё не повод выгрузить
+    /// все пароли в файл.
+    pub fn export_csv(
+        &mut self,
+        container: Option<&str>,
+        path: &Path,
+        master: &str,
+    ) -> Result<usize> {
         self.require_unlocked()?;
-        let index = self.container_index(container)?;
+        if let Some(container) = container {
+            self.container_index(container)?;
+        }
         check_csv_path(path)?;
-        if fs::symlink_metadata(path).is_ok() {
-            bail!("Такой файл уже есть. Укажите новое имя файла");
+        // Файл с таким именем человек сам разрешил заменить в окне «Сохранить»;
+        // папку или ссылку на другой файл не заменяем.
+        if fs::symlink_metadata(path).is_ok_and(|meta| !meta.is_file()) {
+            bail!("Сохранить сюда нельзя. Выберите другое имя файла");
         }
         let parent = path
             .parent()
@@ -191,14 +238,19 @@ impl PasswordStore {
         {
             let mut writer = csv::Writer::from_writer(file.as_file_mut());
             writer.write_record(["name", "url", "username", "password", "note"])?;
-            for item in self.list(Some(container), "")? {
+            for item in self.list(container, "")? {
+                let index = self.container_index(&item.container)?;
                 let entry = self
                     .load_entry(index, &item.id)
                     .map_err(|_| anyhow::anyhow!("Запись изменилась во время экспорта"))?;
+                let name = Url::parse(&entry.origin)
+                    .ok()
+                    .and_then(|url| url.host_str().map(str::to_owned))
+                    .unwrap_or_else(|| entry.origin.clone());
                 // Значения пишутся как есть: «защита» от формул в таблицах
                 // (апостроф в начале) испортила бы пароли.
                 writer.write_record([
-                    &entry.origin,
+                    &name,
                     &entry.origin,
                     &entry.username,
                     &entry.password,
@@ -209,24 +261,96 @@ impl PasswordStore {
             writer.flush()?;
         }
         file.as_file().sync_all()?;
-        file.persist_noclobber(path)
-            .context("Не удалось создать CSV. Выберите новое имя файла")?;
+        file.persist(path)
+            .context("Не удалось сохранить CSV. Выберите другое имя файла")?;
         self.touch();
         Ok(count)
     }
 
     /// Импорт CSV в контейнер. Строки, которые перенести нельзя, пропускаются и
     /// попадают в итог; уже сохранённые пароли импорт не меняет.
-    pub fn import_csv(&mut self, container: &str, path: &Path) -> Result<ImportReport> {
+    pub fn import_csv(&mut self, container: &str, bytes: &[u8]) -> Result<ImportReport> {
         self.require_unlocked()?;
-        let index = self.container_index(container)?;
-        check_csv_path(path)?;
-        let bytes = read_csv(path)?;
-        let mut reader = csv::ReaderBuilder::new()
-            .flexible(true)
-            .from_reader(bytes.as_slice());
+        self.container_index(container)?;
+        if bytes.len() > MAX_CSV {
+            bail!("Файл CSV слишком большой");
+        }
+        let mut reader = csv::ReaderBuilder::new().flexible(true).from_reader(bytes);
         let columns = Columns::find(reader.byte_headers()?)?;
+        let mut rows = Vec::new();
+        let mut record = csv::ByteRecord::new();
+        let mut number = 1;
+        loop {
+            number += 1;
+            match reader.read_byte_record(&mut record) {
+                Ok(true) => rows.push((number, csv_login(&record, &columns))),
+                Ok(false) => break,
+                // Из байтового буфера с `flexible` csv ошибок не возвращает;
+                // если всё же вернул — не крутимся на одном месте.
+                Err(_) => {
+                    rows.push((number, Err(Skip::Broken)));
+                    break;
+                }
+            }
+        }
+        // Байты полей с паролями остались в буфере записи — затираем.
+        record.clear();
+        self.merge(
+            container,
+            rows,
+            ImportReport {
+                from_file: true,
+                ..ImportReport::default()
+            },
+        )
+    }
 
+    /// Импорт паролей прямо из профиля браузера или прежних версий Axiom
+    /// ([`super::browsers`]).
+    pub fn import_browser(
+        &mut self,
+        container: &str,
+        source: super::browsers::Source,
+    ) -> Result<ImportReport> {
+        self.require_unlocked()?;
+        self.container_index(container)?;
+        let read = super::browsers::read(source, &self.profile_root())?;
+        self.import_logins(container, read.logins, read.locked)
+    }
+
+    /// Импорт записей, прочитанных из профиля браузера. `locked` — сколько его
+    /// паролей прочитать не удалось: они попадут в итог.
+    pub(super) fn import_logins(
+        &mut self,
+        container: &str,
+        logins: Vec<Login>,
+        locked: usize,
+    ) -> Result<ImportReport> {
+        self.require_unlocked()?;
+        self.container_index(container)?;
+        let rows = logins
+            .into_iter()
+            .enumerate()
+            .map(|(number, login)| (number + 1, Ok(login)))
+            .collect();
+        self.merge(
+            container,
+            rows,
+            ImportReport {
+                locked,
+                ..ImportReport::default()
+            },
+        )
+    }
+
+    /// Общая часть импорта: проверка строк, сверка с сохранённым и запись.
+    fn merge(
+        &mut self,
+        container: &str,
+        rows: Vec<(usize, Result<Login, Skip>)>,
+        mut report: ImportReport,
+    ) -> Result<ImportReport> {
+        let index = self.container_index(container)?;
         let existing = self.list(None, "")?;
         let mut total = existing.len();
         let saved: HashMap<(String, String), String> = existing
@@ -235,30 +359,16 @@ impl PasswordStore {
             .map(|entry| ((entry.origin, entry.username), entry.id))
             .collect();
 
-        let mut report = ImportReport::default();
-        let mut rows: HashMap<(String, String), Row> = HashMap::new();
-        let mut record = csv::ByteRecord::new();
-        let mut number = 1;
-        loop {
-            number += 1;
-            match reader.read_byte_record(&mut record) {
-                Ok(true) => {}
-                Ok(false) => break,
-                // Из байтового буфера с `flexible` csv ошибок не возвращает;
-                // если всё же вернул — не крутимся на одном месте.
-                Err(_) => {
-                    report.skip(number, Skip::Broken);
-                    break;
-                }
-            }
-            let (key, row) = match parse_row(&record, &columns) {
+        let mut checked: HashMap<(String, String), Row> = HashMap::new();
+        for (number, login) in rows {
+            let (key, row) = match login.and_then(|login| check(&login)) {
                 Ok(parsed) => parsed,
                 Err(reason) => {
                     report.skip(number, reason);
                     continue;
                 }
             };
-            if rows.contains_key(&key) {
+            if checked.contains_key(&key) {
                 report.repeated += 1;
             } else if !saved.contains_key(&key) {
                 if total >= MAX_ENTRIES {
@@ -267,12 +377,12 @@ impl PasswordStore {
                 }
                 total += 1;
             }
-            rows.insert(key, row);
+            checked.insert(key, row);
         }
 
         let now = now_secs();
         let mut writes = Vec::new();
-        for ((origin, username), row) in rows {
+        for ((origin, username), row) in checked {
             let Some(id) = saved.get(&(origin.clone(), username.clone())) else {
                 writes.push(Entry {
                     version: VERSION,
@@ -330,8 +440,8 @@ impl PasswordStore {
     }
 }
 
-/// Сайт, логин и строка с паролем — или причина пропуска.
-fn parse_row(record: &csv::ByteRecord, columns: &Columns) -> Result<((String, String), Row), Skip> {
+/// Строка CSV как логин — или причина пропуска.
+fn csv_login(record: &csv::ByteRecord, columns: &Columns) -> Result<Login, Skip> {
     let text = |index: usize| {
         std::str::from_utf8(record.get(index).unwrap_or_default()).map_err(|_| Skip::NotUtf8)
     };
@@ -339,18 +449,29 @@ fn parse_row(record: &csv::ByteRecord, columns: &Columns) -> Result<((String, St
     if columns.uri_list {
         address = address.split(',').next().unwrap_or_default().trim();
     }
-    let username = text(columns.username)?;
-    let password = text(columns.password)?;
-    let note = columns.note.map(text).transpose()?;
+    Ok(Login {
+        address: address.to_owned(),
+        username: text(columns.username)?.to_owned(),
+        password: text(columns.password)?.to_owned(),
+        note: columns.note.map(text).transpose()?.map(str::to_owned),
+    })
+}
+
+/// Сайт, логин и строка с паролем — или причина пропуска.
+fn check(login: &Login) -> Result<((String, String), Row), Skip> {
+    let address = login.address.trim();
     if address.is_empty() {
         return Err(Skip::NoAddress);
     }
-    if password.is_empty() {
+    if login.password.is_empty() {
         return Err(Skip::EmptyPassword);
     }
-    if username.len() > MAX_USERNAME
-        || password.len() > MAX_PASSWORD
-        || note.is_some_and(|note| note.len() > MAX_NOTE)
+    if login.username.len() > MAX_USERNAME
+        || login.password.len() > MAX_PASSWORD
+        || login
+            .note
+            .as_ref()
+            .is_some_and(|note| note.len() > MAX_NOTE)
     {
         return Err(Skip::TooLong);
     }
@@ -360,10 +481,10 @@ fn parse_row(record: &csv::ByteRecord, columns: &Columns) -> Result<((String, St
         _ => Skip::BadAddress,
     })?;
     let row = Row {
-        password: password.to_owned(),
-        note: note.map(str::to_owned),
+        password: login.password.clone(),
+        note: login.note.clone(),
     };
-    Ok(((origin, username.to_owned()), row))
+    Ok(((origin, login.username.clone()), row))
 }
 
 /// Полный путь к `.csv`. На Windows — только обычный путь на диске (`C:\…`):
@@ -420,7 +541,8 @@ fn windows_plain_path(path: &Path) -> Result<()> {
 
 /// Весь файл в память, которую затрём после разбора. Только обычный файл:
 /// канал (FIFO) или устройство повесили бы фоновый поток, а с ним и выход из браузера.
-fn read_csv(path: &Path) -> Result<Zeroizing<Vec<u8>>> {
+pub fn read_csv(path: &Path) -> Result<Zeroizing<Vec<u8>>> {
+    check_csv_path(path)?;
     let not_regular = || anyhow::anyhow!("Выберите обычный файл CSV");
     let meta = fs::symlink_metadata(path).context("Не удалось открыть CSV")?;
     if !meta.is_file() {
@@ -440,15 +562,15 @@ fn read_csv(path: &Path) -> Result<Zeroizing<Vec<u8>>> {
     if !meta.is_file() {
         return Err(not_regular());
     }
-    if meta.len() > MAX_CSV {
+    if meta.len() > MAX_CSV as u64 {
         bail!("Файл CSV слишком большой");
     }
     // Буфер сразу нужного размера: при росте Vec старые куски с паролями
     // остались бы в памяти незатёртыми.
     let capacity = usize::try_from(meta.len()).unwrap_or_default() + 1;
     let mut bytes = Zeroizing::new(Vec::with_capacity(capacity));
-    file.take(MAX_CSV + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_CSV {
+    file.take(MAX_CSV as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_CSV {
         bail!("Файл CSV слишком большой");
     }
     Ok(bytes)
@@ -490,40 +612,49 @@ mod tests {
             &input,
             "url,username,password,note\r\nhttps://example.org,alice,\"a,\"\"b\",\"one\ntwo\"\r\n",
         )?;
-        let first = store.import_csv(&container, &input)?;
+        let first = store.import_csv(&container, &fs::read(&input)?)?;
         assert_eq!((first.added, first.skipped), (1, 0));
-        let again = store.import_csv(&container, &input)?;
+        let again = store.import_csv(&container, &fs::read(&input)?)?;
         assert_eq!((again.added, again.unchanged), (0, 1));
 
         assert!(
             store
-                .export_csv(&container, &output, "wrong master password")
+                .export_csv(Some(&container), &output, "wrong master password")
                 .is_err()
         );
         assert!(!output.exists());
         assert_eq!(
-            store.export_csv(&container, &output, "test master password")?,
+            store.export_csv(Some(&container), &output, "test master password")?,
             1
         );
-        let mut reader = csv::Reader::from_path(&output)?;
-        let rows: Vec<csv::StringRecord> = reader.records().collect::<Result<_, _>>()?;
+        let rows: Vec<csv::StringRecord> = csv::Reader::from_path(&output)?
+            .records()
+            .collect::<Result<_, _>>()?;
         assert_eq!(rows.len(), 1);
         assert_eq!(&rows[0][3], "a,\"b");
         assert_eq!(&rows[0][4], "one\ntwo");
-        let original = fs::read(&output)?;
+        // Тот же файл ещё раз: замену человек подтвердил в окне «Сохранить» —
+        // файл заменяется целиком, а папку на его месте не заменить никогда.
+        fs::write(&output, "старое содержимое, которое должно уйти")?;
+        assert_eq!(
+            store.export_csv(Some(&container), &output, "test master password")?,
+            1
+        );
+        assert!(fs::read_to_string(&output)?.starts_with("name,url,username,password,note"));
+        let folder = profile.path().join("folder.csv");
+        fs::create_dir(&folder)?;
         assert!(
             store
-                .export_csv(&container, &output, "test master password")
+                .export_csv(Some(&container), &folder, "test master password")
                 .is_err()
         );
-        assert_eq!(fs::read(&output)?, original);
 
         store.lock();
-        assert!(store.import_csv(&container, &input).is_err());
+        assert!(store.import_csv(&container, &fs::read(&input)?).is_err());
         assert!(
             store
                 .export_csv(
-                    &container,
+                    Some(&container),
                     &profile.path().join("locked.csv"),
                     "test master password"
                 )
@@ -552,7 +683,7 @@ mod tests {
                  example.com,https://example.com/,carol,six,\n"
             ),
         )?;
-        let report = store.import_csv(&container, &input)?;
+        let report = store.import_csv(&container, &fs::read(&input)?)?;
         assert_eq!(report.added, 2);
         assert_eq!(report.skipped, 5);
         assert_eq!(report.repeated, 1);
@@ -610,7 +741,7 @@ mod tests {
              \"chrome://FirefoxAccounts\",\"sync@example.com\",\"x\",\"Firefox Accounts credentials\",,\"{3}\",\"1700000000000\",\"1700000000000\",\"1700000000000\"\r\n\
              \"https://new.example:8443\",\"\",\"fresh\",,\"https://new.example:8443\",\"{4}\",\"1700000000000\",\"1700000000000\",\"1700000000000\"\r\n",
         )?;
-        let report = store.import_csv(&container, &input)?;
+        let report = store.import_csv(&container, &fs::read(&input)?)?;
         assert_eq!(
             (
                 report.added,
@@ -650,7 +781,7 @@ mod tests {
             &chrome,
             "name,url,username,password,note\nkept,https://kept.example,alice,same,новая\n",
         )?;
-        let report = store.import_csv(&container, &chrome)?;
+        let report = store.import_csv(&container, &fs::read(&chrome)?)?;
         assert_eq!((report.updated, report.added), (1, 0));
         let id = &store.list(None, "новая")?[0].id;
         assert_eq!(store.get(&container, id)?.password, "same");
@@ -668,7 +799,7 @@ mod tests {
              ,,login,Example,заметка,,0,\"https://example.com/login,https://example.org\",alice,secret,\n\
              ,,note,Just a note,text,,0,,,,\n",
         )?;
-        let report = store.import_csv(&container, &input)?;
+        let report = store.import_csv(&container, &fs::read(&input)?)?;
         assert_eq!((report.added, report.skipped), (1, 1));
         assert_eq!(
             saved(&mut store, &container)?,
@@ -686,17 +817,79 @@ mod tests {
     fn wrong_files_are_refused() -> Result<()> {
         let profile = tempfile::tempdir()?;
         let (mut store, container) = store_with_container(profile.path())?;
-        let other = profile.path().join("other.csv");
-        fs::write(&other, "a,b,c\n1,2,3\n")?;
-        assert!(store.import_csv(&container, &other).is_err());
+        assert!(store.import_csv(&container, b"a,b,c\n1,2,3\n").is_err());
+        assert!(store.import_csv(&container, b"").is_err());
         assert!(
             store
-                .import_csv(&container, Path::new("relative.csv"))
+                .import_csv(&container, &vec![b'x'; MAX_CSV + 1])
                 .is_err()
         );
-        let folder = profile.path().join("folder.csv");
-        fs::create_dir(&folder)?;
-        assert!(store.import_csv(&container, &folder).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn browser_logins_share_the_checks_and_count_reasons() -> Result<()> {
+        let profile = tempfile::tempdir()?;
+        let (mut store, container) = store_with_container(profile.path())?;
+        let login = |address: &str, username: &str, password: &str| Login {
+            address: address.into(),
+            username: username.into(),
+            password: password.into(),
+            note: None,
+        };
+        let report = store.import_logins(
+            &container,
+            vec![
+                login("https://example.com/login", "alice", "one"),
+                login("android://hash@com.example/", "alice", "two"),
+                login("android://hash@com.other/", "bob", "three"),
+                login("https://empty.example/", "bob", ""),
+                // Тот же логин в другом профиле браузера.
+                login("https://example.com/", "alice", "one"),
+            ],
+            7,
+        )?;
+        assert_eq!((report.added, report.skipped, report.repeated), (1, 3, 1));
+        assert_eq!(report.locked, 7);
+        assert!(report.examples.is_empty());
+        assert_eq!(
+            report.reasons,
+            vec![("приложение Android, а не сайт", 2), ("пустой пароль", 1)]
+        );
+        let summary = report.summary();
+        assert!(
+            summary.contains("приложение Android, а не сайт — 2"),
+            "{summary}"
+        );
+        assert!(!summary.contains("строка"), "{summary}");
+        Ok(())
+    }
+
+    #[test]
+    fn export_of_all_containers_names_rows_by_site() -> Result<()> {
+        let profile = tempfile::tempdir()?;
+        let (mut store, first) = store_with_container(profile.path())?;
+        let second = store.create_container("Работа")?.id;
+        for (container, origin) in [
+            (&first, "https://a.example"),
+            (&second, "https://b.example:8443"),
+        ] {
+            store.save(EntryDraft {
+                id: None,
+                container: container.clone(),
+                origin: origin.into(),
+                username: "u".into(),
+                password: "p".into(),
+                note: String::new(),
+            })?;
+        }
+        let output = profile.path().join("all.csv");
+        assert_eq!(store.export_csv(None, &output, "test master password")?, 2);
+        let mut reader = csv::Reader::from_path(&output)?;
+        let rows: Vec<csv::StringRecord> = reader.records().collect::<Result<_, _>>()?;
+        let names: Vec<&str> = rows.iter().map(|row| &row[0]).collect();
+        assert_eq!(names, ["a.example", "b.example"]);
+        assert_eq!(&rows[1][1], "https://b.example:8443");
         Ok(())
     }
 
@@ -718,23 +911,5 @@ mod tests {
         }
         assert!(check_csv_path(Path::new(r"C:\Users\Имя\passwords.csv")).is_ok());
         assert!(check_csv_path(Path::new(r"D:\console.csv")).is_ok());
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn linux_fifo_is_refused_without_hanging() -> Result<()> {
-        let profile = tempfile::tempdir()?;
-        let (mut store, container) = store_with_container(profile.path())?;
-        let fifo = profile.path().join("pipe.csv");
-        let name = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes())?;
-        // SAFETY: обычный вызов mkfifo с путём, оканчивающимся нулём.
-        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
-        assert!(store.import_csv(&container, &fifo).is_err());
-        let link = profile.path().join("link.csv");
-        let target = profile.path().join("target.csv");
-        fs::write(&target, "url,username,password\nhttps://a.example,a,b\n")?;
-        std::os::unix::fs::symlink(&target, &link)?;
-        assert!(store.import_csv(&container, &link).is_err());
-        Ok(())
     }
 }

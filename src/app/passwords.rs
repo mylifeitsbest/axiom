@@ -15,7 +15,7 @@
 
 use std::{
     collections::HashMap,
-    path::Path,
+    path::{Path, PathBuf},
     sync::mpsc::{self, Sender},
     thread::JoinHandle,
     time::{Duration, Instant},
@@ -23,14 +23,16 @@ use std::{
 
 use serde::Serialize;
 use tao::event_loop::EventLoopProxy;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use super::App;
 use crate::{
     events::UserEvent,
     ipc::ToUi,
     storage::passwords::{
-        ContainerView, Entry, EntryDraft, EntrySummary, PasswordStore, Secret, Status,
+        ContainerView, Entry, EntryDraft, EntrySummary, ImportReport, PasswordStore, Secret,
+        Status,
+        browsers::{self, Source, SourceInfo},
         generate_password, normalize_origin,
     },
     tabs::{TabId, WinId, passwords::Submission, script},
@@ -56,6 +58,27 @@ pub(crate) struct Snapshot {
     /// Итог импорта или экспорта — только окну, которое его просило.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
+    /// Чем кончился импорт — тому же окну: что предложить дальше.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub imported: Option<Imported>,
+    /// Файл, куда только что выгружены пароли: его покажет «Показать в папке».
+    #[serde(skip)]
+    pub exported: Option<PathBuf>,
+}
+
+/// Итог импорта для интерфейса: откуда и сколько осталось у браузера.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct Imported {
+    pub source: String,
+    pub added: usize,
+    pub locked: usize,
+    pub skipped: usize,
+}
+
+/// Откуда импорт: присланный файл или профиль браузера.
+pub(super) enum ImportFrom {
+    Csv(Zeroizing<Vec<u8>>),
+    Browser(Source),
 }
 
 /// Предложение сохранить форму. Пока оно в списке менеджера — оно на экране.
@@ -121,14 +144,23 @@ impl std::fmt::Debug for PendingOffer {
 }
 
 pub(super) enum Command {
-    Csv {
+    Import {
         win: WinId,
         request: u64,
         container: String,
-        path: String,
-        export: bool,
+        from: ImportFrom,
+    },
+    Export {
+        win: WinId,
+        request: u64,
+        container: Option<String>,
+        path: PathBuf,
         /// Экспорт без мастер-пароля не выполняется.
         master: Secret,
+    },
+    Sources {
+        win: WinId,
+        request: u64,
     },
     List {
         win: WinId,
@@ -216,6 +248,11 @@ pub(crate) enum Event {
         request: u64,
         result: Result<Entry, String>,
     },
+    Sources {
+        win: WinId,
+        request: u64,
+        sources: Vec<SourceInfo>,
+    },
     FillList {
         tab: TabId,
         origin: String,
@@ -271,6 +308,10 @@ pub(super) struct Manager {
     last_field: HashMap<TabId, Instant>,
     /// «Не сейчас»: этот сайт на этой вкладке какое-то время не предлагает сохранить.
     muted: HashMap<TabId, Muted>,
+    /// Файл CSV последнего импорта: «Удалить файл» после переноса.
+    last_import: Option<PathBuf>,
+    /// Куда выгружены пароли последним экспортом: «Показать в папке».
+    last_export: Option<PathBuf>,
 }
 
 impl Manager {
@@ -291,6 +332,8 @@ impl Manager {
             last_offer: HashMap::new(),
             last_field: HashMap::new(),
             muted: HashMap::new(),
+            last_import: None,
+            last_export: None,
         }
     }
 
@@ -505,36 +548,88 @@ fn run(store: PasswordStore, rx: mpsc::Receiver<Command>, events: EventLoopProxy
                 store.lock();
                 changed(&events, &mut store, win, request, Ok(()));
             }
-            Command::Csv {
+            Command::Import {
+                win,
+                request,
+                container,
+                from,
+            } => {
+                let (source, result) = match from {
+                    ImportFrom::Csv(bytes) => {
+                        ("csv".to_owned(), store.import_csv(&container, &bytes))
+                    }
+                    ImportFrom::Browser(source) => (
+                        match source {
+                            Source::Axiom => "axiom".to_owned(),
+                            Source::Browser(browser) => serde_json::to_value(browser)
+                                .ok()
+                                .and_then(|id| id.as_str().map(str::to_owned))
+                                .unwrap_or_default(),
+                        },
+                        store.import_browser(&container, source),
+                    ),
+                };
+                let result = result.map_err(error).and_then(|report| {
+                    snapshot(&mut store, None, "").map(|state| Snapshot {
+                        notice: Some(import_notice(&report)),
+                        imported: Some(Imported {
+                            source,
+                            added: report.added,
+                            locked: report.locked,
+                            skipped: report.skipped,
+                        }),
+                        ..state
+                    })
+                });
+                done(&events, win, request, result);
+            }
+            Command::Export {
                 win,
                 request,
                 container,
                 path,
-                export,
                 master,
             } => {
-                let path = Path::new(&path);
-                let result = if export {
-                    store
-                        .export_csv(&container, path, master.expose())
-                        .map(|count| {
-                            format!(
-                                "Экспортировано записей: {count}. Пароли в файле не зашифрованы — \
-                                 удалите его, когда перенесёте их."
-                            )
-                        })
-                } else {
-                    store
-                        .import_csv(&container, path)
-                        .map(|report| report.summary())
-                };
+                let result = store
+                    .export_csv(container.as_deref(), &path, master.expose())
+                    .map(|count| (path, count))
+                    .map_err(error);
                 drop(master);
-                reported(
+                let result = result.and_then(|(path, count)| {
+                    snapshot(&mut store, None, "").map(|state| Snapshot {
+                        notice: Some(format!(
+                            "Выгружено записей: {count} — в файл «{}». Пароли в нём не \
+                             зашифрованы: удалите его, когда перенесёте их.",
+                            path.file_name().unwrap_or_default().to_string_lossy()
+                        )),
+                        exported: Some(path),
+                        ..state
+                    })
+                });
+                done(&events, win, request, result);
+            }
+            Command::Sources { win, request } => {
+                let profile = store.profile_root();
+                // Сайты и логины из хранилища: перенесённое уже новым не считается.
+                // Проверка списка не продлевает автоблокировку.
+                let saved = store.without_touch(|store| {
+                    if !store.is_unlocked() {
+                        return std::collections::HashSet::new();
+                    }
+                    store
+                        .list(None, "")
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|entry| (entry.origin.clone(), entry.username.clone()))
+                        .collect()
+                });
+                emit(
                     &events,
-                    &mut store,
-                    win,
-                    request,
-                    result.map(Some).map_err(error),
+                    Event::Sources {
+                        win,
+                        request,
+                        sources: browsers::sources(&profile, &saved),
+                    },
                 );
             }
             Command::ContainerCreate { win, request, name } => {
@@ -640,7 +735,7 @@ fn error(err: anyhow::Error) -> String {
 }
 
 fn emit(events: &EventLoopProxy<UserEvent>, event: Event) {
-    let _ = events.send_event(UserEvent::Passwords(event));
+    let _ = events.send_event(UserEvent::Passwords(Box::new(event)));
 }
 
 fn snapshot(
@@ -661,6 +756,8 @@ fn snapshot(
         containers,
         entries,
         notice: None,
+        imported: None,
+        exported: None,
     })
 }
 
@@ -671,29 +768,32 @@ fn changed(
     request: u64,
     result: Result<(), String>,
 ) {
-    reported(events, store, win, request, result.map(|()| None));
+    let result = result.and_then(|()| snapshot(store, None, ""));
+    done(events, win, request, result);
 }
 
-/// Как [`changed`], но с итогом для человека (импорт, экспорт): его видит
-/// только окно, которое просило, остальные получают одно новое состояние.
-fn reported(
+/// Ответ окну, которое просило (с итогом для человека — импорт, экспорт), и одно
+/// новое состояние остальным: итог видит только тот, кто просил.
+fn done(
     events: &EventLoopProxy<UserEvent>,
-    store: &mut PasswordStore,
     win: WinId,
     request: u64,
-    result: Result<Option<String>, String>,
+    result: Result<Snapshot, String>,
 ) {
-    match result.and_then(|notice| snapshot(store, None, "").map(|state| (state, notice))) {
-        Ok((state, notice)) => {
+    match result {
+        Ok(state) => {
+            let global = Snapshot {
+                notice: None,
+                imported: None,
+                exported: None,
+                ..state.clone()
+            };
             emit(
                 events,
                 Event::State {
                     win,
                     request,
-                    result: Ok(Snapshot {
-                        notice,
-                        ..state.clone()
-                    }),
+                    result: Ok(state),
                 },
             );
             emit(
@@ -701,7 +801,7 @@ fn reported(
                 Event::State {
                     win,
                     request: 0,
-                    result: Ok(state),
+                    result: Ok(global),
                 },
             );
         }
@@ -714,6 +814,20 @@ fn reported(
             },
         ),
     }
+}
+
+/// Итог импорта словами. Пароли, которые браузер оставил себе, — отдельной фразой:
+/// их переносят файлом.
+fn import_notice(report: &ImportReport) -> String {
+    let mut text = report.summary();
+    if report.locked > 0 {
+        text.push_str(&format!(
+            " Ещё {} браузер зашифровал ключом, который отдаёт только сам себе, — \
+             их перенесите файлом CSV из самого браузера.",
+            report.locked
+        ));
+    }
+    text
 }
 
 /// Создание и разблокировка используют один и тот же путь и для страницы, и для панели.
@@ -998,7 +1112,10 @@ impl App {
             Event::State {
                 request, result, ..
             } => match result {
-                Ok(state) => {
+                Ok(mut state) => {
+                    if let Some(path) = state.exported.take() {
+                        self.passwords.last_export = Some(path);
+                    }
                     if self.passwords.status.unlocked && !state.status.unlocked {
                         let ids = self.passwords.clear_offers();
                         self.send(&ToUi::PasswordOffersClear { ids });
@@ -1018,6 +1135,9 @@ impl App {
                     error: Some(error),
                 }),
             },
+            Event::Sources {
+                request, sources, ..
+            } => self.send(&ToUi::PasswordSources { request, sources }),
             Event::Record {
                 request, result, ..
             } => {
@@ -1230,15 +1350,147 @@ impl App {
         };
         let events = self.events.clone();
         if !script::ask(webview, &js, move |answer| {
-            let _ = events.send_event(UserEvent::Passwords(Event::FillResult {
+            let _ = events.send_event(UserEvent::Passwords(Box::new(Event::FillResult {
                 tab,
                 ok: answer.trim() == "true",
-            }));
+            })));
         }) {
             self.send(&ToUi::Toast {
                 text: "Не удалось вставить пароль на этой странице",
             });
         }
+    }
+
+    /// Импорт: файл CSV, выбранный в системном окне, или пароли браузера. Файл
+    /// читается здесь целиком и уходит фоновому потоку; путь запоминаем, чтобы после
+    /// переноса предложить удалить файл: пароли в нём не зашифрованы.
+    pub(super) fn password_import(&mut self, request: u64, container: String, source: &str) {
+        let from = if source == "csv" {
+            let picked = crate::system::dialog::pick(
+                &self.win().window,
+                crate::system::dialog::Pick::OpenCsv,
+                "Файл с паролями (CSV)",
+                crate::downloads::folder().as_deref(),
+                None,
+            );
+            let Some(path) = picked else {
+                self.password_cancelled(request);
+                return;
+            };
+            match crate::storage::passwords::read_csv(&path) {
+                Ok(bytes) => {
+                    self.passwords.last_import = Some(path);
+                    ImportFrom::Csv(bytes)
+                }
+                Err(err) => {
+                    self.send(&ToUi::PasswordState {
+                        request,
+                        global: false,
+                        state: None,
+                        error: Some(error(err)),
+                    });
+                    return;
+                }
+            }
+        } else if let Some(source) = Source::parse(source) {
+            ImportFrom::Browser(source)
+        } else {
+            return;
+        };
+        self.passwords.command(Command::Import {
+            win: self.cur,
+            request,
+            container,
+            from,
+        });
+    }
+
+    /// Выгрузка в CSV: куда — человек выбирает в системном окне «Сохранить».
+    pub(super) fn password_export(
+        &mut self,
+        request: u64,
+        container: Option<String>,
+        master: Secret,
+    ) {
+        let picked = crate::system::dialog::pick(
+            &self.win().window,
+            crate::system::dialog::Pick::SaveCsv,
+            "Куда сохранить пароли",
+            crate::downloads::folder().as_deref(),
+            Some("Пароли Axiom.csv"),
+        );
+        let Some(path) = picked else {
+            drop(master);
+            self.password_cancelled(request);
+            return;
+        };
+        self.passwords.command(Command::Export {
+            win: self.cur,
+            request,
+            container,
+            path,
+            master,
+        });
+    }
+
+    /// Окно выбора файла закрыли: интерфейс перестаёт ждать ответа.
+    fn password_cancelled(&self, request: u64) {
+        self.send(&ToUi::PasswordState {
+            request,
+            global: false,
+            state: None,
+            error: None,
+        });
+    }
+
+    /// «Удалить файл» после импорта: только тот CSV, из которого Axiom сам только что
+    /// перенёс пароли, — без корзины: там пароли остались бы открытыми.
+    pub(super) fn password_import_delete(&mut self) {
+        let Some(path) = self.passwords.last_import.take() else {
+            return;
+        };
+        let is_csv = path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("csv"));
+        let regular = std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file());
+        let removed = is_csv && regular && std::fs::remove_file(&path).is_ok();
+        self.send(&ToUi::Toast {
+            text: if removed {
+                "Файл с паролями удалён"
+            } else {
+                "Не удалось удалить файл — удалите его сами"
+            },
+        });
+    }
+
+    /// «Показать в папке» у итога экспорта: только файл, который выгрузил сам Axiom.
+    pub(super) fn password_export_show(&self) {
+        let Some(path) = &self.passwords.last_export else {
+            return;
+        };
+        if let Err(err) = crate::downloads::reveal(path) {
+            self.send(&ToUi::Toast {
+                text: &format!("Не удалось открыть папку: {err}"),
+            });
+        }
+    }
+
+    /// Пароли, которые сохранял движок WebView2 прежних версий Axiom, — после переноса
+    /// в хранилище. Только пароли: куки, история и остальное остаются.
+    pub(super) fn password_engine_clear(&self) {
+        let webview = self
+            .tabs
+            .iter()
+            .filter(|tab| !tab.ai && !tab.is_settings() && !self.tabs.is_private(tab.id))
+            .find_map(|tab| tab.webview.as_ref());
+        let cleared = webview.is_some_and(clear_engine_passwords);
+        self.send(&ToUi::Toast {
+            text: if cleared {
+                "Старые копии паролей убраны из движка"
+            } else {
+                "Не удалось убрать старые копии: откройте любую вкладку и повторите"
+            },
+        });
     }
 
     pub(super) fn password_generate(
@@ -1259,6 +1511,51 @@ impl App {
             error,
         });
     }
+}
+
+/// Стирает пароли, сохранённые движком WebView2, в профиле вкладок (`webview` —
+/// любая обычная вкладка: профиль у них общий). `false` — стереть не удалось.
+#[cfg(windows)]
+fn clear_engine_passwords(webview: &wry::WebView) -> bool {
+    use webview2_com::{
+        ClearBrowsingDataCompletedHandler,
+        Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_BROWSING_DATA_KINDS_PASSWORD_AUTOSAVE, ICoreWebView2_13,
+            ICoreWebView2Profile2,
+        },
+    };
+    use windows_core::Interface;
+    use wry::WebViewExtWindows;
+
+    let handler = ClearBrowsingDataCompletedHandler::create(Box::new(|result| {
+        if let Err(err) = result {
+            eprintln!("пароли движка не стёрты: {err}");
+        }
+        Ok(())
+    }));
+    // SAFETY: ядро webview живое, вызов идёт в потоке интерфейса;
+    // обработчик COM держит сам, пока очистка не закончится.
+    let result = unsafe {
+        webview
+            .webview()
+            .cast::<ICoreWebView2_13>()
+            .and_then(|core| core.Profile())
+            .and_then(|profile| profile.cast::<ICoreWebView2Profile2>())
+            .and_then(|profile| {
+                profile
+                    .ClearBrowsingData(COREWEBVIEW2_BROWSING_DATA_KINDS_PASSWORD_AUTOSAVE, &handler)
+            })
+    };
+    if let Err(err) = &result {
+        eprintln!("пароли движка недоступны: {err}");
+    }
+    result.is_ok()
+}
+
+/// WebKitGTK паролей сам не сохраняет: стирать нечего.
+#[cfg(not(windows))]
+fn clear_engine_passwords(_webview: &wry::WebView) -> bool {
+    true
 }
 
 #[cfg(test)]
@@ -1283,6 +1580,8 @@ mod tests {
             last_offer: HashMap::new(),
             last_field: HashMap::new(),
             muted: HashMap::new(),
+            last_import: None,
+            last_export: None,
         }
     }
 

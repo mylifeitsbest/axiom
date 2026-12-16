@@ -1,4 +1,5 @@
-//! Системные окна выбора: папка загрузок и файл CSV для переноса паролей.
+//! Системные окна выбора: папка загрузок. Файл CSV для переноса паролей выбирает
+//! `passwords`.
 
 use crate::{downloads, ipc::ToUi, system::dialog};
 
@@ -44,26 +45,5 @@ impl super::App {
         self.send(&ToUi::Toast {
             text: &format!("Загрузки сохраняются в {shown}"),
         });
-    }
-
-    /// «Выбрать файл» у переноса паролей: системное окно, путь — в поле интерфейса.
-    pub(super) fn pick_csv(&mut self, export: bool) {
-        let start = downloads::folder();
-        let (what, title, name) = if export {
-            (
-                dialog::Pick::SaveCsv,
-                "Куда сохранить пароли",
-                Some("Axiom Passwords.csv"),
-            )
-        } else {
-            (dialog::Pick::OpenCsv, "Файл с паролями (CSV)", None)
-        };
-        let picked = dialog::pick(&self.win().window, what, title, start.as_deref(), name);
-        if let Some(path) = picked {
-            self.send(&ToUi::CsvPicked {
-                path: path.display().to_string(),
-                export,
-            });
-        }
     }
 }

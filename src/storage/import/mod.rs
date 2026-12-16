@@ -3,8 +3,10 @@
 //! Chrome, Edge, Яндекс, Opera, Brave, Vivaldi и Chromium хранят данные одинаково
 //! (это всё Chromium) — их читает [`chromium`]. Firefox и Zen — в [`firefox`].
 //!
-//! Пароли и куки не переносятся: браузеры шифруют их ключом, привязанным к себе
-//! (в Chrome — app-bound encryption), и обходить эту защиту мы не будем.
+//! Куки не переносятся. Пароли переносит менеджер паролей
+//! (`storage::passwords::browsers`) — только те, что браузер позволяет прочитать
+//! программе того же пользователя; ключ, привязанный к самому браузеру (в Chrome
+//! и Edge — app-bound encryption), мы не обходим.
 
 mod chromium;
 mod firefox;
@@ -77,7 +79,7 @@ impl Browser {
         }
     }
 
-    fn is_firefox(self) -> bool {
+    pub(crate) fn is_firefox(self) -> bool {
         matches!(self, Self::Firefox | Self::Zen)
     }
 
@@ -226,6 +228,18 @@ fn find_profile(browser: Browser, quick: bool) -> Option<Profile> {
             chromium::profile(&root)
         }
     })
+}
+
+/// Папка данных браузера на Chromium (`User Data`, у Opera — `Opera Stable`), где
+/// есть `Local State`: в ней ключ паролей и профили. У Firefox — `None`.
+pub(crate) fn chromium_root(browser: Browser) -> Option<PathBuf> {
+    if browser.is_firefox() {
+        return None;
+    }
+    browser
+        .roots()
+        .into_iter()
+        .find(|root| root.join("Local State").is_file())
 }
 
 /// Что показать в интерфейсе: какие браузеры есть на компьютере.

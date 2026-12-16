@@ -149,7 +149,9 @@ pub enum UserEvent {
     /// Ссылка на приложение (`mailto:`, `tg:`…): запрос страницы или итог запуска.
     AppLink(crate::tabs::external::Event),
     /// Локальный менеджер паролей: ответ фонового хранилища или итог вставки.
-    Passwords(crate::app::passwords::Event),
+    /// В коробке: событие менеджера паролей большое, а `UserEvent` копируется в
+    /// очередь целиком (clippy `large_enum_variant` на Linux).
+    Passwords(Box<crate::app::passwords::Event>),
     /// Отправленная форма входа (односторонний канал страницы, секреты в Debug скрыты).
     PasswordSubmit(crate::tabs::passwords::Submission),
     PasswordField {

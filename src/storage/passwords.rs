@@ -29,7 +29,10 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use super::{now_secs, private_dir, write_json};
 
+pub mod browsers;
 mod transfer;
+
+pub use transfer::{ImportReport, read_csv};
 
 const VERSION: u8 = 1;
 const ROOT_FILE: &str = "vault.json";
@@ -340,6 +343,14 @@ impl PasswordStore {
             damaged: self.set_aside,
             unreadable: self.skipped_containers + self.skipped_entries,
         }
+    }
+
+    /// Папка профиля Axiom, в которой лежит хранилище.
+    pub fn profile_root(&self) -> PathBuf {
+        self.root
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default()
     }
 
     pub fn is_unlocked(&self) -> bool {

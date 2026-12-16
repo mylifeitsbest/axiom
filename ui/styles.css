@@ -1305,8 +1305,10 @@ button.trp-row .i{width:15px;height:15px;color:var(--t2)}
 /* ---------- островок (ui/island.js) ----------
    Чёрная чёлка у верхнего края, как вырез на макбуке. В тишине её нет совсем: она
    спрятана за краем окна, а промежутка в ряду вкладок нет. Выезжает вниз, когда звук
-   играет на другой вкладке или идёт загрузка. Цвета свои: чёлка чёрная в любой теме. */
-.isl{position:fixed;top:0;left:50%;z-index:12;width:var(--iw,240px);height:30px;color:#ededed;background:#000;border-radius:0 0 15px 15px;
+   играет на другой вкладке или идёт загрузка. Цвета свои: чёлка чёрная в любой теме.
+   Над листом настроек (z-index 15) и выехавшей боковой панелью (16), под меню и списками
+   (от 20): раскрытая карточка загрузки на вкладке «Настройки» пряталась под листом (#121). */
+.isl{position:fixed;top:0;left:50%;z-index:17;width:var(--iw,240px);height:30px;color:#ededed;background:#000;border-radius:0 0 15px 15px;
   transform:translate(-50%,-115%);opacity:0;pointer-events:none;
   transition:transform calc(420ms*var(--k)) var(--sp),opacity calc(220ms*var(--k)),width calc(460ms*var(--k)) var(--sp),height calc(460ms*var(--k)) var(--sp),border-radius calc(300ms*var(--k)) var(--e),left calc(300ms*var(--k)) var(--e)}
 .isl.on{transform:translate(-50%,0);opacity:1;pointer-events:auto}

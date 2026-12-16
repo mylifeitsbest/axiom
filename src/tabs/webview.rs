@@ -121,6 +121,9 @@ pub struct TabSpec<'a> {
     pub url: &'a str,
     pub bounds: Rect,
     pub visible: bool,
+    /// Клавиатуру — новой странице. Вторая половина разделённого вида появляется на
+    /// экране без неё: активной остаётся та, где человек.
+    pub focus: bool,
     pub look: Look,
     pub ai: bool,
     /// Звук вкладки выключен (после пробуждения — снова): кнопкой или громкостью 0 %.
@@ -232,7 +235,7 @@ fn tab_builder<'a>(
     let builder = builder
         .with_bounds(spec.bounds)
         .with_visible(spec.visible)
-        .with_focused(spec.visible)
+        .with_focused(spec.visible && spec.focus)
         .with_devtools(true)
         .with_hotkeys_zoom(true)
         .with_initialization_script(super::sleep::DRAFT_TRACKER)
@@ -309,6 +312,7 @@ fn finish_tab(webview: &WebView, events: &EventLoopProxy<UserEvent>, spec: TabSp
     downloads::install(webview, Some(id), events.clone());
     super::tools::watch_audio(webview, id, events.clone());
     super::zoom::watch(webview, id, events.clone());
+    super::split::watch(webview, id, events.clone());
     crate::reports::watch(webview, crate::reports::Source::Tab);
     super::error_page::install(webview);
     #[cfg(windows)]

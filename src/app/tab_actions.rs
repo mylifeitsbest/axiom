@@ -349,7 +349,8 @@ impl App {
         let (Some(webview), Some(_), false, true) = (
             webview,
             self.win().island_dock,
-            self.tabs.is_active(id),
+            // Вкладка на экране (и вторая половина разделённого вида) — не в островок.
+            self.tabs.is_shown(id),
             cfg!(any(windows, target_os = "linux")),
         ) else {
             self.send(&ToUi::Peek {

@@ -82,10 +82,12 @@ impl Format {
     }
 }
 
-/// Что снимаем: страницу активной вкладки или панель ИИ.
+/// Что снимаем: страницу активной вкладки, вторую половину разделённого вида
+/// или панель ИИ.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Part {
     Page,
+    Side,
     Ai,
 }
 
@@ -93,6 +95,7 @@ impl Part {
     fn name(self) -> &'static str {
         match self {
             Self::Page => "page",
+            Self::Side => "side",
             Self::Ai => "ai",
         }
     }
@@ -126,6 +129,7 @@ pub struct View {
     seq: u64,
     clear: bool,
     page: Option<Shot>,
+    side: Option<Shot>,
     ai: Option<Shot>,
 }
 
@@ -275,7 +279,9 @@ impl Snapshots {
                 // Webview уже спрятаны: снимаем новую страницу как есть (спрятанной)
                 // и подменяем картинку. Не вышло — останется пустой фон, как раньше.
                 self.next_seq();
-                let page = targets.into_iter().filter(|t| t.part == Part::Page);
+                let page = targets
+                    .into_iter()
+                    .filter(|t| matches!(t.part, Part::Page | Part::Side));
                 self.taken = start(page.collect(), self.seq, events);
                 Step::Wait
             }
@@ -373,6 +379,7 @@ impl Snapshots {
             seq: self.seq,
             clear,
             page: shot(Part::Page),
+            side: shot(Part::Side),
             ai: shot(Part::Ai),
         }
     }
@@ -573,6 +580,6 @@ mod tests {
         let s = Snapshots::default();
         let json = serde_json::to_value(s.view(true)).unwrap_or_default();
         assert_eq!(json["clear"], true);
-        assert!(json["page"].is_null() && json["ai"].is_null());
+        assert!(json["page"].is_null() && json["side"].is_null() && json["ai"].is_null());
     }
 }

@@ -180,7 +180,7 @@ impl App {
         let Some(tab) = self.tabs.get(id) else {
             return;
         };
-        if tab.webview.is_none() || tab.is_internal() || self.tabs.is_active(id) {
+        if tab.webview.is_none() || tab.is_internal() || self.tabs.is_shown(id) {
             return;
         }
         if self.downloads.is_busy(id) {

@@ -17,6 +17,7 @@ pub mod script;
 pub mod sleep;
 pub mod snapshot;
 pub mod sound;
+pub mod split;
 pub mod tools;
 pub mod tracking;
 pub mod volume;
@@ -206,6 +207,13 @@ impl Tab {
         self.no_sleep || sleep::site_kept(sites, &self.url)
     }
 
+    /// Вкладку можно поставить в разделённый вид: страница сайта или новая вкладка,
+    /// не закреплённая. Настройки, история, загрузки и диспетчер задач — нет: их рисует
+    /// интерфейс во всю область страницы.
+    pub fn splittable(&self) -> bool {
+        !self.pinned && (!self.is_internal() || self.is_newtab())
+    }
+
     /// Флаги самой вкладки и список сайтов «не усыплять» не мешают её усыпить.
     /// Активность, звук и загрузки проверяет `App::sleep_candidates`: им нужен webview.
     pub fn may_sleep(&self, sites: &[String]) -> bool {
@@ -247,6 +255,8 @@ pub struct TabStore {
     /// Группы всех окон.
     groups: Vec<Group>,
     next_group: GroupId,
+    /// Пары вкладок разделённого вида (см. `split`): левая в полосе сразу перед правой.
+    splits: Vec<split::Split>,
 }
 
 impl TabStore {
@@ -493,12 +503,26 @@ impl TabStore {
         } else {
             at.max(pinned)
         };
+        let at = self.past_split(win, at);
         let slots = self.slots(win);
         let index = match slots.get(at) {
             Some(&slot) => slot,
             None => slots.last().map_or(self.tabs.len(), |&last| last + 1),
         };
         self.tabs.insert(index, tab);
+    }
+
+    /// Место `at` в полосе окна `win`, которое не разрывает пару разделённого вида:
+    /// между её вкладками — сразу за правой.
+    fn past_split(&self, win: WinId, at: usize) -> usize {
+        let strip: Vec<TabId> = self.in_window(win).map(|t| t.id).collect();
+        let before = at.checked_sub(1).and_then(|i| strip.get(i));
+        match (before, strip.get(at)) {
+            (Some(&l), Some(&r)) if self.splits.iter().any(|s| s.left == l && s.right == r) => {
+                at + 1
+            }
+            _ => at,
+        }
     }
 
     /// Закрепляет вкладку (в конец закреплённых) или открепляет (первой после них),
@@ -539,22 +563,45 @@ impl TabStore {
                 t.group = None;
             }
         }
-        let mut order: Vec<TabId> = self
-            .in_window(win)
-            .filter(|t| t.pinned)
-            .map(|t| t.id)
+        // Пары разделённого вида: правая — в группе левой и сразу за ней.
+        self.prune_splits();
+        let pairs: Vec<(TabId, TabId)> = self
+            .splits
+            .iter()
+            .filter(|s| self.win_of(s.left) == Some(win))
+            .map(|s| (s.left, s.right))
             .collect();
+        for &(left, right) in &pairs {
+            let group = self.group_of(left);
+            if let Some(t) = self.get_mut(right) {
+                t.group = group;
+            }
+        }
+        let push = |order: &mut Vec<TabId>, id: TabId| {
+            if pairs.iter().any(|&(_, r)| r == id) {
+                return;
+            }
+            order.push(id);
+            if let Some(&(_, right)) = pairs.iter().find(|&&(l, _)| l == id) {
+                order.push(right);
+            }
+        };
+        let mut order: Vec<TabId> = Vec::new();
+        for t in self.in_window(win).filter(|t| t.pinned) {
+            push(&mut order, t.id);
+        }
         let mut used: Vec<GroupId> = Vec::new();
         for t in self.in_window(win).filter(|t| !t.pinned) {
             match t.group {
-                None => order.push(t.id),
+                None => push(&mut order, t.id),
                 Some(g) if !used.contains(&g) => {
                     used.push(g);
-                    order.extend(
-                        self.in_window(win)
-                            .filter(|x| !x.pinned && x.group == Some(g))
-                            .map(|x| x.id),
-                    );
+                    for x in self
+                        .in_window(win)
+                        .filter(|x| !x.pinned && x.group == Some(g))
+                    {
+                        push(&mut order, x.id);
+                    }
                 }
                 Some(_) => {}
             }
@@ -727,6 +774,7 @@ impl TabStore {
             let to = if from <= last { last } else { last + 1 };
             self.move_tab_in_strip(id, to);
         }
+        self.carry_partner(id);
         self.settle(win);
     }
 
@@ -742,6 +790,8 @@ impl TabStore {
             tab.group = group;
         }
         self.move_tab_in_strip(id, to);
+        // Вкладку пары тащат вместе со второй.
+        self.carry_partner(id);
         self.settle(win);
     }
 
@@ -837,6 +887,7 @@ impl TabStore {
             let tab = self.tabs.remove(from);
             let win = tab.win;
             self.place(tab, Some(to));
+            self.carry_partner(id);
             self.settle(win);
         }
     }
@@ -907,13 +958,152 @@ impl TabStore {
     /// Место — в полосе окна `opener`; от закреплённой — первой после закреплённых.
     pub fn child_index(&self, opener: TabId) -> Option<usize> {
         let win = self.win_of(opener)?;
-        let start = (self.index_of(opener)? + 1).max(self.pinned_count(win));
+        // Из половины разделённого вида — за всей парой.
+        let mut last = self.index_of(opener)?;
+        if let Some(at) = self.partner(opener).and_then(|p| self.index_of(p)) {
+            last = last.max(at);
+        }
+        let start = (last + 1).max(self.pinned_count(win));
         let children = self
             .in_window(win)
             .skip(start)
             .take_while(|t| t.opener == Some(opener))
             .count();
         Some(start + children)
+    }
+
+    // ---------- разделённый вид ----------
+
+    /// Пара разделённого вида, в которой вкладка.
+    pub fn split_of(&self, id: TabId) -> Option<&split::Split> {
+        self.splits.iter().find(|s| s.has(id))
+    }
+
+    /// Вторая вкладка пары.
+    pub fn partner(&self, id: TabId) -> Option<TabId> {
+        self.split_of(id).and_then(|s| s.other(id))
+    }
+
+    /// Пара на экране окна `win`: в ней его активная вкладка.
+    pub fn shown_split(&self, win: WinId) -> Option<split::Split> {
+        self.active(win).and_then(|a| self.split_of(a)).copied()
+    }
+
+    /// Вкладка на экране своего окна: активная или вторая половина её пары.
+    pub fn is_shown(&self, id: TabId) -> bool {
+        self.is_active(id) || self.partner(id).is_some_and(|p| self.is_active(p))
+    }
+
+    /// Ставит `right` рядом с `left`, справа от неё и в её группу: окно делится между
+    /// ними. Прежние пары обеих вкладок распадаются. `false` — такой пары не бывает:
+    /// вкладки разных окон, закреплённые, служебные или обе — новые вкладки (интерфейс
+    /// рисует только одну).
+    pub fn split(&mut self, left: TabId, right: TabId, ratio: f64) -> bool {
+        let (Some(l), Some(r)) = (self.get(left), self.get(right)) else {
+            return false;
+        };
+        if left == right
+            || l.win != r.win
+            || !l.splittable()
+            || !r.splittable()
+            || (l.is_newtab() && r.is_newtab())
+        {
+            return false;
+        }
+        let win = l.win;
+        self.splits.retain(|s| !s.has(left) && !s.has(right));
+        self.splits.push(split::Split {
+            left,
+            right,
+            ratio: split::clamp_ratio(ratio),
+        });
+        self.carry_partner(left);
+        self.settle(win);
+        true
+    }
+
+    /// Разъединяет пару вкладки: обе остаются на своих местах. `false` — она не в паре.
+    pub fn unsplit(&mut self, id: TabId) -> bool {
+        let before = self.splits.len();
+        self.splits.retain(|s| !s.has(id));
+        self.splits.len() != before
+    }
+
+    /// Новая доля левой половины пары вкладки (разделитель потянули).
+    pub fn set_split_ratio(&mut self, id: TabId, ratio: f64) -> bool {
+        match self.splits.iter_mut().find(|s| s.has(id)) {
+            Some(s) => {
+                s.ratio = split::clamp_ratio(ratio);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// «Поменять местами»: левая становится правой (и в полосе тоже), ширины — зеркально.
+    pub fn swap_split(&mut self, id: TabId) -> bool {
+        let Some(s) = self.splits.iter_mut().find(|s| s.has(id)) else {
+            return false;
+        };
+        std::mem::swap(&mut s.left, &mut s.right);
+        s.ratio = split::clamp_ratio(1.0 - s.ratio);
+        let left = s.left;
+        self.carry_partner(left);
+        if let Some(win) = self.win_of(left) {
+            self.settle(win);
+        }
+        true
+    }
+
+    /// Вторая вкладка пары встаёт рядом с `id` — со своей стороны — и в её группу:
+    /// пару переставляют и переносят в группу целиком.
+    fn carry_partner(&mut self, id: TabId) {
+        let Some(s) = self.split_of(id).copied() else {
+            return;
+        };
+        let Some(partner) = s.other(id) else {
+            return;
+        };
+        let (win, group) = match self.get(id) {
+            Some(t) => (t.win, t.group),
+            None => return,
+        };
+        if self.win_of(partner) != Some(win) {
+            return;
+        }
+        let Some(from) = self.tabs.iter().position(|t| t.id == partner) else {
+            return;
+        };
+        let mut tab = self.tabs.remove(from);
+        tab.group = group;
+        let Some(at) = self.index_of(id) else {
+            self.tabs.insert(from, tab);
+            return;
+        };
+        let at = if s.left == id { at + 1 } else { at };
+        let slots = self.slots(win);
+        let index = match slots.get(at) {
+            Some(&slot) => slot,
+            None => slots.last().map_or(self.tabs.len(), |&last| last + 1),
+        };
+        self.tabs.insert(index, tab);
+    }
+
+    /// Пары, которых больше не может быть: вкладку закрыли, увели в другое окно,
+    /// закрепили.
+    fn prune_splits(&mut self) {
+        let keep: Vec<bool> = self
+            .splits
+            .iter()
+            .map(|s| match (self.get(s.left), self.get(s.right)) {
+                (Some(l), Some(r)) => {
+                    s.left != s.right && l.win == r.win && l.splittable() && r.splittable()
+                }
+                _ => false,
+            })
+            .collect();
+        let mut keep = keep.into_iter();
+        self.splits.retain(|_| keep.next().unwrap_or(false));
     }
 
     /// Какую вкладку окна `win` активировать после закрытия вкладки с индексом `index`:
@@ -1473,5 +1663,117 @@ mod tests {
         s.forget_private_closed();
         assert!(!s.can_restore(true));
         assert!(!s.is_private_window(2));
+    }
+
+    #[test]
+    fn split_pair_stays_side_by_side() {
+        let mut s = store(5);
+        let ids = strip(&s, W);
+        s.set_active(ids[0]);
+        // Пара из первой и четвёртой: четвёртая встаёт сразу за первой.
+        assert!(s.split(ids[0], ids[3], 0.5));
+        assert_eq!(strip(&s, W), vec![ids[0], ids[3], ids[1], ids[2], ids[4]]);
+        assert_eq!(s.partner(ids[0]), Some(ids[3]));
+        assert_eq!(s.partner(ids[3]), Some(ids[0]));
+        assert_eq!(
+            s.shown_split(W).map(|p| (p.left, p.right)),
+            Some((ids[0], ids[3]))
+        );
+        assert!(s.is_shown(ids[0]) && s.is_shown(ids[3]) && !s.is_shown(ids[1]));
+        // Новая вкладка после активной левой — за парой, а не между ними.
+        let n = new_tab(&mut s, W, None);
+        assert_eq!(s.index_of(n), Some(2));
+        // Ссылки из левой половины — тоже за парой и по порядку.
+        let a = s.add(
+            W,
+            "https://a/".into(),
+            String::new(),
+            false,
+            s.child_index(ids[0]),
+        );
+        if let Some(t) = s.get_mut(a) {
+            t.opener = Some(ids[0]);
+        }
+        let b = s.add(
+            W,
+            "https://b/".into(),
+            String::new(),
+            false,
+            s.child_index(ids[0]),
+        );
+        if let Some(t) = s.get_mut(b) {
+            t.opener = Some(ids[0]);
+        }
+        assert_eq!(&strip(&s, W)[..5], &[ids[0], ids[3], a, b, n]);
+        // Место прямо между ними (Ctrl+Shift+T, перестановка) — за правой.
+        s.move_to(ids[4], 1);
+        assert_eq!(&strip(&s, W)[..3], &[ids[0], ids[3], ids[4]]);
+        assert!(s.split_of(ids[0]).is_some());
+        // Активной стала другая вкладка — пары на экране нет, но она есть.
+        s.set_active(ids[1]);
+        assert!(s.shown_split(W).is_none());
+        assert!(!s.is_shown(ids[3]));
+        assert!(s.split_of(ids[3]).is_some());
+    }
+
+    #[test]
+    fn split_pair_moves_and_groups_as_one() {
+        let mut s = store(5);
+        let ids = strip(&s, W);
+        assert!(s.split(ids[1], ids[2], 0.5));
+        // Правую утащили в конец — левая едет вместе с ней.
+        s.move_to_group(ids[2], 4, None);
+        assert_eq!(strip(&s, W), vec![ids[0], ids[3], ids[4], ids[1], ids[2]]);
+        // В группу и из группы — обе.
+        let g = s.new_group(W);
+        s.set_group(ids[1], Some(g));
+        assert_eq!(s.group_tabs(g), vec![ids[1], ids[2]]);
+        s.set_group(ids[2], None);
+        assert!(s.group(g).is_none());
+        assert_eq!(s.group_of(ids[1]), None);
+        assert!(s.split_of(ids[1]).is_some());
+        // Закрепили, увели в другое окно или закрыли — пары больше нет.
+        s.set_pinned(ids[1], true);
+        assert!(s.split_of(ids[2]).is_none());
+        assert!(s.split(ids[3], ids[4], 0.5));
+        s.move_to_window(ids[4], 2, None);
+        assert!(s.split_of(ids[3]).is_none());
+        assert!(s.split(ids[0], ids[3], 0.5));
+        assert!(s.remove(ids[3], false).is_some());
+        assert!(s.split_of(ids[0]).is_none());
+    }
+
+    #[test]
+    fn split_takes_only_pages_and_one_new_tab() {
+        let mut s = store(2);
+        let ids = strip(&s, W);
+        let settings = s.add(W, SETTINGS.into(), SETTINGS_TITLE.into(), false, None);
+        assert!(!s.split(ids[0], settings, 0.5));
+        let blank = s.add(W, omnibox::NEWTAB.into(), String::new(), false, None);
+        let blank2 = s.add(W, omnibox::NEWTAB.into(), String::new(), false, None);
+        // Две новые вкладки рядом интерфейс не нарисует.
+        assert!(!s.split(blank, blank2, 0.5));
+        assert!(!s.split(ids[0], ids[0], 0.5));
+        let other = s.add(2, "https://o.example/".into(), String::new(), false, None);
+        assert!(!s.split(ids[1], other, 0.5));
+        assert!(s.split(ids[0], blank, 0.5));
+        // Новая пара вкладки разрывает её прежнюю.
+        assert!(s.split(blank2, ids[0], 0.3));
+        assert!(s.split_of(blank).is_none());
+        // Поменять местами: и в полосе, и ширины.
+        assert!(s.swap_split(blank2));
+        let pair = s.split_of(ids[0]).copied();
+        assert_eq!(pair.map(|p| (p.left, p.right)), Some((ids[0], blank2)));
+        assert!(pair.is_some_and(|p| (p.ratio - 0.7).abs() < 1e-9));
+        let at = |id| s.index_of(id).unwrap_or_default();
+        assert_eq!(at(ids[0]) + 1, at(blank2));
+        assert!(s.set_split_ratio(blank2, 2.0));
+        assert!(s.split_of(ids[0]).is_some_and(|p| p.ratio < 1.0));
+        assert!(s.unsplit(blank2));
+        assert!(!s.unsplit(blank2));
+        assert!(!s.set_split_ratio(blank2, 0.5));
+        // Закреплённую в пару не поставить.
+        s.set_pinned(ids[1], true);
+        assert!(!s.split(ids[1], blank, 0.5));
     }
 }

@@ -256,6 +256,7 @@ mod linked {
             url,
             bounds: wry::Rect::default(),
             visible: false,
+            focus: false,
             look,
             ai,
             muted: false,

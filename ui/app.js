@@ -77,7 +77,7 @@
   const FAV_COLORS = ['#7F77DD', '#1D9E75', '#D85A30', '#378ADD', '#D4537E', '#BA7517', '#639922', '#534AB7'];
 
   // ---------- состояние ----------
-  const S = { tabs: [], groups: [], active: null, aiOpen: false, canRestore: false, topSites: null, maximized: false };
+  const S = { tabs: [], groups: [], active: null, aiOpen: false, canRestore: false, topSites: null, maximized: false, split: null };
   let A = { ...DEFAULTS };
   // no_sleep_sites: null — настройки ещё не пришли, Rust список не трогает.
   let B = { double_search: true, proxy_mode: 'warp', proxy_custom: '', proxy_bypass: [], warp_ipv6: false, ai_new_chat: true, ai_google_header: false, newtab_frequent: true, newtab_single: true, restore_tabs: true, start_maximized: false, download_dir: '', sleep_minutes: 5, live_tabs: 3, no_sleep_sites: null, onboarded: true, check_updates: true, strip_tracking: true, crash_reports: true, usage_stats: true, adblock: true, adblock_updates: true, search_suggest: true, helper_ai: true, search_engine: 'duckduckgo', search_custom: '', user_agent: 'default', user_agent_custom: '', referer: 'default', referer_custom: '' };
@@ -86,6 +86,43 @@
   let prevActive = null;
 
   const activeTab = () => S.tabs.find((t) => t.id === S.active);
+  // Вторая половина разделённого вида на экране (вкладка рядом с активной) или null.
+  const sideTab = () => {
+    const p = S.split;
+    if (!p || (p.left !== S.active && p.right !== S.active)) return null;
+    const id = p.left === S.active ? p.right : p.left;
+    return S.tabs.find((t) => t.id === id) || null;
+  };
+
+  // ---------- разделённый вид (src/tabs/split.rs) ----------
+  // Две вкладки рядом. Места половин — по той же формуле, что у Rust (`split::panes`):
+  // область страницы без промежутка делится по доле левой, каждой — не уже SV.min.
+  const SV = { gap: 8, frame: 2, min: 220 };
+  // Доля, пока тянут разделитель (до того, как Rust пришлёт новое состояние).
+  let svDrag = null;
+  function svLeft(width, ratio) {
+    const room = Math.max(0, width - SV.gap);
+    if (room < 2 * SV.min) return Math.round(room / 2);
+    const r = Number.isFinite(ratio) ? Math.min(0.9, Math.max(0.1, ratio)) : 0.5;
+    return Math.min(room - SV.min, Math.max(SV.min, Math.round(room * r)));
+  }
+  // Половины от левого края области страницы: { left, right } — x и ширина вместе
+  // с рамкой, l и r — их вкладки. null — страница одна.
+  function svPanes() {
+    const p = S.split;
+    if (!p || !sideTab()) return null;
+    const w = Math.round($('#content').getBoundingClientRect().width);
+    const left = svLeft(w, svDrag ?? p.ratio);
+    return { left: { x: 0, w: left }, right: { x: left + SV.gap, w: Math.max(0, w - SV.gap - left) }, l: p.left, r: p.right };
+  }
+  // Где страница активной вкладки (CSS px окна): вся область, в разделённом виде — её половина.
+  function pageRect() {
+    const c = $('#content').getBoundingClientRect();
+    const p = svPanes();
+    if (!p) return c;
+    const pane = S.active === p.l ? p.left : p.right;
+    return new DOMRect(c.left + pane.x + SV.frame, c.top + SV.frame, Math.max(0, pane.w - 2 * SV.frame), Math.max(0, c.height - 2 * SV.frame));
+  }
   const speed = () => (reduceMotion.matches ? 0 : clamp(A.speed, 0, 3, 1));
   const ms = (n) => Math.round(n * speed());
 
@@ -94,10 +131,13 @@
   // На их месте остаётся снимок страницы (ui/snapshot.js).
   const snap = createSnapshot({
     send,
-    // Что сейчас закрыто нативными webview: id вкладки со страницей и панель ИИ.
+    // Что сейчас закрыто нативными webview: id вкладки со страницей, вторая половина
+    // разделённого вида (side, split — она на экране) и панель ИИ.
     native() {
       const t = activeTab();
-      return { page: isPage(t) && !t.sleeping && !t.waking ? t.id : null, ai: S.aiOpen && aiReady && !isSettings(t) };
+      const s = sideTab();
+      const live = (x) => isPage(x) && !x.sleeping && !x.waking;
+      return { page: live(t) ? t.id : null, side: live(s) ? s.id : null, split: !!s, ai: S.aiOpen && aiReady && !isSettings(t) };
     },
   });
   // Подсказки адресной строки, меню вкладок, панели и закладок и список загрузок
@@ -174,7 +214,7 @@
     // Открыта страница с живым webview: только её масштаб и меняется.
     isPage: () => { const t = activeTab(); return isPage(t) && !t.sleeping; },
     // Место страницы: правее неё — панель ИИ (тоже нативный webview) или край окна.
-    page: () => $('#content').getBoundingClientRect(),
+    page: () => pageRect(),
     // Дыра в странице одна: окошко щита рекламы уступает её окошку масштаба.
     opening: () => { ab.close(); wp.close(); },
   });
@@ -208,6 +248,7 @@
   // ---------- меню вкладки (ui/tabmenu.js) ----------
   const tm = createTabMenu({
     send, ms, esc, setOverlay, NEWTAB, tabs: () => S.tabs, groups: () => S.groups, canRestore: () => S.canRestore, volume: () => SYS.platform !== 'linux',
+    active: () => S.active,
     // Меню панели: перенести её к другому краю окна или открыть раскладку.
     barDown: () => barDown(),
     bar(what) {
@@ -339,7 +380,7 @@
       if (key !== lastLayout) { lastLayout = key; send(msg); }
     });
   }
-  const ro = new ResizeObserver(queueLayout);
+  const ro = new ResizeObserver(() => { queueLayout(); renderSplit(); });
   ro.observe($('#content'));
   ro.observe($('#aiBody'));
   addEventListener('resize', () => { queueLayout(); if ($('#sug').classList.contains('on')) positionSug(); });
@@ -796,9 +837,15 @@
       el.classList.toggle('ld', !!t.loading && !t.sleeping);
       const awake = !!t.no_sleep || !!t.site_no_sleep;
       el.classList.toggle('nosleep', awake);
+      // Пара разделённого вида — одной плашкой: левая (svl) и правая (svr) рядом.
+      const pair = t.split != null ? S.tabs.find((x) => x.id === t.split) : null;
+      const left = !!pair && S.tabs.indexOf(t) < S.tabs.indexOf(pair);
+      el.classList.toggle('svl', !!pair && left);
+      el.classList.toggle('svr', !!pair && !left);
       const title = t.title || (t.url === NEWTAB ? 'Новая вкладка' : t.url);
       el.querySelector('.tt').textContent = title;
-      el.title = t.sleeping ? `${title} — спит` : awake ? `${title} — не засыпает` : title;
+      const pairTitle = pair ? pair.title || (pair.url === NEWTAB ? 'Новая вкладка' : pair.url) : '';
+      el.title = (t.sleeping ? `${title} — спит` : awake ? `${title} — не засыпает` : title) + (pair ? `\nРядом с «${pairTitle}»` : '');
       renderTabSound(el, t);
       const key = parseUrl(t.url)?.origin || t.url;
       const slot = el.querySelector('.favslot');
@@ -1072,10 +1119,12 @@
   const dp = createDlPage({ esc, send, toast: (t) => toast(t), copyText: (t) => copyText(t), dl });
   function renderContent() {
     const t = activeTab();
-    const nt = !t || t.url === NEWTAB;
+    // Новая вкладка на экране: активная или вторая половина пары рядом со страницей.
+    const own = !t || t.url === NEWTAB;
+    const nt = own || sideTab()?.url === NEWTAB;
     const c = $('#content');
     c.classList.toggle('nt', nt);
-    const zz = !!t && !nt && (!!t.sleeping || !!t.waking);
+    const zz = !!t && !own && (!!t.sleeping || !!t.waking);
     c.classList.toggle('zz', zz);
     if (zz) renderWaking(t);
     newtab.render(nt, S.topSites);
@@ -1091,9 +1140,87 @@
     dp.render(ds, t?.id);
     if (S.active !== prevActive) {
       prevActive = S.active;
-      if (nt && mode === 'url' && !overlayReasons.has('onb')) requestAnimationFrame(() => newtab.focus());
+      if (own && mode === 'url' && !overlayReasons.has('onb')) requestAnimationFrame(() => newtab.focus());
+      // Активной стала страница рядом с новой вкладкой: поле новой вкладки не держит
+      // клавиатуру, иначе набранное ушло бы странице.
+      else if (!own && $('#newtab').contains(document.activeElement)) document.activeElement.blur();
     }
+    renderSplit();
   }
+
+  // Рамки половин, разделитель и места того, что рисует интерфейс: новой вкладки
+  // (в своей половине, даже если активна страница рядом) и заглушки пробуждения.
+  function renderSplit() {
+    const c = $('#content');
+    const p = svPanes();
+    c.classList.toggle('sv', !!p);
+    if (!p) return;
+    const put = (el, pane) => Object.assign(el.style, { left: pane.x + 'px', width: pane.w + 'px' });
+    put($('#svL'), p.left);
+    put($('#svR'), p.right);
+    put($('#svBar'), { x: p.left.w, w: SV.gap });
+    $('#svL').classList.toggle('on', S.active === p.l);
+    $('#svR').classList.toggle('on', S.active === p.r);
+    const pane = (id) => (id === p.l ? p.left : p.right);
+    const at = (name, id) => {
+      const q = pane(id);
+      c.style.setProperty(`--sv-${name}-x`, q.x + SV.frame + 'px');
+      c.style.setProperty(`--sv-${name}-w`, Math.max(0, q.w - 2 * SV.frame) + 'px');
+    };
+    const t = activeTab();
+    const s = sideTab();
+    at('nt', t?.url === NEWTAB || s?.url !== NEWTAB ? S.active : s.id);
+    at('zz', S.active);
+  }
+  // Щелчок (или клавиатура) в новой вкладке во второй половине делает её активной:
+  // набранное в ней откроется в ней, а не в странице рядом.
+  const sideNewtab = () => {
+    const s = sideTab();
+    if (s?.url === NEWTAB) send({ cmd: 'activate_tab', id: s.id });
+  };
+  $('#newtab').addEventListener('pointerdown', sideNewtab, true);
+  $('#newtab').addEventListener('focusin', sideNewtab);
+  // Разделитель: тянут — меняется доля левой половины, двойной щелчок — поровну.
+  $('#svBar').addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || !S.split) return;
+    e.preventDefault();
+    const bar = e.currentTarget;
+    bar.setPointerCapture(e.pointerId);
+    bar.classList.add('drag');
+    let raf = 0;
+    const flush = () => { raf = 0; if (svDrag != null) send({ cmd: 'split_ratio', ratio: svDrag }); };
+    const move = (ev) => {
+      const c = $('#content').getBoundingClientRect();
+      const room = Math.max(1, Math.round(c.width) - SV.gap);
+      svDrag = Math.min(1, Math.max(0, (ev.clientX - c.left - SV.gap / 2) / room));
+      renderSplit();
+      if (!raf) raf = requestAnimationFrame(flush);
+    };
+    const up = () => {
+      bar.classList.remove('drag');
+      bar.removeEventListener('pointermove', move);
+      bar.removeEventListener('pointerup', up);
+      bar.removeEventListener('pointercancel', up);
+      cancelAnimationFrame(raf);
+      raf = 0;
+      if (svDrag != null && S.split) {
+        const ratio = Math.min(0.9, Math.max(0.1, svDrag));
+        S.split.ratio = ratio;
+        send({ cmd: 'split_ratio', ratio, done: true });
+      }
+      svDrag = null;
+      renderSplit();
+    };
+    bar.addEventListener('pointermove', move);
+    bar.addEventListener('pointerup', up);
+    bar.addEventListener('pointercancel', up);
+  });
+  $('#svBar').addEventListener('dblclick', () => {
+    if (!S.split) return;
+    S.split.ratio = 0.5;
+    send({ cmd: 'split_ratio', ratio: 0.5, done: true });
+    renderSplit();
+  });
 
   // ---------- полоска загрузки страницы ----------
   // Страница — нативный webview поверх #content: всё, что интерфейс рисует на её месте,
@@ -1108,7 +1235,7 @@
   let plTab = null; // вкладка, чью загрузку сейчас показывает полоска
   let plTimer = 0;
   function placeLoader() {
-    const c = $('#content').getBoundingClientRect();
+    const c = pageRect();
     const down = barDown();
     const tabEl = tabEls.get(plTab ?? S.active);
     if (!down && c.top < PL_LINE && tabEl) {
@@ -1998,6 +2125,7 @@
         canRestore: !!m.can_restore,
         // Плитки приходят только для новой вкладки (null — открыта страница).
         topSites: Array.isArray(m.top_sites) ? m.top_sites : S.topSites,
+        split: m.split && typeof m.split === 'object' ? m.split : null,
       });
       render();
     },

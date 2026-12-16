@@ -1538,3 +1538,27 @@ button.trp-row .i{width:15px;height:15px;color:var(--t2)}
 /* Лист настроек при открытой панели — справа от неё, а не поверх. */
 .app.hp-open:not(.hp-closing) .sheet{left:calc(var(--gap)*2 + min(var(--hp-w),42vw))}
 .app.hp-open:not(.hp-closing)[data-layout=side] .sheet{left:calc(var(--gap)*3 + var(--side-w) + min(var(--hp-w),42vw))}
+
+/* ---------- разделённый вид (src/tabs/split.rs) ----------
+   Две вкладки рядом: область страницы делится на две половины с промежутком 8 px
+   (в нём разделитель) и рамкой 2 px вокруг каждой — у активной она цвета акцента.
+   Сами страницы — нативные webview внутри рамок; места половин app.js (svPanes)
+   считает по той же формуле, что и Rust. Новая вкладка и заглушка пробуждения —
+   в своей половине. */
+.content.sv{background:transparent;box-shadow:none}
+.svw{position:absolute;inset:0;display:none;pointer-events:none}
+.content.sv .svw{display:block}
+.sv-pane{position:absolute;top:0;bottom:0;border-radius:4px;background:var(--pg);box-shadow:inset 0 0 0 2px var(--line);transition:box-shadow var(--d2)}
+.sv-pane.on{box-shadow:inset 0 0 0 2px var(--acc)}
+.sv-bar{position:absolute;top:0;bottom:0;pointer-events:auto;cursor:col-resize;touch-action:none}
+.sv-bar::after{content:"";position:absolute;top:50%;left:50%;width:4px;height:40px;margin:-20px 0 0 -2px;border-radius:2px;background:var(--s3);transition:background-color var(--d1),height var(--d2) var(--e),margin var(--d2) var(--e)}
+.sv-bar:hover::after,.sv-bar.drag::after{height:64px;margin-top:-32px;background:var(--acc)}
+.content.sv .newtab{inset:2px auto 2px var(--sv-nt-x,0);width:var(--sv-nt-w,100%);border-radius:2px}
+.content.sv .sleeping{inset:2px auto 2px var(--sv-zz-x,0);width:var(--sv-zz-w,100%)}
+/* В полосе пара — одна плашка из двух вкладок: общая обводка, между ними — черта. */
+.tablist .tab.svl,.tablist .tab.svr{--sv-ring:color-mix(in oklab,var(--acc) 45%,transparent)}
+.tablist .tab.svl{border-top-right-radius:0;border-bottom-right-radius:0;box-shadow:inset 1px 0 var(--sv-ring),inset 0 1px var(--sv-ring),inset 0 -1px var(--sv-ring)}
+.tablist .tab.svr{margin-left:-2px;border-top-left-radius:0;border-bottom-left-radius:0;box-shadow:inset -1px 0 var(--sv-ring),inset 0 1px var(--sv-ring),inset 0 -1px var(--sv-ring),inset 1px 0 color-mix(in oklab,var(--acc) 25%,transparent)}
+.tablist .tab.svl:not(.on),.tablist .tab.svr:not(.on){background:color-mix(in oklab,var(--s1) 40%,transparent)}
+[data-layout=side] .tablist .tab.svl{border-radius:calc(var(--r)*.8) calc(var(--r)*.8) 0 0;box-shadow:inset 1px 0 var(--sv-ring),inset -1px 0 var(--sv-ring),inset 0 1px var(--sv-ring)}
+[data-layout=side] .tablist .tab.svr{margin-left:0;margin-top:-2px;border-radius:0 0 calc(var(--r)*.8) calc(var(--r)*.8);box-shadow:inset 1px 0 var(--sv-ring),inset -1px 0 var(--sv-ring),inset 0 -1px var(--sv-ring),inset 0 1px color-mix(in oklab,var(--acc) 25%,transparent)}

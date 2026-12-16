@@ -253,8 +253,9 @@ impl App {
 
     /// Вырезы в нативных webview под окнами интерфейса: под окошком масштаба (щита,
     /// WARP) — в окне, где оно открыто, и под подсказками и меню (`Win::popups`) — в
-    /// каждом окне. Режутся страница активной вкладки и панель ИИ, если окно на неё
-    /// заходит. Во весь экран страница закрывает и окна интерфейса — вырезов нет.
+    /// каждом окне. Режутся страница активной вкладки (в разделённом виде — обе
+    /// половины) и панель ИИ, если окно на неё заходит. Во весь экран страница
+    /// закрывает и окна интерфейса — вырезов нет.
     pub(super) fn sync_holes(&mut self) {
         let mut pages: Vec<(TabId, Vec<zoom::Hole>)> = Vec::new();
         let mut ai: Vec<zoom::Hole> = Vec::new();
@@ -282,13 +283,18 @@ impl App {
                     .filter_map(|&(rect, radius)| zoom::hole(rect, radius, area, scale))
                     .collect()
             };
-            if let (Some(page), Some(tab)) = (
-                content_area(w),
-                self.tabs.active_tab(w.id).filter(|t| t.webview.is_some()),
-            ) {
-                let holes = cut(page);
-                if !holes.is_empty() {
-                    pages.push((tab.id, holes));
+            // Страница активной вкладки, в разделённом виде — обе половины, каждая
+            // со своего места.
+            let places = w
+                .content
+                .map(|rect| self.page_places(w, rect, true))
+                .unwrap_or_default();
+            for (id, place) in places {
+                if self.tabs.get(id).is_some_and(|t| t.webview.is_some()) {
+                    let holes = cut(logical_area(place, w));
+                    if !holes.is_empty() {
+                        pages.push((id, holes));
+                    }
                 }
             }
             if self.ai_win == w.id
@@ -328,11 +334,6 @@ impl App {
             }
         }
     }
-}
-
-/// Место страницы в окне (логические px).
-fn content_area(win: &super::Win) -> Option<Area> {
-    win.content.map(|rect| logical_area(rect, win))
 }
 
 /// Область окна в логических px.

@@ -571,6 +571,29 @@ pub enum UiCmd {
     CloseTabsRight {
         id: u64,
     },
+    /// «Открыть рядом с текущей вкладкой»: активная вкладка окна и эта — рядом.
+    SplitTab {
+        id: u64,
+    },
+    /// «Новая вкладка рядом»: эта вкладка и новая справа от неё.
+    SplitNew {
+        id: u64,
+    },
+    /// «Разъединить вкладки»: пара этой вкладки распадается.
+    Unsplit {
+        id: u64,
+    },
+    /// «Поменять местами» половины пары этой вкладки.
+    SplitSwap {
+        id: u64,
+    },
+    /// Разделитель между половинами потянули: доля левой половины пары на экране.
+    /// `done` — кнопку отпустили (запомнить в сессии).
+    SplitRatio {
+        ratio: f64,
+        #[serde(default)]
+        done: bool,
+    },
     /// Перенести закладки и историю из другого браузера.
     Import {
         browser: crate::storage::import::Browser,
@@ -855,6 +878,11 @@ fn validate(cmd: &UiCmd) -> Result<(), IpcError> {
             }
         }
         UiCmd::Hotkey { action } => short(action, 32, "hotkey")?,
+        UiCmd::SplitRatio { ratio, .. } => {
+            if !(ratio.is_finite() && (0.0..=1.0).contains(ratio)) {
+                return Err(IpcError::Invalid("split_ratio"));
+            }
+        }
         UiCmd::EditGroup { name, color, .. } => {
             if let Some(name) = name {
                 short(name, 4 * crate::tabs::MAX_GROUP_NAME, "group_name")?;
@@ -1076,6 +1104,18 @@ pub struct TabView<'a> {
     pub pinned: bool,
     /// Группа вкладки (из `ToUi::State::groups`).
     pub group: Option<u64>,
+    /// Вторая вкладка разделённого вида, если вкладка в паре.
+    pub split: Option<u64>,
+}
+
+/// Пара разделённого вида на экране окна (в ней активная вкладка).
+#[derive(Debug, Serialize)]
+pub struct SplitView {
+    pub left: u64,
+    pub right: u64,
+    /// Доля левой половины: интерфейс рисует рамки и разделитель по той же формуле,
+    /// что и Rust ставит страницы (`tabs::split::panes`).
+    pub ratio: f64,
 }
 
 /// Группа вкладок окна: метка с названием и цветом перед своими вкладками.
@@ -1137,6 +1177,8 @@ pub enum ToUi<'a> {
         top_sites: Option<Vec<Site>>,
         /// Группы вкладок этого окна в порядке полосы.
         groups: Vec<GroupView<'a>>,
+        /// Разделённый вид на экране; `None` — страница одна.
+        split: Option<SplitView>,
     },
     /// Из меню вкладки создана группа: интерфейс открывает её меню, чтобы назвать её.
     GroupCreated {
@@ -1931,6 +1973,41 @@ mod tests {
             parse(r#"{"cmd":"hotkey","action":"view_source"}"#),
             Ok(UiCmd::Hotkey { action }) if crate::ui::hotkeys::Hotkey::parse(&action).is_some()
         ));
+    }
+
+    #[test]
+    fn parses_split_commands() {
+        assert!(matches!(
+            parse(r#"{"cmd":"split_tab","id":3}"#),
+            Ok(UiCmd::SplitTab { id: 3 })
+        ));
+        assert!(matches!(
+            parse(r#"{"cmd":"split_new","id":3}"#),
+            Ok(UiCmd::SplitNew { id: 3 })
+        ));
+        assert!(matches!(
+            parse(r#"{"cmd":"unsplit","id":4}"#),
+            Ok(UiCmd::Unsplit { id: 4 })
+        ));
+        assert!(matches!(
+            parse(r#"{"cmd":"split_swap","id":4}"#),
+            Ok(UiCmd::SplitSwap { id: 4 })
+        ));
+        // Доля без `done` — разделитель ещё тянут.
+        assert!(matches!(
+            parse(r#"{"cmd":"split_ratio","ratio":0.25}"#),
+            Ok(UiCmd::SplitRatio { done: false, .. })
+        ));
+        assert!(matches!(
+            parse(r#"{"cmd":"split_ratio","ratio":0.5,"done":true}"#),
+            Ok(UiCmd::SplitRatio { done: true, .. })
+        ));
+        // Доля — только от 0 до 1; без номера вкладки пункты меню не работают.
+        assert!(parse(r#"{"cmd":"split_ratio","ratio":1.5}"#).is_err());
+        assert!(parse(r#"{"cmd":"split_ratio","ratio":-0.1}"#).is_err());
+        assert!(parse(r#"{"cmd":"split_ratio"}"#).is_err());
+        assert!(parse(r#"{"cmd":"split_tab"}"#).is_err());
+        assert!(parse(r#"{"cmd":"unsplit","id":"4"}"#).is_err());
     }
 
     #[test]

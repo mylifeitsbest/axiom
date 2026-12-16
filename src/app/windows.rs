@@ -67,6 +67,9 @@ impl Win {
             settings_leaving: None,
             island_dock: None,
             place: None,
+            shown_side: std::cell::Cell::new(None),
+            side_since: std::cell::Cell::new(None),
+            pages_shown: std::cell::Cell::new(false),
         };
         win.remember_place();
         win
@@ -190,6 +193,7 @@ impl App {
         let tab = match event {
             UserEvent::Ui(win, _) => return self.known(*win),
             UserEvent::TabTitle(id, _)
+            | UserEvent::PageFocused(id)
             | UserEvent::TabZoom(id, _)
             | UserEvent::SleepChecked(id, _)
             | UserEvent::Waking(id, _)
@@ -642,6 +646,9 @@ impl App {
             return;
         }
         let was_active = self.tabs.is_active(id);
+        // Вторая половина разделённого вида уезжает: пара распадается, оставшаяся —
+        // на всю область.
+        let was_side = !was_active && self.tabs.is_shown(id);
         let index = self.tabs.index_of(id).unwrap_or(0);
         // Что вкладка держала в прежнем окне: остров с видео, полный экран, вырез под
         // окошком масштаба, окошко разрешения, заглушку пробуждения.
@@ -676,6 +683,10 @@ impl App {
         } else if was_active && let Some(next) = self.tabs.successor_for(from, index) {
             self.enter(from);
             self.activate(next);
+        } else if was_side {
+            self.enter(from);
+            self.apply_layout();
+            self.sync_holes();
         }
         self.enter(win);
         self.activate(id);

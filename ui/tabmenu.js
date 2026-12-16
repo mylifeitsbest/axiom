@@ -1,7 +1,7 @@
 'use strict';
 // Меню вкладки по правому клику: перезагрузить, дублировать, закрепить, добавить в группу,
-// перенести в новое окно, звук и громкость, «не усыплять» (вкладку или весь её сайт),
-// закрыть эту, другие или те, что справа, и вернуть закрытую.
+// открыть рядом (разделённый вид), перенести в новое окно, звук и громкость, «не усыплять»
+// (вкладку или весь её сайт), закрыть эту, другие или те, что справа, и вернуть закрытую.
 // Правый клик по пустому месту панели — меню самой панели: перенести её к другому
 // краю окна, открыть раскладку, вернуть закрытую вкладку.
 // Правый клик по метке группы — меню группы: название, цвет, свернуть, новая вкладка
@@ -32,6 +32,7 @@ function createTabMenu(ax) {
   const COMMANDS = {
     reload: 'reload_tab', duplicate: 'duplicate_tab', window: 'tab_to_window', mute: 'toggle_mute', nosleep: 'toggle_no_sleep', sitesleep: 'toggle_site_no_sleep',
     close: 'close_tab', others: 'close_other_tabs', right: 'close_tabs_right', 'g-new': 'group_tab', 'g-out': 'ungroup_tab',
+    split: 'split_tab', 'split-new': 'split_new', unsplit: 'unsplit', swap: 'split_swap',
   };
   const GROUP_COMMANDS = { 'gm-newtab': 'group_new_tab', 'gm-ungroup': 'ungroup', 'gm-close': 'close_group' };
   // Чьё меню: 'tab' — вкладки tabId, 'bar' — панели, 'group' — группы groupId.
@@ -86,12 +87,24 @@ function createTabMenu(ax) {
     const right = i >= 0 && tabs.slice(i + 1).some((x) => !x.pinned);
     // Других групп в окне нет — сразу «в новую группу», есть — выбор на своей странице.
     const groups = (ax.groups?.() || []).some((g) => g.id !== t.group);
+    // Разделённый вид: рядом можно поставить страницу или новую вкладку (не две новые),
+    // не закреплённую. В паре — поменять половины местами или разъединить.
+    const act = tabs.find((x) => x.id === ax.active?.());
+    const splittable = (x) => !!x && !x.pinned && (x.url === ax.NEWTAB || !isInternal(x));
+    const split = t.split != null ? [
+      { a: 'swap', ic: 'swap', t: 'Поменять местами' },
+      { a: 'unsplit', ic: 'unsplit', t: 'Разъединить вкладки' },
+    ] : [
+      ...(act && act.id !== t.id ? [{ a: 'split', ic: 'split', t: 'Открыть рядом с текущей вкладкой', off: !splittable(t) || !splittable(act) || (t.url === ax.NEWTAB && act.url === ax.NEWTAB) }] : []),
+      { a: 'split-new', ic: 'splitNew', t: 'Новая вкладка рядом', off: !splittable(t) || t.url === ax.NEWTAB },
+    ];
     return [
       { a: 'reload', ic: 'reload', t: 'Перезагрузить', k: 'Ctrl+R', off: !pageOn },
       { a: 'duplicate', ic: 'copy', t: 'Дублировать' },
       t.pinned ? { a: 'unpin', ic: 'untack', t: 'Открепить вкладку' } : { a: 'pin', ic: 'tack', t: 'Закрепить вкладку' },
       groups ? { a: 'g-pick', ic: 'grp', t: 'Добавить в группу', sub: true } : { a: 'g-new', ic: 'grp', t: 'Добавить в новую группу' },
       ...(t.group != null ? [{ a: 'g-out', ic: 'ungrp', t: 'Убрать из группы' }] : []),
+      ...split,
       // Единственная вкладка и так одна в своём окне.
       { a: 'window', ic: 'popout', t: 'Переместить в новое окно', off: tabs.length < 2 },
       { a: 'mute', ic: t.muted ? 'vol' : 'mute', t: t.muted ? 'Включить звук' : 'Выключить звук', k: 'Ctrl+M', off: !pageOn },

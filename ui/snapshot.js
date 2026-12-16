@@ -6,7 +6,8 @@
 // ещё сверху, анимация появления окна придержана: иначе её начало прошло бы под ней.
 // При закрытии Rust сначала показывает webview и лишь потом присылает clear.
 function createSnapshot(ax) {
-  const HOSTS = { page: '#content', ai: '#aiBody' };
+  // side — вторая половина разделённого вида: тоже в области страницы, на своём месте.
+  const HOSTS = { page: '#content', side: '#content', ai: '#aiBody' };
   // Настройкам снимок не нужен: это отдельная вкладка, под ней страницы нет.
   const POPUPS = { sug: '#sug', dl: '#dlp', upd: '#upp', trp: '#trp', tabm: '#tabm', onb: '#onb' };
   // Rust ждёт снимок до 1 с (CAPTURE_LIMIT) и наш ответ 250 мс — дольше окно не придерживаем.
@@ -32,7 +33,7 @@ function createSnapshot(ax) {
       open = true;
       clearTimeout(leftTimer);
       const n = ax.native();
-      waiting = n.page != null || n.ai;
+      waiting = n.page != null || n.side != null || n.ai;
       if (waiting) waitTimer = setTimeout(reveal, WAIT_LIMIT);
     }
     if (waiting) hold(reason);
@@ -95,7 +96,7 @@ function createSnapshot(ax) {
       if (seq !== g || !open) return;
       const box = shots[k]?.box || document.body.appendChild(Object.assign(document.createElement('div'), { className: 'snap' }));
       box.replaceChildren(img);
-      shots[k] = { box, img, seq: g, tab: s.tab, r: s };
+      shots[k] = { box, img, seq: g, tab: s.tab, r: s, half: !!ax.native().split };
       place(k);
     }, () => { if (!(shots[k]?.seq > g)) drop(k); });
   }
@@ -111,6 +112,8 @@ function createSnapshot(ax) {
   // Снимок лежит ровно там, где был webview (r — его место в физических пикселях).
   // Если раскладка с тех пор сменилась (окно растянули), рамка идёт за областью
   // контента, а картинка остаётся у её угла в своём размере — без растяжения.
+  // Половина разделённого вида занимает только часть области: она на своём месте,
+  // пока в область помещается.
   function place(k) {
     const s = shots[k];
     const host = document.querySelector(HOSTS[k]);
@@ -119,7 +122,8 @@ function createSnapshot(ax) {
     const r = s.r;
     const b = host.getBoundingClientRect();
     const near = (css, px) => Math.abs(Math.round(css) - px / d) < 1;
-    const same = near(b.left, r.x) && near(b.top, r.y) && near(b.width, r.w) && near(b.height, r.h);
+    const inside = r.x / d >= b.left - 1 && r.y / d >= b.top - 1 && (r.x + r.w) / d <= b.right + 1 && (r.y + r.h) / d <= b.bottom + 1;
+    const same = (near(b.left, r.x) && near(b.top, r.y) && near(b.width, r.w) && near(b.height, r.h)) || (s.half && inside);
     const [x, y, w, h] = same ? [r.x / d, r.y / d, r.w / d, r.h / d] : [b.left, b.top, b.width, b.height].map(Math.round);
     Object.assign(s.box.style, { left: x + 'px', top: y + 'px', width: w + 'px', height: h + 'px' });
     Object.assign(s.img.style, { width: r.w / d + 'px', height: r.h / d + 'px' });
@@ -129,6 +133,7 @@ function createSnapshot(ax) {
   function sync() {
     const n = ax.native();
     if (shots.page && shots.page.tab !== n.page) drop('page');
+    if (shots.side && shots.side.tab !== n.side) drop('side');
     if (shots.ai && !n.ai) drop('ai');
     for (const k of Object.keys(shots)) place(k);
   }

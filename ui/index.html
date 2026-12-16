@@ -38,6 +38,12 @@
     </aside>
 
     <section class="content nt" id="content">
+      <!-- Разделённый вид: рамки половин (у активной — цвета акцента) и разделитель между
+           ними. Страницы — нативные webview поверх рамок, места считает Rust. -->
+      <div class="svw" id="svw">
+        <i class="sv-pane" id="svL"></i><i class="sv-pane" id="svR"></i>
+        <div class="sv-bar" id="svBar" role="separator" aria-orientation="vertical" aria-label="Граница между вкладками" title="Потяните, чтобы изменить ширину. Двойной щелчок — поровну"></div>
+      </div>
       <div class="newtab" id="newtab">
         <i class="nt-wall" aria-hidden="true"></i>
         <div class="nt-bg"><i class="nt-glow"></i></div>

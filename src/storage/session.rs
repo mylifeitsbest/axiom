@@ -6,6 +6,9 @@
 //!
 //! Группы вкладок — списком `groups`, а вкладка группы называет номер своей группы.
 //! Версии без групп этих полей не знают и открывают те же вкладки без групп.
+//!
+//! Пару разделённого вида помнит левая вкладка (`split` — доля её половины), пара ей —
+//! следующая вкладка того же окна.
 
 use serde::{Deserialize, Serialize};
 
@@ -34,6 +37,10 @@ pub struct SavedTab {
     /// Номер группы вкладки из `Session::groups`; нет — вкладка не в группе.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<u64>,
+    /// Левая вкладка разделённого вида: доля её половины, а пара ей — следующая
+    /// вкладка окна. Старые версии поля не знают и открывают обе вкладки как обычные.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split: Option<f64>,
 }
 
 /// Группа вкладок в сессии.
@@ -131,16 +138,30 @@ impl Session {
             let mut kept = Vec::new();
             // Выброшенные вкладки левее активной сдвигают её номер.
             let mut active = window.active;
+            // Пара разделённого вида — левая вкладка и следующая: следующую выбросили —
+            // пары нет (иначе левая встала бы в пару с чужой вкладкой).
+            let mut paired = false;
             for (i, tab) in tabs.by_ref().take(window.tabs).enumerate() {
                 let extra = (tab.url == SETTINGS && std::mem::replace(&mut settings, true))
                     || (tab.url == HISTORY && std::mem::replace(&mut history, true))
                     || (tab.url == TASKS && std::mem::replace(&mut tasks, true))
                     || (tab.url == DOWNLOADS && std::mem::replace(&mut downloads, true));
                 if is_restorable(&tab.url) && !extra && kept_tabs.len() + kept.len() < MAX_TABS {
+                    paired = tab.split.is_some();
                     kept.push(tab);
-                } else if i < window.active {
+                    continue;
+                }
+                if std::mem::take(&mut paired)
+                    && let Some(left) = kept.last_mut()
+                {
+                    left.split = None;
+                }
+                if i < window.active {
                     active = active.saturating_sub(1);
                 }
+            }
+            if paired && let Some(left) = kept.last_mut() {
+                left.split = None;
             }
             if kept.is_empty() {
                 continue;
@@ -189,6 +210,7 @@ impl Session {
             .cloned()
             .map(|mut t| {
                 t.group = None;
+                t.split = None;
                 t
             })
             .collect();
@@ -200,6 +222,7 @@ impl Session {
             volume: full_volume(),
             pinned: false,
             group: None,
+            split: None,
         });
         let active = tabs.len() - 1;
         let window = SavedWindow {
@@ -287,7 +310,42 @@ mod tests {
             volume: crate::tabs::volume::FULL,
             pinned: false,
             group: None,
+            split: None,
         }
+    }
+
+    #[test]
+    fn split_pairs_round_trip_without_lost_halves() {
+        let pair = |url: &str| SavedTab {
+            split: Some(0.4),
+            ..tab(url)
+        };
+        let saved = Session {
+            tabs: vec![
+                pair("https://a.example/"),
+                tab("https://b.example/"),
+                // Правую не восстановить — левая остаётся одна.
+                pair("https://c.example/"),
+                tab("about:blank"),
+                tab("https://d.example/"),
+                // Последняя вкладка окна в паре быть не может.
+                pair("https://e.example/"),
+            ],
+            active: 0,
+            windows: vec![window(6, 0)],
+            groups: Vec::new(),
+        };
+        let json = serde_json::to_string(&saved).unwrap_or_default();
+        // Вкладки не в паре поля не пишут: файл прежних версий тот же.
+        assert_eq!(json.matches("\"split\"").count(), 3);
+        let back = serde_json::from_str::<Session>(&json)
+            .ok()
+            .and_then(Session::normalized);
+        let Some(back) = back else {
+            panic!("сессия с разделённым видом не прочиталась");
+        };
+        let splits: Vec<Option<f64>> = back.tabs.iter().map(|t| t.split).collect();
+        assert_eq!(splits, [Some(0.4), None, None, None, None]);
     }
 
     #[test]

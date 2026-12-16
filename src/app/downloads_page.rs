@@ -189,6 +189,8 @@ impl App {
 
     /// Страница, с которой скачивают: что показывает вкладка (переход к файлу её не
     /// меняет), её адрес или страница, открывшая её (ссылка на файл в новой вкладке).
+    /// Вкладка от ссылки из другой программы помнит, куда вернуться, но сайт той
+    /// вкладки к файлу отношения не имеет — его не берём.
     fn source_page(&self, url: &str, tab: Option<TabId>) -> String {
         let Some(tab) = tab.and_then(|id| self.tabs.get(id)) else {
             return String::new();
@@ -196,6 +198,7 @@ impl App {
         let shown = tab.webview.as_ref().and_then(|w| w.url().ok());
         let opener = tab
             .opener
+            .filter(|_| tab.from_page)
             .and_then(|id| self.tabs.get(id))
             .map(|t| t.url.clone());
         [shown, Some(tab.url.clone()), opener]

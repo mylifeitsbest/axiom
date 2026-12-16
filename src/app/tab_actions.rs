@@ -928,6 +928,7 @@ impl App {
                 return;
             };
             tab.opener = Some(from);
+            tab.from_page = true;
             tab.webview = Some(webview);
             tab.loading = true;
             tab.loaded = true;
@@ -987,6 +988,7 @@ impl App {
         }
         if let Some(tab) = self.tabs.get_mut(id) {
             tab.opener = from;
+            tab.from_page = from.is_some();
         }
         if !background || self.active().is_none() {
             self.activate(id);

@@ -221,7 +221,10 @@ impl App {
     ) -> Result<Self> {
         let mut settings = Settings::load(&paths);
         crate::reports::set_auto(settings.crash_reports);
-        crate::stats::set_enabled(settings.usage_stats);
+        // Статистика — только после приветствия, где человек видит, что Axiom отправляет
+        // и где это выключить. Заодно неподписанный exe не стучится на сервер в первые
+        // секунды первого запуска — так ведут себя трояны, и так его видят антивирусы.
+        crate::stats::set_enabled(settings.usage_stats && settings.onboarded);
         let events = event_loop.create_proxy();
         // Движок блокировщика собирается в фоне, пока строятся окно и интерфейс:
         // к первым запросам восстановленных вкладок он уже готов.
@@ -2038,7 +2041,7 @@ impl App {
         let old_frequent = self.settings.newtab_frequent;
         self.settings.apply(incoming);
         crate::reports::set_auto(self.settings.crash_reports);
-        crate::stats::set_enabled(self.settings.usage_stats);
+        crate::stats::set_enabled(self.settings.usage_stats && self.settings.onboarded);
         if !self.settings.search_suggest {
             self.suggest.forget();
         }

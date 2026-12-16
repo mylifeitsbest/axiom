@@ -211,13 +211,17 @@ impl Profile {
     }
 }
 
-fn find_profile(browser: Browser) -> Option<Profile> {
+/// Профиль браузера. `quick` — только узнать, есть ли он (список в интерфейсе):
+/// без чтения `Local State` браузеров на Chromium (см. `chromium::quick_profile`).
+fn find_profile(browser: Browser, quick: bool) -> Option<Profile> {
     browser.roots().into_iter().find_map(|root| {
         if !root.is_dir() {
             return None;
         }
         if browser.is_firefox() {
             firefox::profile(&root)
+        } else if quick {
+            chromium::quick_profile(&root)
         } else {
             chromium::profile(&root)
         }
@@ -238,7 +242,7 @@ pub fn detect() -> Vec<Found> {
     let mut found: Vec<(SystemTime, Found)> = Browser::ALL
         .into_iter()
         .filter_map(|browser| {
-            let profile = find_profile(browser)?;
+            let profile = find_profile(browser, true)?;
             Some((
                 profile.used(browser),
                 Found {
@@ -262,8 +266,8 @@ pub struct Imported {
 }
 
 pub fn import(browser: Browser, paths: &Paths) -> Result<Imported> {
-    let profile =
-        find_profile(browser).ok_or_else(|| anyhow!("не найден профиль {}", browser.from()))?;
+    let profile = find_profile(browser, false)
+        .ok_or_else(|| anyhow!("не найден профиль {}", browser.from()))?;
     let (bookmarks, history) = if browser.is_firefox() {
         firefox::read(&profile.dir, paths, browser)?
     } else {

@@ -86,6 +86,10 @@ fn replace(from: &Path, to: &Path) -> Result<()> {
         .ok_or_else(|| anyhow!("не найдена папка установки"))?;
     let part = dir.join(format!("axiom-copy-{}.download", Version::current()));
     fs::copy(from, &part).with_context(|| format!("не удалось скопировать в {}", dir.display()))?;
+    // Копия из «Загрузок» несёт метку «из интернета» (fs::copy переносит потоки NTFS):
+    // с ней установленная копия на каждом запуске спрашивала «Не удаётся проверить
+    // издателя».
+    super::windows::strip_web_mark(&part);
     if fs::rename(&part, to).is_ok() {
         return Ok(());
     }

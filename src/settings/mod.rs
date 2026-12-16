@@ -309,7 +309,10 @@ impl Settings {
     pub fn adblock(&self) -> crate::adblock::Prefs {
         crate::adblock::Prefs {
             enabled: self.adblock,
-            updates: self.adblock_updates,
+            // Свежие списки — после приветствия: до него хватает встроенных, а
+            // неподписанная программа, которая в первые секунды первого запуска
+            // сама качает файлы, для поведенческих антивирусов похожа на троян.
+            updates: self.adblock_updates && self.onboarded,
             sites: self.adblock_sites.clone(),
         }
     }

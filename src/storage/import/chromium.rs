@@ -35,6 +35,35 @@ pub(super) fn profile(user_data: &Path) -> Option<Profile> {
     })
 }
 
+/// Есть ли здесь профиль с закладками или историей — без чтения `Local State`.
+/// Для списка «откуда перенести» при каждом открытии интерфейса: в `Local State`
+/// лежит ключ шифрования паролей браузера, и программа, которая сама по себе
+/// заглядывает в него у всех браузеров, для поведенческих антивирусов выглядит как
+/// похититель паролей. Сам файл читаем, только когда человек нажал «Перенести»
+/// ([`profile`]), — ради последнего профиля и его имени.
+pub(super) fn quick_profile(user_data: &Path) -> Option<Profile> {
+    let has_data = |dir: &Path| dir.join("Bookmarks").is_file() || dir.join("History").is_file();
+    let mut others: Vec<_> = fs::read_dir(user_data)
+        .ok()?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|dir| {
+            dir.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("Profile "))
+        })
+        .collect();
+    others.sort();
+    let dir = std::iter::once(user_data.join("Default"))
+        .chain(others)
+        .chain([user_data.to_path_buf()])
+        .find(|dir| has_data(dir))?;
+    Some(Profile {
+        name: String::new(),
+        dir,
+    })
+}
+
 /// Имя профиля, как его видит человек («Работа»), — только если профилей больше одного.
 fn display_name(state: Option<&Value>, key: &str) -> String {
     let Some(cache) = state

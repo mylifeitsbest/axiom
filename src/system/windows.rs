@@ -3,9 +3,7 @@
 
 use std::{
     fs,
-    os::windows::process::CommandExt,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 use anyhow::{Context, Result, anyhow};
@@ -17,7 +15,6 @@ const APP: &str = "Axiom";
 const URL_PROGID: &str = "AxiomURL";
 const HTML_PROGID: &str = "AxiomHTML";
 const CLIENT_KEY: &str = r"Software\Clients\StartMenuInternet\Axiom";
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Копирует себя в `%LOCALAPPDATA%\Programs\Axiom`, создаёт ярлык и регистрирует браузер.
 pub fn install() -> Result<PathBuf> {
@@ -31,8 +28,29 @@ pub fn install() -> Result<PathBuf> {
             "не удалось скопировать axiom.exe — закройте установленную копию и повторите",
         )?;
     }
+    // fs::copy (CopyFileExW) переносит и потоки NTFS, с ними — метку «скачано из
+    // интернета» (Zone.Identifier) с файла из «Загрузок». С ней Windows на каждом
+    // запуске установленной копии спрашивала «Не удаётся проверить издателя».
+    // Снимаем и тогда, когда «Установить» нажали в уже установленной копии.
+    strip_web_mark(&target);
     reregister(&target)?;
     Ok(target)
+}
+
+/// Снимает с файла метку «скачано из интернета» (поток `Zone.Identifier`, Mark of the
+/// Web). Метки нет — ничего не делает. Только для файлов, которые Axiom сам положил
+/// в свою папку: установленной копии и её обновления.
+pub fn strip_web_mark(path: &Path) {
+    let mut stream = path.as_os_str().to_owned();
+    stream.push(":Zone.Identifier");
+    match fs::remove_file(&stream) {
+        Ok(()) => eprintln!("снята метка «из интернета»: {}", path.display()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => eprintln!(
+            "не удалось снять метку «из интернета» с {}: {err}",
+            path.display()
+        ),
+    }
 }
 
 /// Регистрация и ярлык для установленного exe.
@@ -111,25 +129,54 @@ fn start_menu_link() -> Option<PathBuf> {
     )
 }
 
-/// Ярлык создаём через WScript.Shell: путь передаётся переменной окружения,
-/// а не подставляется в текст скрипта.
+/// Ярлык в меню «Пуск» — системным IShellLinkW прямо в процессе. Раньше его делал
+/// скрытый PowerShell, а «неподписанная программа сразу после запуска тихо зовёт
+/// PowerShell» — ровно то, за что поведенческие антивирусы (Kaspersky PDM) считают
+/// программу трояном.
 fn shortcut(exe: &std::path::Path) -> Result<()> {
     let link = start_menu_link().ok_or_else(|| anyhow!("не найдена папка меню «Пуск»"))?;
-    let script = "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:AXIOM_LNK); \
-                  $s.TargetPath = $env:AXIOM_EXE; $s.IconLocation = $env:AXIOM_EXE + ',0'; \
-                  $s.Description = 'Axiom'; $s.Save()";
-    let status = Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .env("AXIOM_LNK", &link)
-        .env("AXIOM_EXE", exe)
-        .creation_flags(CREATE_NO_WINDOW)
-        .status()
-        .context("не удалось запустить PowerShell для ярлыка")?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(anyhow!("не удалось создать ярлык в меню «Пуск»"))
+    write_link(exe, &link)
+}
+
+/// Ярлык `link` на `exe` со значком из него.
+fn write_link(exe: &Path, link: &Path) -> Result<()> {
+    use windows::{
+        Win32::{
+            System::Com::{
+                CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+                CoUninitialize, IPersistFile,
+            },
+            UI::Shell::{IShellLinkW, ShellLink},
+        },
+        core::{HSTRING, Interface},
+    };
+
+    if let Some(dir) = link.parent() {
+        fs::create_dir_all(dir).context("не удалось создать папку меню «Пуск»")?;
     }
+    // SAFETY: COM на этом потоке: инициализируем сами (S_OK/S_FALSE — потом
+    // CoUninitialize); уже открыт в другом режиме — пользуемся им как есть.
+    let inited = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+    // SAFETY: обычные вызовы живых COM-объектов; строки живут до конца вызовов.
+    let result = unsafe {
+        (|| -> windows::core::Result<()> {
+            let shell: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+            shell.SetPath(&HSTRING::from(exe.as_os_str()))?;
+            shell.SetIconLocation(&HSTRING::from(exe.as_os_str()), 0)?;
+            shell.SetDescription(&HSTRING::from(APP))?;
+            if let Some(dir) = exe.parent() {
+                shell.SetWorkingDirectory(&HSTRING::from(dir.as_os_str()))?;
+            }
+            shell
+                .cast::<IPersistFile>()?
+                .Save(&HSTRING::from(link.as_os_str()), true)
+        })()
+    };
+    if inited {
+        // SAFETY: парный вызов к успешному CoInitializeEx выше.
+        unsafe { CoUninitialize() };
+    }
+    result.map_err(|err| anyhow!("не удалось создать ярлык в меню «Пуск»: {err}"))
 }
 
 /// Убирает регистрацию и ярлык (`axiom.exe --uninstall`). Профиль не трогает.
@@ -190,6 +237,36 @@ fn windows_build() -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn start_menu_link_is_written_in_process() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let exe = std::env::current_exe()?;
+        let link = dir.path().join("Programs").join("Axiom.lnk");
+        write_link(&exe, &link)?;
+        let bytes = fs::read(&link)?;
+        // Заголовок .lnk: размер 0x4C и CLSID ShellLink.
+        assert!(bytes.len() > 0x4C);
+        assert_eq!(&bytes[..4], &[0x4C, 0, 0, 0]);
+        Ok(())
+    }
+
+    #[test]
+    fn web_mark_is_stripped() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("axiom.exe");
+        fs::write(&file, b"exe")?;
+        let mut stream = file.as_os_str().to_owned();
+        stream.push(":Zone.Identifier");
+        fs::write(&stream, "[ZoneTransfer]\r\nZoneId=3\r\n")?;
+        assert!(fs::metadata(&stream).is_ok());
+        strip_web_mark(&file);
+        assert!(fs::metadata(&stream).is_err());
+        // Сам файл на месте, а снять метку ещё раз — не ошибка.
+        assert_eq!(fs::read(&file)?, b"exe");
+        strip_web_mark(&file);
+        Ok(())
+    }
 
     #[test]
     fn default_apps_page_by_build() {

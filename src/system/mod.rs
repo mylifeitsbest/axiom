@@ -7,6 +7,7 @@
 //! Linux: Axiom ставится пакетом (.deb, pacman), а основным браузером
 //! становится через `xdg-settings`.
 
+pub mod dialog;
 pub mod gpu;
 pub mod handoff;
 #[cfg(target_os = "linux")]
@@ -20,6 +21,9 @@ mod refresh;
 pub mod webview2;
 #[cfg(windows)]
 mod windows;
+
+#[cfg(windows)]
+pub use windows::strip_web_mark;
 
 use std::path::PathBuf;
 

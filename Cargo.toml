@@ -55,6 +55,8 @@ windows = { version = "0.62", features = [
     "Win32_System_SystemServices",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
+    # Окно выбора папки загрузок и файла CSV (src/system/dialog.rs).
+    "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
     # Подпись звука Axiom в микшере громкости (src/system/mixer.rs).
     "Win32_Media_Audio",

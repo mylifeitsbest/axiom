@@ -1018,6 +1018,10 @@ fn install_and_launch(part: &Path, sha256: &str) -> Result<()> {
         let _ = fs::remove_file(part);
         return Err(err).context("не удалось поставить новую версию");
     }
+    // Скачанное WinHTTP или curl метки «из интернета» не несёт, но если её поставил
+    // кто-то по дороге (антивирус, политика), новая версия спрашивала бы «Не удаётся
+    // проверить издателя» на каждом запуске.
+    crate::system::strip_web_mark(&exe);
     let undo = || {
         let _ = fs::rename(&exe, part);
         let _ = fs::rename(&old, &exe);

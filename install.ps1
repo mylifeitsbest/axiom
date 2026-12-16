@@ -52,6 +52,10 @@ try {
     }
 
     Write-Host 'Устанавливаю...'
+    # Метка «скачано из интернета» (если её поставил прокси или антивирус) иначе
+    # переехала бы на установленную копию, и Windows спрашивала бы «Не удаётся
+    # проверить издателя» на каждом запуске.
+    Unblock-File "$tmp\$name" -ErrorAction SilentlyContinue
     Start-Process -FilePath "$tmp\$name" -ArgumentList '--install' -Wait
     $exe = Join-Path $env:LOCALAPPDATA 'Programs\Axiom\axiom.exe'
     if (-not (Test-Path $exe) -or (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower() -ne $actual) {
@@ -65,6 +69,7 @@ try {
         $json = '{"token":"' + $env:AXIOM_BETA + '","status":"approved"}'
         [IO.File]::WriteAllText((Join-Path $profileDir 'beta.json'), $json)
     }
+    Unblock-File $exe -ErrorAction SilentlyContinue
     Write-Host "Готово: $exe"
     Write-Host 'Что Axiom отправляет сам и как это выключить: https://github.com/mylifeitsbest/axiom/blob/main/PRIVACY.md'
     Start-Process $exe

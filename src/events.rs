@@ -118,6 +118,9 @@ pub enum UserEvent {
     },
     /// Загрузка файла началась, продвинулась или закончилась.
     Download(DownloadEvent),
+    /// Пора сверить идущие загрузки с их файлами (Windows, `downloads::poll`).
+    #[cfg(windows)]
+    DownloadsPoll,
     /// «Удалить файлы» на странице загрузок: какие файлы ушли в корзину (фоновый поток).
     DownloadsTrashed(Vec<(crate::downloads::DownloadId, bool)>),
     /// Адреса от второго запуска `axiom.exe <url>` (клик по ссылке в другой программе).

@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(target_os = "linux")]
 pub use self::webkit::attach;
 #[cfg(windows)]
-pub use self::webview2::{cancel, install, keep};
+pub use self::webview2::{cancel, install, keep, poll};
 use crate::{
     storage::{Paths, now_secs, read_json, write_json},
     tabs::TabId,
@@ -799,6 +799,12 @@ fn spawn(mut command: Command) -> Result<()> {
 #[cfg(not(windows))]
 pub fn cancel(_id: DownloadId) -> bool {
     false
+}
+
+/// Сверка идущих загрузок с их файлами (Windows, см. `webview2::poll`).
+#[cfg(not(windows))]
+pub fn poll() -> Vec<DownloadEvent> {
+    Vec::new()
 }
 
 #[cfg(not(windows))]

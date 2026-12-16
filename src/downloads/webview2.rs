@@ -28,11 +28,20 @@
 //! это загрузка, и передаёт её открывшей странице вместе со своим окном.
 //! Поэтому, где Edge спрашивать не нужно, его окно закрываем, как только оно
 //! откроется (`hide_edge_dialog`).
+//!
+//! Тогда же объект загрузки замолкает: вкладку, открытую только ради файла
+//! (ссылка с `target=_blank`, `window.open`), WebView2 закрывает и отдаёт загрузку
+//! открывшей странице, а события прежнего объекта больше не приходят. Он навсегда
+//! «идёт», насчитал столько, сколько успел, и отменить его нельзя
+//! (`0x8007139F`) — а файл тем временем докачивается. Поэтому, пока идут загрузки,
+//! раз в [`POLL_EVERY`] сверяем их с файлами (`poll`): WebView2 пишет прямо
+//! в итоговый файл и держит его открытым, пока качает.
 
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 
@@ -346,43 +355,13 @@ unsafe fn on_starting(
             if !is_current(id, &operation) {
                 return Ok(());
             }
-            let Some(mut outcome) = outcome_of(&operation)? else {
-                return Ok(());
-            };
-            let mut raw = PWSTR::null();
-            operation.ResultFilePath(&mut raw)?;
-            let path = PathBuf::from(take_pwstr(raw));
-            let (received, _) = bytes(&operation)?;
-            let tracked = TRACKED.with(|t| t.borrow_mut().remove(&id));
-            let kept = tracked.as_ref().is_some_and(|d| d.kept);
-            if tracked.is_some_and(|d| d.discarded) && outcome != Outcome::Done {
-                outcome = Outcome::Discarded;
+            if let Some(event) = ended(id, &operation)? {
+                let _ = state_events.send_event(UserEvent::Download(event));
             }
-            // Безобидное имя, а внутри программа: спрашиваем, как о `.exe`.
-            // О файлах опасного типа уже спросили (или спросил Edge).
-            let event = if outcome == Outcome::Done
-                && !kept
-                && !is_risky(&path)
-                && super::program_inside(&path)
-            {
-                DownloadEvent::Disguised {
-                    id,
-                    path,
-                    received,
-                    program: true,
-                }
-            } else {
-                DownloadEvent::Finished {
-                    id,
-                    outcome,
-                    path: Some(path),
-                    received: Some(received),
-                }
-            };
-            let _ = state_events.send_event(UserEvent::Download(event));
             Ok(())
         }));
         operation.add_StateChanged(&state, &mut token)?;
+        start_polling(events);
 
         TRACKED.with(|t| {
             t.borrow_mut()
@@ -400,6 +379,161 @@ unsafe fn on_starting(
         });
     }
     Ok(())
+}
+
+/// Чем кончилась загрузка по объекту WebView2; `None` — ещё идёт.
+fn ended(
+    id: DownloadId,
+    operation: &ICoreWebView2DownloadOperation,
+) -> windows_core::Result<Option<DownloadEvent>> {
+    let Some(outcome) = outcome_of(operation)? else {
+        return Ok(None);
+    };
+    let mut raw = PWSTR::null();
+    // SAFETY: живой объект загрузки, указатель на локальную переменную.
+    unsafe { operation.ResultFilePath(&mut raw)? };
+    let path = PathBuf::from(take_pwstr(raw));
+    let (received, _) = bytes(operation)?;
+    Ok(Some(settle(id, outcome, path, received)))
+}
+
+/// Загрузка кончилась: больше не следим за ней и сообщаем, чем.
+fn settle(id: DownloadId, mut outcome: Outcome, path: PathBuf, received: u64) -> DownloadEvent {
+    let tracked = TRACKED.with(|t| t.borrow_mut().remove(&id));
+    let kept = tracked.as_ref().is_some_and(|d| d.kept);
+    if tracked.is_some_and(|d| d.discarded) && outcome != Outcome::Done {
+        outcome = Outcome::Discarded;
+    }
+    // Безобидное имя, а внутри программа: спрашиваем, как о `.exe`.
+    // О файлах опасного типа уже спросили (или спросил Edge).
+    if outcome == Outcome::Done && !kept && !is_risky(&path) && super::program_inside(&path) {
+        DownloadEvent::Disguised {
+            id,
+            path,
+            received,
+            program: true,
+        }
+    } else {
+        DownloadEvent::Finished {
+            id,
+            outcome,
+            path: Some(path),
+            received: Some(received),
+        }
+    }
+}
+
+/// Как часто сверять идущие загрузки с их файлами (см. [`poll`]).
+const POLL_EVERY: Duration = Duration::from_millis(500);
+
+/// Идёт хоть одна загрузка — поток сверки будит интерфейс.
+static POLLING: AtomicBool = AtomicBool::new(false);
+/// Номер потока сверки: прежний поток, увидев новый номер, заканчивается.
+static POLLER: AtomicU64 = AtomicU64::new(0);
+
+/// Запускает поток, который каждые [`POLL_EVERY`] просит интерфейс сверить загрузки.
+fn start_polling(events: &EventLoopProxy<UserEvent>) {
+    if POLLING.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let mine = POLLER.fetch_add(1, Ordering::Relaxed) + 1;
+    let events = events.clone();
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(POLL_EVERY);
+            if !POLLING.load(Ordering::Relaxed)
+                || POLLER.load(Ordering::Relaxed) != mine
+                || events.send_event(UserEvent::DownloadsPoll).is_err()
+            {
+                return;
+            }
+        }
+    });
+}
+
+/// Сверяет идущие загрузки с их файлами на диске: о загрузке, объект которой
+/// замолчал (см. описание модуля), узнаём по файлу — сколько скачано и что готово.
+pub fn poll() -> Vec<DownloadEvent> {
+    let running: Vec<_> = TRACKED.with(|t| {
+        t.borrow()
+            .iter()
+            // Файл опасного типа ждёт решения человека: тут сверять нечего.
+            .filter(|(_, d)| d.pending.is_none())
+            .filter_map(|(&id, d)| Some((id, d.current()?.clone(), d.path.clone())))
+            .collect()
+    });
+    let mut events = Vec::new();
+    for (id, operation, path) in running {
+        // Движок сам знает, что загрузка кончилась, а событие до нас не дошло.
+        if let Ok(Some(event)) = ended(id, &operation) {
+            events.push(event);
+            continue;
+        }
+        let (received, total) = bytes(&operation).unwrap_or((0, None));
+        let disk = std::fs::metadata(&path)
+            .ok()
+            .filter(|m| m.is_file())
+            .map(|m| m.len());
+        match orphan_state(received, total, disk, || released(&path)) {
+            Orphan::Alive => {}
+            Orphan::Growing(disk) => events.push(DownloadEvent::Progress {
+                id,
+                received: disk,
+                total,
+            }),
+            Orphan::Done(disk) => events.push(settle(id, Outcome::Done, path, disk)),
+        }
+    }
+    if TRACKED.with(|t| t.borrow().is_empty()) {
+        POLLING.store(false, Ordering::Relaxed);
+    }
+    events
+}
+
+/// Что видно по файлу загрузки, объект которой говорит «идёт».
+#[derive(Debug, PartialEq, Eq)]
+enum Orphan {
+    /// Ничего нового: файла ещё нет или в нём не больше, чем насчитал объект.
+    Alive,
+    /// Файл растёт быстрее, чем считает объект (тот замолчал): столько уже скачано.
+    Growing(u64),
+    /// Файл скачан целиком, и движок его отпустил — загрузка кончилась,
+    /// сколько бы ни насчитал объект (замолчать он мог и на последнем байте).
+    Done(u64),
+}
+
+/// `received` и `total` — что говорит объект загрузки, `disk` — размер файла,
+/// `released` — движок закрыл файл (спрашиваем, только когда файл уже целый:
+/// живая загрузка держит его открытым до самого конца).
+fn orphan_state(
+    received: u64,
+    total: Option<u64>,
+    disk: Option<u64>,
+    released: impl FnOnce() -> bool,
+) -> Orphan {
+    let Some(disk) = disk else {
+        return Orphan::Alive;
+    };
+    if total.is_none_or(|t| disk >= t) && released() {
+        Orphan::Done(disk)
+    } else if disk > received {
+        Orphan::Growing(disk)
+    } else {
+        Orphan::Alive
+    }
+}
+
+/// Движок закрыл файл загрузки: пока он качает, файл открыт им на запись,
+/// и открыть его, запретив запись другим, нельзя.
+fn released(path: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 0x1;
+    const FILE_SHARE_DELETE: u32 = 0x4;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+        .open(path)
+        .is_ok()
 }
 
 /// Проверка типа сохраняемого файла: о файле опасного типа спрашиваем пользователя.
@@ -619,6 +753,59 @@ mod tests {
         }
         assert!(is_quiet(Path::new("sitemap.XML")));
         assert!(!is_quiet(Path::new("setup.exe")));
+    }
+
+    #[test]
+    fn silent_download_is_read_from_its_file() {
+        let never = || -> bool {
+            panic!("файл ещё не целый — спрашивать незачем")
+        };
+        // Файла ещё нет или объект знает не меньше, чем на диске.
+        assert_eq!(orphan_state(0, Some(100), None, never), Orphan::Alive);
+        assert_eq!(orphan_state(40, Some(100), Some(40), never), Orphan::Alive);
+        // Объект замолчал, файл растёт.
+        assert_eq!(
+            orphan_state(0, Some(100), Some(60), never),
+            Orphan::Growing(60)
+        );
+        // Целый файл, движок его отпустил: готово, даже если объект насчитал все байты (#148).
+        assert_eq!(
+            orphan_state(100, Some(100), Some(100), || true),
+            Orphan::Done(100)
+        );
+        assert_eq!(
+            orphan_state(0, Some(100), Some(100), || true),
+            Orphan::Done(100)
+        );
+        // Целый, но движок ещё держит файл — это живая загрузка перед концом.
+        assert_eq!(
+            orphan_state(100, Some(100), Some(100), || false),
+            Orphan::Alive
+        );
+        assert_eq!(
+            orphan_state(10, Some(100), Some(100), || false),
+            Orphan::Growing(100)
+        );
+        // Размер неизвестен: готово, только когда движок отпустил файл.
+        assert_eq!(
+            orphan_state(0, None, Some(70), || false),
+            Orphan::Growing(70)
+        );
+        assert_eq!(orphan_state(0, None, Some(70), || true), Orphan::Done(70));
+    }
+
+    #[test]
+    fn released_file_is_seen() -> std::io::Result<()> {
+        let dir = std::env::temp_dir().join(format!("axiom-dl-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join("file.bin");
+        let mut writer = std::fs::File::create(&path)?;
+        std::io::Write::write_all(&mut writer, b"data")?;
+        // Открыт на запись — как файл, который движок ещё качает.
+        assert!(!released(&path));
+        drop(writer);
+        assert!(released(&path));
+        std::fs::remove_dir_all(&dir)
     }
 
     #[test]

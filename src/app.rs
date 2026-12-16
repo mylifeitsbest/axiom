@@ -508,6 +508,8 @@ impl App {
             UserEvent::FindResult(found) => self.send(&ToUi::Find { found }),
             UserEvent::Fullscreen { owner, on } => self.on_page_fullscreen(owner, on),
             UserEvent::Download(event) => self.on_download(event),
+            #[cfg(windows)]
+            UserEvent::DownloadsPoll => self.poll_downloads(),
             UserEvent::DownloadsTrashed(result) => self.on_downloads_trashed(result),
             UserEvent::Update(event) => return Ok(self.on_update(event)),
             UserEvent::External(urls) => {
@@ -1059,9 +1061,18 @@ impl App {
                 if let Some(event) = self.downloads.answer_disguised(id, false) {
                     self.on_download(event);
                 } else if !downloads::cancel(id) {
-                    self.send(&ToUi::Toast {
-                        text: "Эту загрузку нельзя отменить",
-                    });
+                    // Объект загрузки замолчал (см. `downloads::poll`): остановить её
+                    // нечем, но файл, может быть, уже скачан.
+                    self.poll_downloads();
+                    if self
+                        .downloads
+                        .get(id)
+                        .is_some_and(|d| d.status == Status::Active)
+                    {
+                        self.send(&ToUi::Toast {
+                            text: "Эту загрузку уже не остановить — файл докачается",
+                        });
+                    }
                 }
             }
             UiCmd::DownloadKeep { id } => match self.downloads.answer_disguised(id, true) {
@@ -2083,6 +2094,14 @@ impl App {
         }
         self.release_parked();
         self.push_downloads();
+    }
+
+    /// Сверяет идущие загрузки с их файлами: о части загрузок движок молчит
+    /// (см. `downloads::poll`).
+    fn poll_downloads(&mut self) {
+        for event in downloads::poll() {
+            self.on_download(event);
+        }
     }
 
     /// Прячет webview вкладки, если она ещё что-то скачивает (см. `parked`).

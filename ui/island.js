@@ -433,14 +433,18 @@ function createIsland(ax) {
     const row = rowTabs(b);
     const at = (cx, iw) => ({ cx, l: cx - zoneOf(iw) / 2, r: cx + zoneOf(iw) / 2, iw });
     let z = null;
-    if (ax.layout() === 'one') {
+    // «Строго по центру» (Настройки → Раскладка): чёлка не ищет свободное место после
+    // «+», а стоит посередине окна — ближе всего к ней, если ряд туда не доходит, — и
+    // не двигается, сколько бы ни было вкладок.
+    const center = ax.center();
+    if (ax.layout() === 'one' && !center) {
       const end = row.end + 6;
       const free = b.right - end;
       // Свободное место после «+» — чёлка в нём, сузившись (но не уже 150 px).
       const fit = Math.min(W, free - zoneOf(0));
       if (fit >= 150) z = at(end + free / 2, Math.floor(fit));
     }
-    const mid = ax.layout() === 'one' ? b.left + b.width / 2 : innerWidth / 2;
+    const mid = ax.layout() === 'one' && !center ? b.left + b.width / 2 : innerWidth / 2;
     for (let iw = W; !z && iw >= 150; iw -= 10) {
       const half = zoneOf(iw) / 2;
       if (b.width < 2 * half) continue;

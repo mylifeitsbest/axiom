@@ -58,7 +58,7 @@
   const DEFAULTS = {
     preset: 'graphite', mode: 'dark', hue: 265, tint: 0.012, oled: false, accent: '#8b9cff',
     layout: 'one', barPos: 'top', radius: 10, gap: 6, font: 'system', customFont: '', fontSize: 12.5, speed: 1,
-    showNav: true, showAiBtn: true, showNetBtn: true, bookmarksBar: true, fullUrl: false, customCss: '', aiWidth: 400, island: true, islandVideo: true, islandPip: true, islandCollapsed: false, islandSide: 'panel',
+    showNav: true, showAiBtn: true, showNetBtn: true, bookmarksBar: true, fullUrl: false, customCss: '', aiWidth: 400, island: true, islandVideo: true, islandPip: true, islandCollapsed: false, islandSide: 'panel', islandCenter: false,
     // Фон окна: как в теме, свой цвет, градиент или своя картинка (bgImage — метка
     // версии файла wallpaper.jpg в профиле, 0 — картинки нет).
     bgKind: 'theme', bgColor: '#2b2140', bgFrom: '#5b3fd9', bgVia: '#c2477f', bgTo: '#f0a24f', bgAngle: 135, bgImage: 0,
@@ -185,7 +185,7 @@
 
   // ---------- островок (ui/island.js) ----------
   // favHtml объявлена ниже (function), к первому вызову она уже есть.
-  const isl = createIsland({ esc, send, ms, setOverlay, favHtml: (u) => favHtml(u), tabs: () => S.tabs, active: () => S.active, layout: () => A.layout, collapse: (on) => setA('islandCollapsed', !!on) });
+  const isl = createIsland({ esc, send, ms, setOverlay, favHtml: (u) => favHtml(u), tabs: () => S.tabs, active: () => S.active, layout: () => A.layout, center: () => A.islandCenter === true, collapse: (on) => setA('islandCollapsed', !!on) });
 
   // ---------- обновления (ui/update.js) ----------
   const upd = createUpdate({ esc, send, ms, speed, setOverlay, copyText: (t) => copyText(t), toast: (t) => toast(t), onChange: () => panels.sync() });

@@ -113,6 +113,23 @@ pub const SCRIPT: &str = r#"(() => {
     // меньше «видео для островка», но переставлять его можно.
     if (!v || (v !== shown && !big(v))) return false;
     shownEl = new WeakRef(v);
+    // Рамка — ровно по кадру видео, посередине острова: иначе object-fit:contain
+    // оставляет внутри неё чёрные поля, скругление достаётся полям, а у самой
+    // картинки углы острые (видео 21:9 или 4:3 в острове 16:9, вертикальные ролики).
+    const vw = v.videoWidth;
+    const vh = v.videoHeight;
+    if (vw > 0 && vh > 0) {
+      const ratio = vw / vh;
+      let fw = w;
+      let fh = Math.round(w / ratio);
+      if (fh > h) { fh = h; fw = Math.round(h * ratio); }
+      if (fw > 0 && fh > 0) {
+        x += Math.round((w - fw) / 2);
+        y += Math.round((h - fh) / 2);
+        w = fw;
+        h = fh;
+      }
+    }
     previewWidth = w;
     previewHeight = h;
     place = `left:${x}px!important;top:${y}px!important;width:${w}px!important;height:${h}px!important`;
@@ -204,7 +221,7 @@ pub const SCRIPT: &str = r#"(() => {
   function restyle() {
     if (!sheet) sheet = new CSSStyleSheet();
     const target = `:is(video,canvas)[${MARK}`;
-    sheet.replaceSync(`${target}]{position:fixed!important;${place};right:auto!important;bottom:auto!important;max-width:none!important;max-height:none!important;min-width:0!important;min-height:0!important;margin:0!important;padding:0!important;border:0!important;border-radius:14px!important;object-fit:contain!important;background:#000!important;transform:none!important;transform-origin:50% 0!important;visibility:visible!important;clip-path:none!important;filter:none!important;z-index:2147483647!important;overflow:hidden!important;animation:none!important}${target}="pre"]{opacity:0!important;scale:.94!important;transition:none!important}${target}="in"]{opacity:1!important;scale:1!important;transition:${fadeIn}!important}${target}="out"]{opacity:0!important;scale:.97!important;transition:${fadeOut}!important}video[${MARK}]::backdrop{background:#000!important}`);
+    sheet.replaceSync(`${target}]{position:fixed!important;${place};right:auto!important;bottom:auto!important;max-width:none!important;max-height:none!important;min-width:0!important;min-height:0!important;margin:0!important;padding:0!important;border:0!important;border-radius:14px!important;object-fit:contain!important;background:#000!important;transform:none!important;transform-origin:50% 0!important;visibility:visible!important;clip-path:inset(0 round 14px)!important;filter:none!important;z-index:2147483647!important;overflow:hidden!important;animation:none!important}${target}="pre"]{opacity:0!important;scale:.94!important;transition:none!important}${target}="in"]{opacity:1!important;scale:1!important;transition:${fadeIn}!important}${target}="out"]{opacity:0!important;scale:.97!important;transition:${fadeOut}!important}video[${MARK}]::backdrop{background:#000!important}`);
     quiet(() => { if (!D.adoptedStyleSheets.includes(sheet)) D.adoptedStyleSheets = [...D.adoptedStyleSheets, sheet]; });
   }
   // Переход длиной `ms` по кривой `ease` (только цифры, точки и запятые).

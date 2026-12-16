@@ -116,10 +116,13 @@ impl App {
         if !removed.is_empty() {
             self.save_history();
         }
-        // На Windows у интерфейса своё окружение: история вкладок — в профиле вкладок,
-        // его держит скрытый webview расширений.
+        // На Windows интерфейс в своём профиле: история вкладок — в профиле вкладок,
+        // до него — через служебный webview расширений (закрыт — создастся заново).
         #[cfg(windows)]
-        clear_engine_history(&self.extension_host, start, end);
+        match self.extension_host() {
+            Ok(host) => clear_engine_history(host, start, end),
+            Err(err) => eprintln!("история движка не очищена: {err:#}"),
+        }
         #[cfg(not(windows))]
         clear_engine_history(&self.win().ui, start, end);
         removed

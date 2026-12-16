@@ -835,7 +835,9 @@ impl App {
         }
         #[cfg(windows)]
         if self.host_win == from {
-            let _ = tab_webview::reparent(&self.extension_host, window);
+            if let Some(host) = &self.extension_host {
+                let _ = tab_webview::reparent(host, window);
+            }
             crate::tabs::popups::set_parent(window);
             self.host_win = to;
         }

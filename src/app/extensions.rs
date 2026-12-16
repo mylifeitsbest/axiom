@@ -380,8 +380,45 @@ impl super::App {
         }
     }
 
-    fn start_extension_action(&self, action: Action) -> Result<()> {
-        let view = self.extension_host.webview().cast::<ICoreWebView2_13>()?;
+    /// Служебный webview профиля вкладок; закрытый (`drop_idle_extension_host`)
+    /// создаётся заново в окне `host_win`.
+    pub(super) fn extension_host(&mut self) -> Result<&WebView> {
+        self.extension_host_used = std::time::Instant::now();
+        if self.extension_host.is_none() {
+            let look = self.look();
+            let at = self
+                .wins
+                .iter()
+                .position(|w| w.id == self.host_win)
+                .unwrap_or(0);
+            let host = build_host(&self.wins[at].window, &mut self.context, look)?;
+            self.extension_host = Some(host);
+        }
+        self.extension_host
+            .as_ref()
+            .context("служебный webview расширений не создан")
+    }
+
+    /// Расширений нет — служебный webview профиля вкладок закрываем: его пустая
+    /// страница держит целый процесс движка (~8 МБ). Только когда он минуту не нужен
+    /// и ничего не устанавливается и не открыто.
+    pub(super) fn drop_idle_extension_host(&mut self) {
+        const IDLE: std::time::Duration = std::time::Duration::from_secs(60);
+        if self.extensions_none
+            && !self.extensions_busy
+            && self.extension_install.is_none()
+            && self.extension_popup.is_none()
+            && self.extension_host_used.elapsed() >= IDLE
+        {
+            self.extension_host = None;
+        }
+    }
+
+    fn start_extension_action(&mut self, action: Action) -> Result<()> {
+        let view = self
+            .extension_host()?
+            .webview()
+            .cast::<ICoreWebView2_13>()?;
         let mut path = PWSTR::null();
         // SAFETY: the profile belongs to this UI thread; ProfilePath returns owned COM memory.
         let profile = unsafe {
@@ -458,6 +495,7 @@ impl super::App {
             }
             Event::Changed(Ok(())) => self.run_extensions(Action::List),
             Event::Listed(Ok(mut items)) => {
+                self.extensions_none = items.is_empty();
                 self.extension_history.update(&mut items);
                 self.send(&ToUi::Extensions {
                     items: &items,
@@ -466,6 +504,7 @@ impl super::App {
                 self.history_calls_ready();
             }
             Event::Changed(Err(error)) | Event::Listed(Err(error)) => {
+                self.extensions_none = false;
                 self.send(&ToUi::Extensions {
                     items: &[],
                     error: Some(&format!("{error:#}")),

@@ -138,8 +138,17 @@ pub struct App {
     ai: AiPanel,
     /// Окно, в котором панель ИИ (она одна: открывают в другом окне — переезжает туда).
     ai_win: WinId,
+    /// Скрытый webview профиля вкладок: через него идут расширения, разрешения и
+    /// история движка. Расширений нет — закрыт, чтобы не держать процесс движка
+    /// (см. `App::drop_idle_extension_host`); понадобится — `App::extension_host`.
     #[cfg(windows)]
-    extension_host: WebView,
+    extension_host: Option<WebView>,
+    /// Последний прочитанный список расширений пуст.
+    #[cfg(windows)]
+    extensions_none: bool,
+    /// Когда служебный webview расширений был нужен последний раз.
+    #[cfg(windows)]
+    extension_host_used: Instant,
     #[cfg(windows)]
     extensions_busy: bool,
     #[cfg(windows)]
@@ -368,7 +377,11 @@ impl App {
             ai,
             ai_win: FIRST_WIN,
             #[cfg(windows)]
-            extension_host,
+            extension_host: Some(extension_host),
+            #[cfg(windows)]
+            extensions_none: false,
+            #[cfg(windows)]
+            extension_host_used: Instant::now(),
             #[cfg(windows)]
             extensions_busy: false,
             #[cfg(windows)]
@@ -2944,6 +2957,8 @@ impl App {
         self.limit_live_tabs();
         self.prune_permission_asks();
         self.passwords_tick();
+        #[cfg(windows)]
+        self.drop_idle_extension_host();
         // Скачивание из панели ИИ прервалось бы вместе с её webview.
         if !self.downloads.busy_untracked() {
             self.ai.sleep_if_idle(idle);

@@ -105,6 +105,8 @@ impl AiPanel {
         let query = query.map(str::trim).filter(|q| !q.is_empty());
         match &self.webview {
             Some(webview) => {
+                // Спрятанная панель была в экономном режиме памяти (см. `hide`).
+                crate::tabs::webview::set_background(webview, false);
                 if let Some(q) = query.filter(|&q| self.query.as_deref() != Some(q)) {
                     webview.load_url(&omnibox::ai_url(q))?;
                     self.query = Some(q.to_string());
@@ -226,6 +228,9 @@ impl AiPanel {
         self.hidden_since = Some(Instant::now());
         if let Some(webview) = &self.webview {
             let _ = webview.set_visible(false);
+            // Пока панель не уснула (`sleep_if_idle`), её страница отдаёт память, как
+            // фоновая вкладка: AI Mode — одна из самых тяжёлых страниц.
+            crate::tabs::webview::set_background(webview, true);
         }
     }
 

@@ -48,9 +48,21 @@ pub fn styled(builder: WebViewBuilder<'_>, look: Look) -> WebViewBuilder<'_> {
 ///
 /// `msWebOOUI`, в отличие от wry, не выключаем: без него WebView2 отказывает сайтам
 /// в полном экране (`requestFullscreen` → «not granted»), и видео не разворачивается.
+///
+/// `AudioServiceOutOfProcess` выключен, чтобы звук страниц выводил сам браузерный процесс
+/// WebView2, прямой потомок axiom.exe. Иначе звук идёт из служебного процесса под ним,
+/// то есть из «внука» axiom.exe. Discord, когда показывают окно Axiom, берёт звук
+/// процесса, которому принадлежит окно, через process loopback Windows
+/// (`PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE`), а оно на деле ловит только сам
+/// процесс и его прямых потомков. Поэтому звук внука зрители не слышали. Звук внутри
+/// браузерного процесса — обычный режим Chromium на Android. Если упадёт звуковой
+/// драйвер, теперь упадёт весь браузерный процесс, а не только служебный, но после
+/// такого сбоя Axiom сам открывается снова с вкладками (`reports::engine_lost`).
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn browser_args(force_dark: bool) -> String {
-    let mut args = String::from("--disable-features=msPdfOOUI,msSmartScreenProtection");
+    let mut args = String::from(
+        "--disable-features=msPdfOOUI,msSmartScreenProtection,AudioServiceOutOfProcess",
+    );
     // Отладка: тестовая копия стоит внизу стопки окон, под другими, и для Chromium она
     // «не видна» — страницы не рисуют кадров и не грузят видео. Пусть живёт как видимая
     // (только debug-сборка с DevTools-протоколом).

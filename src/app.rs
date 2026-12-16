@@ -1545,9 +1545,10 @@ impl App {
         let Some(win) = self.tabs.win_of(keep) else {
             return;
         };
+        // Только в полосе: пустая вкладка другого рабочего пространства — его, а не этого.
         let empty: Vec<TabId> = self
             .tabs
-            .in_window(win)
+            .visible(win)
             .filter(|t| {
                 t.id != keep
                     && t.is_newtab()

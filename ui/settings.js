@@ -129,7 +129,7 @@ function createPanels(ax) {
   const { esc } = ax;
 
   const SECTIONS = [
-    { id: 'helper', icon: 'chat', title: 'Помощник', desc: 'Спросите своими словами — найду настройку, а простое поменяю сразу.' },
+    { id: 'helper', icon: 'chat', title: 'Помощник', desc: 'Скажите своими словами — открою сайт, разберусь с вкладками, найду и поменяю настройку.' },
     { id: 'look', icon: 'palette', title: 'Внешний вид', desc: 'Тема, цвета и шрифт. Всё меняется сразу.' },
     { id: 'layout', icon: 'layout', title: 'Раскладка', desc: 'Где живут вкладки и сколько воздуха вокруг.' },
     { id: 'search', icon: 'sparkles', title: 'Поиск и ИИ', desc: 'Поисковая система и Google AI Mode.' },
@@ -333,7 +333,10 @@ function createPanels(ax) {
           ${row('Новый разговор при каждом открытии', 'Закрыли панель — в следующий раз AI Mode начнёт с чистого листа. Выключите, чтобы панель помнила прежний разговор', toggle('data-bkey', 'ai_new_chat'), 'data-kw="разговор чат контекст история очищать сбрасывать новый"')}
           ${row('Шапка Google', 'Значки Google над ответом — «Войти», история и новый разговор — и вкладки «Режим ИИ», «Все», «Картинки». Включите, чтобы войти в аккаунт Google в панели', toggle('data-bkey', 'ai_google_header'), 'data-kw="шапка google войти вход аккаунт значки вкладки картинки история верх"')}
         </div>
-        <div class="note">${icon('sparkles')}<span>В панели открывается только AI Mode. Ссылки из ответа, обычная выдача Google и другие сайты открываются в новой вкладке.</span></div>`,
+        <div class="note">${icon('sparkles')}<span>В панели открывается только AI Mode. Ссылки из ответа, обычная выдача Google и другие сайты открываются в новой вкладке.</span></div>
+        <h4>Помощник</h4><div class="card">
+          ${row('ИИ в помощнике', 'Помощник понимает просьбы обычными словами и делает сам: открывает сайты, переключает и закрывает вкладки, меняет настройки. Для этого вопрос и несколько подходящих настроек — а когда нужно, названия и сайты вкладок этого окна — уходят модели Groq или Cloudflare через сервер помощника. Адреса страниц, история и содержимое страниц не отправляются. Выключено — помощник отвечает сам, без сети, и только про настройки', toggle('data-bkey', 'helper_ai'), 'data-kw="ии помощник агент нейросеть groq cloudflare чат управлять браузером"')}
+        </div>`,
       translate: ax.translate.sectionHtml(),
       security: ax.adblock.sectionHtml() + ax.perms.sectionHtml(),
       extensions: `
@@ -1958,5 +1961,5 @@ function createPanels(ax) {
     return many;
   }
 
-  return { open, hide, leave, close, isOpen, sync, helperPanel, onProxy, onExtensions, openOnboarding, onImported, onInstalled, onSystem, importSoon, onReportInfo, onReported, onReportFile, onWallpaper, bugSoon };
+  return { open, hide, leave, close, isOpen, sync, helperPanel, agentReply: (m) => helper.agentReply(m), onProxy, onExtensions, openOnboarding, onImported, onInstalled, onSystem, importSoon, onReportInfo, onReported, onReportFile, onWallpaper, bugSoon };
 }

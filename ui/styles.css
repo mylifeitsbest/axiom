@@ -1498,6 +1498,8 @@ button.trp-row .i{width:15px;height:15px;color:var(--t2)}
 .sheet .hp-ask input[type=text]{flex:1;height:44px;border-radius:22px;padding:0 18px}
 .hp-go{width:44px;height:44px;border-radius:50%;background:var(--acc);color:var(--acc-fg)}
 .hp-go:hover{background:color-mix(in oklab,var(--acc) 88%,var(--t1));color:var(--acc-fg)}
+/* ИИ думает над вопросом: новый не отправить, пока не ответит. */
+.hp.busy .hp-go{opacity:.45;pointer-events:none}
 .hp-flash{animation:hpFlash 2.4s var(--e)}
 @keyframes hpFlash{0%,40%{background:color-mix(in oklab,var(--acc) 16%,transparent);box-shadow:0 0 0 8px color-mix(in oklab,var(--acc) 16%,transparent);border-radius:8px}}
 

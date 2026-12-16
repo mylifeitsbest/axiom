@@ -512,7 +512,7 @@ function createNewtab(ax) {
   const helpBtn = document.createElement('button');
   helpBtn.className = 'nt-help';
   helpBtn.id = 'ntHelp';
-  helpBtn.title = 'Спросить про настройки своими словами';
+  helpBtn.title = 'Помощник: скажите своими словами, что сделать';
   helpBtn.innerHTML = `${icon('chat')}<span>Помощник</span>`;
   helpBtn.addEventListener('click', () => ax.toggleHelper());
   $('#newtab').append(helpBtn);

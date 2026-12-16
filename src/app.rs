@@ -1,6 +1,7 @@
 //! Состояние браузера и обработка событий главного цикла.
 
 mod adblock;
+mod agent;
 mod ai_tabs;
 mod app_links;
 mod beta_access;
@@ -567,6 +568,7 @@ impl App {
                     });
                 }
             }
+            UserEvent::Agent(reply) => self.on_agent(reply),
             UserEvent::Tick => self.on_tick(),
         }
         Ok(Flow::Continue)
@@ -746,6 +748,7 @@ impl App {
                 }
             }
             UiCmd::Suggest { q } => self.suggest(&q),
+            UiCmd::AgentAsk { id, body } => self.agent_ask(id, body),
             UiCmd::ToggleBookmark => self.toggle_bookmark(),
             UiCmd::BookmarkOpen { url, how } => self.bookmark_open(url, how)?,
             UiCmd::BookmarkRemove { url } => self.bookmark_remove(&url),

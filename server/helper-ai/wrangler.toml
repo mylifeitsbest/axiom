@@ -1,0 +1,20 @@
+# Посредник ИИ-помощника Axiom: https://axiom-agent.<поддомен>.workers.dev/v1/agent
+name = "axiom-agent"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+workers_dev = true
+
+# Бесплатные модели Cloudflare (Workers AI) — запасной путь, когда у Groq кончился
+# лимит или ключа нет.
+[ai]
+binding = "AI"
+
+# Не больше 20 вопросов в минуту с одного адреса.
+[[ratelimits]]
+name = "LIMIT"
+namespace_id = "7110"
+simple = { limit = 20, period = 60 }
+
+# Журналы запросов не хранить: в них нечего искать, а вопросы — личное.
+[observability]
+enabled = false

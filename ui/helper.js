@@ -182,6 +182,7 @@ function createHelper(ax, h) {
     'key:bgKind': { w: 'фон обои картинка градиент', pri: 1 },
     engine: { w: 'поисковик поисковая система поиск по умолчанию', pri: 2, t: 'Поисковая система' },
     'bkey:search_suggest': { w: 'подсказки автодополнение' },
+    'bkey:helper_ai': { w: 'ии помощник агент нейросеть сеть сервер', pri: 1 },
     'bkey:adblock': {
       w: 'реклама рекламу блокировщик баннеры', pri: 2,
       tip: 'Если на каком-то сайте реклама всё равно есть — проверьте, нет ли его в «Не блокировать на сайтах», и обновите списки фильтров.',
@@ -416,6 +417,7 @@ function createHelper(ax, h) {
   }
 
   const HELLO = 'Спросите про настройки своими словами — найду нужную и покажу прямо здесь. А простое поменяю сразу: «включи…», «убери…», «сделай…».';
+  const HELLO_AI = 'Напишите, что сделать, — открою сайт, переключу или закрою вкладки, найду и поменяю настройку. Отвечает ИИ: вопрос уходит на сервер помощника, выключить — в «Поиск и ИИ».';
   function lost(pre) {
     return { text: `${pre}Не получилось понять, о чём это. Попробуйте другими словами — например, «тёмная тема», «вкладки сбоку» или «убрать рекламу». Или загляните в раздел:`, all: true };
   }
@@ -467,6 +469,135 @@ function createHelper(ax, h) {
     b.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window, ...at() }));
   }
 
+  // ---------- настройки для ИИ (ui/agent.js) ----------
+  // Модель видит несколько подходящих к вопросу строк: короткая ссылка (s1, s2…),
+  // название, что это за управление и какое значение сейчас. Меняет она их по ссылке —
+  // тем же щелчком по настоящей строке, что и офлайн-команды, с «Вернуть».
+  const refOfEl = new WeakMap();
+  const elOfRef = new Map();
+  function refOf(el) {
+    let r = refOfEl.get(el);
+    if (!r) { r = `s${elOfRef.size + 1}`; refOfEl.set(el, r); elOfRef.set(r, el); }
+    return r;
+  }
+  function docByRef(ref) {
+    const el = elOfRef.get(ref);
+    const sec = el?.isConnected && el.closest('.ssec');
+    const s = sec && h.sections.find((x) => x.id === sec.dataset.sec);
+    return s ? docOf(el, s) : null;
+  }
+  // Чем управляет строка: переключатель, выбор из вариантов, число, открыть — или
+  // только показать человеку (файл, адрес, сочетание клавиш).
+  function controlOf(d) {
+    if (d.krow) return { kind: 'show' };
+    const cb = $('input[type=checkbox]', d.el);
+    if (cb && !cb.disabled && !d.options.length) return { kind: 'switch', cb };
+    const opts = d.options.filter((o) => !needsMore(o.el));
+    if (opts.length) return { kind: 'choice', opts };
+    const sel = $('select', d.el);
+    if (sel && !sel.disabled) return { kind: 'select', sel };
+    const rng = $('input[type=range]', d.el);
+    if (rng && !rng.disabled) return { kind: 'number', rng };
+    const b = $('button[data-act]', d.el);
+    if (b && OPENERS.has(b.dataset.act)) return { kind: 'open', b };
+    return { kind: 'show' };
+  }
+  function describe(d) {
+    const c = controlOf(d);
+    const o = { ref: refOf(d.el), title: d.title, section: d.s.title };
+    const note = d.el.classList.contains('srow') ? ($('.sl small', d.el)?.textContent || '').trim() : '';
+    if (note) o.note = note.length > 110 ? `${note.slice(0, 109)}…` : note;
+    if (c.kind === 'switch') Object.assign(o, { kind: 'switch', value: c.cb.checked ? 'on' : 'off' });
+    else if (c.kind === 'choice') Object.assign(o, { kind: 'choice', value: c.opts.find((x) => x.el.classList.contains('on'))?.text || '', options: c.opts.map((x) => x.text) });
+    else if (c.kind === 'select') Object.assign(o, { kind: 'choice', value: c.sel.selectedOptions[0]?.textContent.trim() || '', options: $$('option', c.sel).map((x) => x.textContent.trim()) });
+    else if (c.kind === 'number') Object.assign(o, { kind: 'number', value: +c.rng.value, min: +c.rng.min, max: +c.rng.max, step: +c.rng.step || 1 });
+    else if (c.kind === 'open') Object.assign(o, { kind: 'choice', value: '', options: ['open'] });
+    else o.kind = 'show';
+    return o;
+  }
+  // Строки настроек, подходящие к словам: те же, что нашёл бы офлайн-помощник.
+  function find(raw, n = 6) {
+    vocabCache = null;
+    const q = parse(String(raw || '').slice(0, 300));
+    if (!q.toks.length) return [];
+    return collect().filter((d) => d.kind === 'row').map((d) => ({ d, ...score(d, q) }))
+      .filter((x) => x.v >= 1.2).sort((a, b) => b.v - a.v).slice(0, n).map((x) => describe(x.d));
+  }
+  const same = (a, b) => norm(a).replace(/[^a-zа-я0-9]+/g, '') === norm(b).replace(/[^a-zа-я0-9]+/g, '');
+  // Поменять настройку по ссылке. → { text, undo, row, bad } или null, если ссылки нет.
+  function setByRef(ref, value, at) {
+    const d = docByRef(ref);
+    if (!d) return null;
+    const c = controlOf(d);
+    const v = String(value ?? '').trim();
+    const show = (text) => ({ text, row: d, bad: true });
+    if (c.kind === 'switch') {
+      const want = /^(on|true|1|да|вкл)/i.test(v);
+      const state = want ? 'включено' : 'выключено';
+      if (c.cb.checked === want) return { text: `Уже ${state}: «${d.title}».`, row: d };
+      c.cb.click();
+      // Переключатель, который сам себя вернул (WARP ещё не поставлен), — показать.
+      if (c.cb.checked !== want) return show(`«${d.title}» нужно включить вручную — вот эта настройка.`);
+      return { text: `Готово — ${state}: «${d.title}».`, undo: () => { if (c.cb.checked === want) c.cb.click(); }, row: d };
+    }
+    if (c.kind === 'choice') {
+      const o = c.opts.find((x) => same(x.text, v)) || c.opts.find((x) => norm(x.text).startsWith(norm(v)) && v);
+      if (!o) return show(`В «${d.title}» нет варианта «${v}».`);
+      return { ...pickOption(d, o, at), row: d };
+    }
+    if (c.kind === 'select') {
+      const o = $$('option', c.sel).find((x) => same(x.textContent, v) || x.value === v);
+      if (!o) return show(`В «${d.title}» нет варианта «${v}».`);
+      if (c.sel.value === o.value) return { text: `Уже так: ${d.title} — «${o.textContent.trim()}».`, row: d };
+      const was = c.sel.value;
+      const put = (x) => { c.sel.value = x; c.sel.dispatchEvent(new Event('input', { bubbles: true })); c.sel.dispatchEvent(new Event('change', { bubbles: true })); };
+      put(o.value);
+      return { text: `Готово — ${d.title}: «${o.textContent.trim()}».`, undo: () => put(was), row: d };
+    }
+    if (c.kind === 'number') {
+      const n = Number(v.replace(',', '.'));
+      if (!Number.isFinite(n)) return show(`Для «${d.title}» нужно число.`);
+      const r = c.rng;
+      const step = +r.step || 1;
+      const x = Math.min(+r.max, Math.max(+r.min, Math.round(n / step) * step));
+      const was = +r.value;
+      // Вид (data-key) — сразу в настройки: ползунок раздела применяет его только в
+      // следующем кадре, а ответ тут же сверяет строки с настройками и вернул бы старое.
+      const put = (y) => {
+        r.value = String(y);
+        if (r.dataset.key) ax.setA(r.dataset.key, +r.value);
+        else r.dispatchEvent(new Event('input', { bubbles: true }));
+      };
+      if (was === x) return { text: `Уже так: «${d.title}».`, row: d };
+      put(x);
+      // Подпись значения («14 px», «5 мин») обновляет сверка раздела.
+      h.sync();
+      const shown = $('output', d.el)?.textContent.trim();
+      return { text: `Готово — «${d.title}»${shown ? `: ${shown}` : ''}.`, undo: () => put(was), row: d };
+    }
+    if (c.kind === 'open') {
+      c.b.click();
+      return { text: `Открываю: «${d.title}».`, row: null };
+    }
+    return { text: '', row: d };
+  }
+  const agent = typeof createAgent === 'function' ? createAgent(ax, {
+    find,
+    set: setByRef,
+    row: docByRef,
+    section: (id) => h.sections.find((s) => s.id === id && s.id !== 'helper') || null,
+  }) : null;
+  const aiOn = () => !!agent?.enabled();
+  // Почему ответил не ИИ, а сам помощник.
+  const WHY = {
+    net: 'ИИ не отвечает — нет связи с сервером помощника, отвечаю сам.',
+    limit: 'У ИИ на сегодня кончился бесплатный лимит, отвечаю сам.',
+    slow: 'Слишком много вопросов подряд — ИИ передохнёт минуту, пока отвечаю сам.',
+    upstream: 'ИИ сейчас не отвечает, отвечаю сам.',
+    bad: 'ИИ не принял вопрос, отвечаю сам.',
+    too_big: 'ИИ не принял вопрос, отвечаю сам.',
+  };
+
   // ---------- чат ----------
   // Чат живёт в двух местах: раздел «Помощник» в Настройках и панель слева от страницы
   // (кнопка на панели браузера). Ответы в обоих — копии настоящих строк настроек.
@@ -477,6 +608,7 @@ function createHelper(ax, h) {
   // передаётся настоящему элементу, и настройка меняется тем же путём, что в разделе.
   const twin = new WeakMap();
   const EXAMPLES = ['Сделай тёмную тему', 'Хочу вкладки сбоку', 'Убрать рекламу', 'Браузер тормозит', 'Перенести закладки из Chrome', 'Горячие клавиши'];
+  const EXAMPLES_AI = ['Открой YouTube', 'Закрой все вкладки, кроме этой', 'Верни закрытую вкладку', 'Сделай тёмную тему', 'Вкладки сбоку', 'Убери рекламу'];
   const chatHtml = (id) => `<div class="hp">
       <div class="hp-log" role="log" aria-live="polite"></div>
       <div class="hp-ask"><input type="text" class="hp-in"${id ? ` id="${id}"` : ''} maxlength="300" spellcheck="false" autocomplete="off" placeholder="Например: сделай тёмную тему" aria-label="Вопрос помощнику">
@@ -536,7 +668,10 @@ function createHelper(ax, h) {
         }, true);
       }
     }
-    bot({ text: HELLO, examples: true }, false);
+    // Последние вопросы и ответы: ИИ помнит, о чём говорили («а теперь выключи её»).
+    const turns = [];
+    let busy = false;
+    bot({ text: aiOn() ? HELLO_AI : HELLO, examples: true }, false);
 
     function onClick(e) {
       const b = e.target.closest('button');
@@ -560,6 +695,8 @@ function createHelper(ax, h) {
     function ask(raw) {
       const text = String(raw || '').trim().slice(0, 300);
       if (!text) { input.focus(); return; }
+      // Пока ИИ думает над прошлым вопросом, новый не отправляем: набранное остаётся в поле.
+      if (busy) return;
       if (input.value.trim() === text) input.value = '';
       const me = document.createElement('div');
       me.className = 'hp-m me';
@@ -570,12 +707,26 @@ function createHelper(ax, h) {
       wait.innerHTML = '<div class="hp-b hp-typing" aria-label="Помощник думает"><i></i><i></i><i></i></div>';
       log.append(wait);
       reveal(me);
-      setTimeout(() => {
-        wait.remove();
+      const offline = (why) => {
         let res;
         try { res = think(text, at); } catch (err) { console.error(err); res = lost(''); }
+        if (why) res = { ...res, text: `${why} ${res.text}` };
+        return res;
+      };
+      const done = (res) => {
+        wait.remove();
         bot(res, true, me);
-      }, ax.ms(320));
+        if (res.reveal) opt.reveal(res.reveal);
+        turns.push({ q: text, a: String(res.text || '').slice(0, 600) || '…' });
+        if (turns.length > 4) turns.shift();
+      };
+      if (!aiOn()) { setTimeout(() => done(offline('')), ax.ms(320)); return; }
+      busy = true;
+      root.classList.add('busy');
+      agent.run(text, turns, at)
+        .then((res) => (res.error ? offline(res.error === 'off' ? '' : WHY[res.error] || WHY.upstream) : res))
+        .catch((err) => { console.error(err); return offline(WHY.upstream); })
+        .then((res) => { busy = false; root.classList.remove('busy'); done(res); });
     }
 
     function bot(res, scroll, me) {
@@ -598,7 +749,7 @@ function createHelper(ax, h) {
       for (const d of res.rows || []) m.append(card(d, opt.panel));
       if (res.secs?.length) m.insertAdjacentHTML('beforeend', `<div class="hp-secs">${res.secs.map(secCard).join('')}</div>`);
       if (res.all) m.insertAdjacentHTML('beforeend', `<div class="hp-chips">${h.sections.filter((s) => s.id !== 'helper').map((s) => `<button class="hp-chip" data-hp-sec="${s.id}">${esc(s.title)}</button>`).join('')}</div>`);
-      if (res.examples) m.insertAdjacentHTML('beforeend', `<div class="hp-chips">${EXAMPLES.map((t) => `<button class="hp-chip" data-hp-ask="${esc(t)}">${esc(t)}</button>`).join('')}</div>`);
+      if (res.examples) m.insertAdjacentHTML('beforeend', `<div class="hp-chips">${(aiOn() ? EXAMPLES_AI : EXAMPLES).map((t) => `<button class="hp-chip" data-hp-ask="${esc(t)}">${esc(t)}</button>`).join('')}</div>`);
       if (res.rows?.length) h.sync();
       if (scroll) reveal(me || m);
     }
@@ -703,6 +854,8 @@ function createHelper(ax, h) {
   return {
     sectionHtml, bind, mount, fits, mirror, think,
     ask: (t) => inSheet?.ask(t),
+    // Ответ Rust на вопрос к ИИ (`agent_reply`).
+    agentReply: (m) => agent?.reply(m),
     opened: () => inSheet?.opened(),
   };
 }

@@ -191,6 +191,9 @@ pub struct SettingsIn {
     /// Подсказки поисковой системы. Нет поля — не менять.
     #[serde(default)]
     pub search_suggest: Option<bool>,
+    /// Помощник спрашивает ИИ. Нет поля — не менять.
+    #[serde(default)]
+    pub helper_ai: Option<bool>,
     /// Новый разговор в панели ИИ при каждом открытии. Нет поля или null — не менять.
     #[serde(default)]
     pub ai_new_chat: Option<bool>,
@@ -393,6 +396,12 @@ pub enum UiCmd {
     },
     /// «Усыпить фоновые»: все вкладки, которые можно усыпить.
     TasksSleepAll,
+    /// Вопрос помощника модели: тело запроса к посреднику (JSON, см. `agent`).
+    /// Ответ — `ToUi::AgentReply` с тем же `id`.
+    AgentAsk {
+        id: u32,
+        body: String,
+    },
     Suggest {
         q: String,
     },
@@ -791,6 +800,7 @@ fn validate(cmd: &UiCmd) -> Result<(), IpcError> {
         UiCmd::NewTab { input: Some(input) } => short(input, MAX_INPUT, "input")?,
         UiCmd::Ai { query: Some(q), .. } => short(q, MAX_INPUT, "query")?,
         UiCmd::Suggest { q } | UiCmd::Find { q, .. } => short(q, 2048, "query")?,
+        UiCmd::AgentAsk { body, .. } => short(body, crate::agent::MAX_BODY, "agent")?,
         UiCmd::HideSite { url, .. } | UiCmd::UnpinSite { url } => short(url, 2048, "site")?,
         UiCmd::PinSite {
             url,
@@ -1135,6 +1145,13 @@ pub enum ToUi<'a> {
     Completions {
         q: &'a str,
         items: &'a [String],
+    },
+    /// Ответ модели на вопрос помощника `id` или почему его нет (`off`, `net`,
+    /// `limit`, `slow`, `upstream`, `bad`).
+    AgentReply {
+        id: u32,
+        reply: Option<&'a serde_json::Value>,
+        error: Option<&'a str>,
     },
     Hotkey {
         action: String,

@@ -62,15 +62,15 @@ pub fn styled(builder: WebViewBuilder<'_>, look: Look) -> WebViewBuilder<'_> {
 pub fn browser_args(force_dark: bool) -> String {
     // Chromium берёт только последний `--enable-features` и `--disable-features`:
     // каждый список — одним аргументом.
-    // `msWindowsTaskManager`: WebView2 сам регистрирует свои процессы в диспетчере задач
-    // Windows 11 и у программы без пакета MSIX собирает их в отдельную группу
-    // «WebView2 Manager» («Диспетчер WebView2»), будто они не Axiom. Без этого диспетчер
-    // показывает их, как раньше, внутри «Axiom» — по дереву процессов.
+    // `msWindowsTaskManager` не выключаем: собрать процессы движка в строку «Axiom»
+    // диспетчера задач Windows 11 он не мешает — у программы без пакета MSIX WebView2
+    // всё равно показывает их отдельно, — а без него строки теряют значок и подпись Axiom
+    // и выглядят чужими («Обработчик», «Процесс графического процессора»). Проверено
+    // в #145 вживую восемью вариантами флагов, профилей и AppUserModelID.
     let mut disable = vec![
         "msPdfOOUI".to_owned(),
         "msSmartScreenProtection".to_owned(),
         "AudioServiceOutOfProcess".to_owned(),
-        "msWindowsTaskManager".to_owned(),
     ];
     let mut enable: Vec<String> = Vec::new();
     // Страницы одного сайта — в одном процессе движка: вкладки одного сайта и интерфейсы
@@ -1032,8 +1032,8 @@ mod args_tests {
         assert_eq!(args.matches("--disable-features=").count(), 1);
         assert_eq!(args.matches("--enable-features=").count(), 1);
         assert!(args.contains("msSmartScreenProtection"));
-        // Иначе диспетчер задач Windows уносит процессы движка в «WebView2 Manager».
-        assert!(args.contains("msWindowsTaskManager"));
+        // Без регистрации в диспетчере задач строки движка теряют значок Axiom (#145).
+        assert!(!args.contains("msWindowsTaskManager"));
         assert!(args.contains("--enable-features=WebContentsForceDark"));
         assert!(!browser_args(false).contains("--enable-features="));
     }

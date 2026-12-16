@@ -295,9 +295,41 @@ impl App {
         let Some(webview) = &tab.webview else {
             return;
         };
-        // На экране: активная, вторая половина её пары или видео в островке.
-        let shown = self.tabs.is_shown(id) || self.mini.as_ref().is_some_and(|s| s.id == id);
+        // На экране: активная или вторая половина её пары в развёрнутом окне, видео в
+        // островке.
+        let minimized = self
+            .tabs
+            .win_of(id)
+            .and_then(|win| self.wins.iter().find(|w| w.id == win))
+            .is_some_and(|w| w.minimized);
+        let shown = (self.tabs.is_shown(id) && !minimized)
+            || self.mini.as_ref().is_some_and(|s| s.id == id);
         tab_webview::set_background(webview, !shown && !tab.sound.on());
+    }
+
+    /// Окно свернули или развернули (событие размера, см. `on_window_event`). Свёрнутое
+    /// окно не видно целиком: его страницы на экране, интерфейс и панель ИИ отдают
+    /// память, как фоновые вкладки, — например, пока поверх идёт игра. Развернули —
+    /// снова обычный режим. Страница со звуком остаётся в обычном (`sync_memory_level`).
+    pub(super) fn sync_minimized(&mut self) {
+        let minimized = self.win().window.is_minimized();
+        if self.win().minimized == minimized {
+            return;
+        }
+        self.win_mut().minimized = minimized;
+        let win = self.win().id;
+        tab_webview::set_background(&self.win().ui, minimized);
+        // Панель ИИ — если она открыта: спрятанная и в развёрнутом окне не на экране.
+        if self.ai_win == win
+            && let Some(ai) = &self.ai.webview
+        {
+            tab_webview::set_background(ai, minimized || !self.ai.open);
+        }
+        let active = self.tabs.active(win);
+        let side = active.and_then(|a| self.tabs.partner(a));
+        for id in active.into_iter().chain(side) {
+            self.sync_memory_level(id);
+        }
     }
 
     // ---------- островок: что играет и кнопки (tabs::media) ----------

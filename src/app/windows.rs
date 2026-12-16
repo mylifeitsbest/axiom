@@ -70,6 +70,7 @@ impl Win {
             shown_side: std::cell::Cell::new(None),
             side_since: std::cell::Cell::new(None),
             pages_shown: std::cell::Cell::new(false),
+            minimized: false,
         };
         win.remember_place();
         win
@@ -307,6 +308,7 @@ impl App {
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 self.on_resize();
                 self.win_mut().remember_place();
+                self.sync_minimized();
             }
             WindowEvent::Moved(_) => {
                 self.on_moved();

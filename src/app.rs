@@ -118,6 +118,9 @@ pub(crate) struct Win {
     side_since: std::cell::Cell<Option<Instant>>,
     /// Страницы окна были на экране, когда `apply_layout` раскладывал их последний раз.
     pages_shown: std::cell::Cell<bool>,
+    /// Окно свёрнуто: его страницы, интерфейс и панель ИИ — в экономном режиме памяти
+    /// (см. `App::sync_minimized`).
+    minimized: bool,
 }
 
 /// Поля объявлены в порядке уничтожения: сначала webview, окна — последними.

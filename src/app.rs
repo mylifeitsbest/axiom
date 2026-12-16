@@ -12,6 +12,7 @@ pub(crate) mod extensions;
 mod history_page;
 mod newtab_tiles;
 mod permissions;
+mod pickers;
 mod tab_actions;
 mod tab_groups;
 mod task_manager;
@@ -221,6 +222,7 @@ impl App {
         relaunched: bool,
     ) -> Result<Self> {
         let mut settings = Settings::load(&paths);
+        downloads::set_folder(&settings.download_dir);
         crate::reports::set_auto(settings.crash_reports);
         // Статистика — только после приветствия, где человек видит, что Axiom отправляет
         // и где это выключить. Заодно неподписанный exe не стучится на сервер в первые
@@ -932,6 +934,9 @@ impl App {
                     text: "Не найдена папка «Загрузки»",
                 }),
             },
+            UiCmd::DownloadsFolderPick => self.pick_download_folder(),
+            UiCmd::DownloadsFolderReset => self.set_download_folder(String::new()),
+            UiCmd::PickCsv { export } => self.pick_csv(export),
             UiCmd::UpdateCheck => {
                 if self.updater.check(&self.events, true) {
                     self.push_update(false);

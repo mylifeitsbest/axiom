@@ -405,6 +405,7 @@ function createPanels(ax) {
         <div class="card">
           ${row('История', 'Все страницы, которые вы открывали, с поиском и удалением. Из неё берутся подсказки адресной строки и плитки новой вкладки<span id="histExt"></span>', '<button class="btn" data-act="history">Открыть историю</button>', 'data-kw="история посещений журнал удалить очистить ctrl+h"')}
           ${row('Загрузки', 'Все скачанные файлы с поиском: открыть, показать в папке, скачать заново, убрать из списка или удалить в корзину', '<button class="btn" data-act="downloads">Открыть загрузки</button>', 'data-kw="загрузки скачанные файлы скачивания download корзина удалить ctrl+j"')}
+          <div class="srow" id="dlDirRow" data-kw="папка загрузок куда сохранять скачивать скачивание загрузки путь download folder сменить изменить"><span class="sl"><b>Папка загрузок</b><small id="dlDirNote"></small></span><span class="sc"><button class="btn ghost" data-act="dl-dir-reset" id="dlDirReset" hidden>Как в системе</button><button class="btn" data-act="dl-dir">Изменить…</button></span></div>
           ${row('Убирать метки слежки из ссылок', 'utm_*, fbclid, gclid, yclid и другие: сайт не узнает, откуда вы пришли. Формы и кнопку «Назад» это не трогает.', toggle('data-bkey', 'strip_tracking'), 'data-kw="utm приватность трекинг метки слежка"')}
         </div>
         <h4>Подмена для сайтов</h4><div class="card">
@@ -556,6 +557,12 @@ function createPanels(ax) {
       $('#islPipRow').hidden = !isl || !win;
       $('#islSideRow').hidden = !isl || ax.A.layout !== 'side';
       $('#islCenterRow').hidden = !isl || ax.A.layout === 'side';
+      // Папка загрузок: своя — путём и кнопкой «Как в системе».
+      const dlDir = ax.B.download_dir || '';
+      const dlNote = $('#dlDirNote');
+      if (dlNote) dlNote.textContent = dlDir || 'Системная папка «Загрузки». Выберите другую — например, на другом диске';
+      const dlReset = $('#dlDirReset');
+      if (dlReset) dlReset.hidden = !dlDir;
       ax.translate.syncSheet();
       ax.adblock.syncSheet();
       ax.perms.syncSheet();
@@ -1168,6 +1175,8 @@ function createPanels(ax) {
       case 'history': ax.openHistory(true); break;
       case 'tasks': ax.openTasks(); break;
       case 'downloads': ax.openDownloads(); break;
+      case 'dl-dir': ax.send({ cmd: 'downloads_folder_pick' }); break;
+      case 'dl-dir-reset': ax.send({ cmd: 'downloads_folder_reset' }); break;
       case 'privacy': ax.send({ cmd: 'new_tab', input: PRIVACY_URL }); close(); break;
       case 'donate': ax.send({ cmd: 'new_tab', input: DONATE_URL }); close(); break;
       case 'beta-open': { const box = $('#betaBox'); box.hidden = !box.hidden; if (!box.hidden) $('#betaContact').focus(); break; }

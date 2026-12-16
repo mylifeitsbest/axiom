@@ -603,6 +603,15 @@ pub enum UiCmd {
     },
     DownloadsClear,
     DownloadsFolder,
+    /// «Изменить…» у папки загрузок (Настройки → Данные): системное окно выбора папки.
+    DownloadsFolderPick,
+    /// «Как в системе»: загрузки снова в системную папку «Загрузки».
+    DownloadsFolderReset,
+    /// «Выбрать файл» у переноса паролей: системное окно выбора CSV — открыть
+    /// (импорт) или сохранить (`export`). Путь приходит в `ToUi::CsvPicked`.
+    PickCsv {
+        export: bool,
+    },
     /// «Все загрузки»: открыть вкладку загрузок (или перейти на неё).
     OpenDownloads,
     /// Страница загрузок на экране: прислать список заново — файлы могли удалить
@@ -1343,6 +1352,11 @@ pub enum ToUi<'a> {
     #[cfg(windows)]
     ExtensionPopup {
         id: Option<&'a str>,
+    },
+    /// Файл CSV для переноса паролей выбран в системном окне (`UiCmd::PickCsv`).
+    CsvPicked {
+        path: String,
+        export: bool,
     },
     #[cfg(windows)]
     ExtensionInstallState {

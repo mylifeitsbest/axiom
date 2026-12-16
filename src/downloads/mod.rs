@@ -702,8 +702,26 @@ pub fn unique_path(path: &Path) -> PathBuf {
         .unwrap_or_else(|| path.to_path_buf())
 }
 
-/// Системная папка «Загрузки».
+/// Своя папка загрузок из настроек (`Settings::download_dir`); `None` — системная.
+static CUSTOM_FOLDER: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Своя папка загрузок (Настройки → Данные); пустая строка — системная «Загрузки».
+pub fn set_folder(dir: &str) {
+    let dir = Some(PathBuf::from(dir.trim())).filter(|d| d.is_absolute());
+    if let Ok(mut custom) = CUSTOM_FOLDER.lock() {
+        *custom = dir;
+    }
+}
+
+/// Куда кладутся загрузки: своя папка из настроек, а если её нет (не выбрана, флешку
+/// вынули, папку удалили) — системная «Загрузки».
 pub fn folder() -> Option<PathBuf> {
+    let custom = CUSTOM_FOLDER.lock().ok().and_then(|c| c.clone());
+    custom.filter(|d| d.is_dir()).or_else(system_folder)
+}
+
+/// Системная папка «Загрузки».
+pub fn system_folder() -> Option<PathBuf> {
     directories::UserDirs::new()
         .and_then(|d| d.download_dir().map(Path::to_path_buf))
         .or_else(|| directories::BaseDirs::new().map(|d| d.home_dir().join("Downloads")))

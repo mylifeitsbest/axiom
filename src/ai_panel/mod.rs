@@ -37,7 +37,7 @@ use crate::{
     ui::hotkeys,
 };
 
-/// Имя профиля WebView2 панели (папка `webview/EBWebView/ai`).
+/// Имя профиля WebView2 панели (папка `webview/EBWebView/WV2Profile_ai`).
 #[cfg_attr(not(windows), allow(dead_code))]
 pub const PROFILE: &str = "ai";
 

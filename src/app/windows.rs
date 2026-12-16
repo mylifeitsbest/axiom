@@ -348,19 +348,6 @@ impl App {
             theme: self.settings.colors.theme(),
             force_dark: self.force_dark,
         };
-        #[cfg(windows)]
-        let ui = {
-            let path = self.paths.root.join("webview-ui");
-            build_ui(
-                &window,
-                &mut WebContext::new(Some(path)),
-                &self.events,
-                look,
-                id,
-                private,
-            )?
-        };
-        #[cfg(not(windows))]
         let ui = build_ui(&window, &mut self.context, &self.events, look, id, private)?;
         // Интерфейс нового окна — так же, как первого (см. `App::new`).
         #[cfg(target_os = "linux")]

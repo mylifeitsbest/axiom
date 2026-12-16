@@ -14,6 +14,13 @@ pub const ORIGIN: &str = "https://axiom.localhost/";
 #[cfg(not(windows))]
 pub const ORIGIN: &str = "axiom://localhost/";
 
+/// Профиль WebView2 интерфейса (папка `webview/EBWebView/WV2Profile_ui`). Окружение у интерфейса
+/// общее со вкладками — свой набор служебных процессов движка стоил бы ~60 МБ, — а
+/// профиль свой: расширения ставятся только в профиль вкладок, и в интерфейс с
+/// командами браузера им хода нет.
+#[cfg(windows)]
+pub const PROFILE: &str = "ui";
+
 pub fn url() -> String {
     // Только для разработки: открыть нужный экран сразу (`AXIOM_UI_HASH=settings:look`).
     #[cfg(debug_assertions)]

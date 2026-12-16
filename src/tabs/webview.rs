@@ -60,36 +60,75 @@ pub fn styled(builder: WebViewBuilder<'_>, look: Look) -> WebViewBuilder<'_> {
 /// такого сбоя Axiom сам открывается снова с вкладками (`reports::engine_lost`).
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn browser_args(force_dark: bool) -> String {
-    let mut args = String::from(
-        "--disable-features=msPdfOOUI,msSmartScreenProtection,AudioServiceOutOfProcess",
-    );
+    // Chromium берёт только последний `--enable-features` и `--disable-features`:
+    // каждый список — одним аргументом.
+    let mut disable = vec![
+        "msPdfOOUI".to_owned(),
+        "msSmartScreenProtection".to_owned(),
+        "AudioServiceOutOfProcess".to_owned(),
+    ];
+    let mut enable: Vec<String> = Vec::new();
+    // Страницы одного сайта — в одном процессе движка: вкладки одного сайта и интерфейсы
+    // всех окон (все — `axiom.localhost`) не держат по своему процессу. Каждое лишнее
+    // окно стоило ~20 МБ, каждая лишняя вкладка того же сайта — 10–20 МБ. Сайты друг от
+    // друга по-прежнему в разных процессах, а профили (вкладки, интерфейс, ИИ,
+    // инкогнито) процессов не делят никогда.
+    let mut args: Vec<String> = vec!["--process-per-site".to_owned()];
     // Отладка: тестовая копия стоит внизу стопки окон, под другими, и для Chromium она
     // «не видна» — страницы не рисуют кадров и не грузят видео. Пусть живёт как видимая
     // (только debug-сборка с DevTools-протоколом).
     #[cfg(debug_assertions)]
     if std::env::var("AXIOM_CDP_PORT").is_ok_and(|p| p.parse::<u16>().is_ok()) {
-        args.push_str(",CalculateNativeWinOcclusion --disable-backgrounding-occluded-windows");
+        disable.push("CalculateNativeWinOcclusion".to_owned());
+        args.push("--disable-backgrounding-occluded-windows".to_owned());
     }
     if force_dark {
-        args.push_str(" --enable-features=WebContentsForceDark");
+        enable.push("WebContentsForceDark".to_owned());
     }
     // Отладка: DevTools-протокол для автотестов интерфейса (только debug-сборка).
     #[cfg(debug_assertions)]
     if let Ok(port) = std::env::var("AXIOM_CDP_PORT")
         && port.parse::<u16>().is_ok()
     {
-        args.push_str(&format!(" --remote-debugging-port={port}"));
+        args.push(format!("--remote-debugging-port={port}"));
     }
     // Отладка: поддельные микрофон и камера, чтобы автотест разрешений не включал настоящие.
     #[cfg(debug_assertions)]
     if std::env::var_os("AXIOM_FAKE_MEDIA").is_some() {
-        args.push_str(" --use-fake-device-for-media-stream");
+        args.push("--use-fake-device-for-media-stream".to_owned());
     }
     if let Some(proxy) = crate::net::browser_args() {
-        args.push(' ');
-        args.push_str(&proxy);
+        args.push(proxy);
     }
-    args
+    // Отладка: свои возможности и аргументы движка для замеров памяти без пересборки.
+    #[cfg(debug_assertions)]
+    {
+        let list = |name| {
+            std::env::var(name)
+                .map(|v| {
+                    v.split(',')
+                        .map(str::trim)
+                        .filter(|f| !f.is_empty())
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        };
+        enable.extend(list("AXIOM_EXTRA_ENABLE"));
+        disable.extend(list("AXIOM_EXTRA_DISABLE"));
+        if let Ok(extra) = std::env::var("AXIOM_EXTRA_ARGS") {
+            args.push(extra);
+        }
+    }
+    let mut out = format!("--disable-features={}", disable.join(","));
+    if !enable.is_empty() {
+        out.push_str(&format!(" --enable-features={}", enable.join(",")));
+    }
+    for arg in args {
+        out.push(' ');
+        out.push_str(&arg);
+    }
+    out
 }
 
 /// Режим автотестов (`AXIOM_CDP_PORT` в debug-сборке): открыт DevTools-порт, а окно
@@ -920,6 +959,11 @@ pub const AUDIO_KEEPS_AWAKE: bool = cfg!(windows);
 #[cfg(windows)]
 pub fn set_background(webview: &WebView, background: bool) {
     use wry::{MemoryUsageLevel, WebViewExtWindows};
+    // Отладка: сравнить память и плавность возврата без экономного режима.
+    #[cfg(debug_assertions)]
+    if background && std::env::var_os("AXIOM_NO_BG_LOW").is_some() {
+        return;
+    }
     let level = if background {
         MemoryUsageLevel::Low
     } else {
@@ -959,6 +1003,32 @@ pub fn is_playing_audio(webview: &WebView) -> bool {
 #[cfg(not(windows))]
 pub fn is_playing_audio(_webview: &WebView) -> bool {
     false
+}
+
+#[cfg(test)]
+mod args_tests {
+    use super::browser_args;
+
+    #[test]
+    fn feature_lists_go_in_one_switch_each() {
+        // Chromium читает только последний `--enable-features` / `--disable-features`:
+        // второй такой аргумент молча отменил бы первый.
+        let args = browser_args(true);
+        assert_eq!(args.matches("--disable-features=").count(), 1);
+        assert_eq!(args.matches("--enable-features=").count(), 1);
+        assert!(args.contains("msSmartScreenProtection"));
+        assert!(args.contains("--enable-features=WebContentsForceDark"));
+        assert!(!browser_args(false).contains("--enable-features="));
+    }
+
+    #[test]
+    fn one_process_per_site() {
+        assert!(
+            browser_args(false)
+                .split(' ')
+                .any(|arg| arg == "--process-per-site")
+        );
+    }
 }
 
 #[cfg(test)]

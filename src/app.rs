@@ -316,28 +316,19 @@ impl App {
         };
         #[cfg(target_os = "linux")]
         tab_webview::apply_theme_globally(ui_look.theme);
-        // Интерфейс с доступом к командам браузера живёт в отдельном окружении без расширений.
-        #[cfg(windows)]
-        let ui = {
-            let path = paths.root.join("webview-ui");
-            crate::storage::private_dir(&path)?;
-            build_ui(
-                &window,
-                &mut WebContext::new(Some(path)),
-                &events,
-                ui_look,
-                FIRST_WIN,
-                false,
-            )?
-        };
         // Расширения из магазинов, поставленные прежней версией Axiom, — с нынешними
-        // прослойками: движок прочтёт их фон, когда первый webview вкладок загрузит профиль.
+        // прослойками: движок прочтёт их фон, когда загрузит профиль вкладок. Движок
+        // общий с интерфейсом и запускается вместе с ним — поэтому до интерфейса.
         #[cfg(windows)]
         let extension_restart = extensions::refresh_installed(&paths.root);
+        // Интерфейс с доступом к командам браузера — в своём профиле без расширений, но в
+        // общем со вкладками окружении (см. `ui::PROFILE`).
+        let ui = build_ui(&window, &mut context, &events, ui_look, FIRST_WIN, false)?;
+        // Прежние версии держали интерфейс в отдельном окружении — его папка не нужна.
+        #[cfg(windows)]
+        crate::storage::drop_dir(paths.root.join("webview-ui"));
         #[cfg(windows)]
         let extension_host = extensions::build_host(&window, &mut context, ui_look)?;
-        #[cfg(not(windows))]
-        let ui = build_ui(&window, &mut context, &events, ui_look, FIRST_WIN, false)?;
         #[cfg(target_os = "linux")]
         if settings.ui_cpu {
             tab_webview::render_on_cpu(&ui);
@@ -3433,6 +3424,10 @@ fn build_ui(
             .with_https_scheme(true)
             .with_browser_accelerator_keys(false)
             .with_default_context_menus(cfg!(debug_assertions))
+            // Параметры окружения обязаны совпадать у всех его webview: расширения
+            // в нём разрешены, но в профиль интерфейса их никто не ставит.
+            .with_browser_extensions_enabled(true)
+            .with_profile_name(ui::PROFILE)
     };
     let builder = tab_webview::styled(builder, look);
     // На Linux обработчик загрузок общий для всех webview, а путь выбирает первый

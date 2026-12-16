@@ -60,6 +60,22 @@ impl Paths {
     }
 }
 
+/// Убрать ненужную больше папку профиля (данные движка прежних версий) в фоне:
+/// в ней бывают тысячи файлов, а запуск ждать не должен.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn drop_dir(dir: PathBuf) {
+    if !dir.is_dir() {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("axiom-old-data".into())
+        .spawn(move || {
+            if let Err(err) = fs::remove_dir_all(&dir) {
+                eprintln!("не удалось убрать {}: {err}", dir.display());
+            }
+        });
+}
+
 /// Убирает в фоне папки `ai-*`: там жила панель ИИ со своим прокси, пока он был
 /// отдельным. Теперь панель в общей папке `webview`, а эти — по сотне мегабайт.
 /// Не вышло (папку ещё держит уходящий WebView2) — попробуем при следующем запуске.

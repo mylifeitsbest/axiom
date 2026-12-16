@@ -250,6 +250,9 @@ pub struct Area {
 }
 
 /// Вырез в webview страницы: целые пиксели от его угла и радиус скругления.
+/// `x`, `y`, `w`, `h` — часть окошка в пределах страницы, `outer` — само окошко
+/// (`x`, `y`, `w`, `h`; может выходить за край страницы): скругления — у его углов,
+/// и там, где окошко уходит за край страницы, у выреза углов нет.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Hole {
     pub x: i32,
@@ -257,6 +260,7 @@ pub struct Hole {
     pub w: i32,
     pub h: i32,
     pub r: i32,
+    pub outer: (i32, i32, i32, i32),
 }
 
 /// Окошко масштаба — разметка интерфейса, а страница — нативный webview поверх него.
@@ -272,25 +276,29 @@ pub fn hole(bubble: Area, radius: f64, page: Area, scale: f64) -> Option<Hole> {
     if !(finite(bubble) && finite(page) && radius.is_finite() && scale.is_finite() && scale > 0.0) {
         return None;
     }
-    let x0 = (bubble.x.max(page.x) - page.x) * scale;
-    let y0 = (bubble.y.max(page.y) - page.y) * scale;
-    let x1 = ((bubble.x + bubble.w).min(page.x + page.w) - page.x) * scale;
-    let y1 = ((bubble.y + bubble.h).min(page.y + page.h) - page.y) * scale;
-    let (x0, y0) = (x0.ceil() as i32, y0.ceil() as i32);
-    let (x1, y1) = (x1.floor() as i32, y1.floor() as i32);
-    if x1 <= x0 || y1 <= y0 {
+    // Окошко целиком в пикселях выреза (края — внутрь окошка).
+    let ox0 = ((bubble.x - page.x) * scale).ceil() as i32;
+    let oy0 = ((bubble.y - page.y) * scale).ceil() as i32;
+    let ox1 = ((bubble.x + bubble.w - page.x) * scale).floor() as i32;
+    let oy1 = ((bubble.y + bubble.h - page.y) * scale).floor() as i32;
+    let x0 = ((bubble.x.max(page.x) - page.x) * scale).ceil() as i32;
+    let y0 = ((bubble.y.max(page.y) - page.y) * scale).ceil() as i32;
+    let x1 = (((bubble.x + bubble.w).min(page.x + page.w) - page.x) * scale).floor() as i32;
+    let y1 = (((bubble.y + bubble.h).min(page.y + page.h) - page.y) * scale).floor() as i32;
+    if x1 <= x0 || y1 <= y0 || ox1 <= ox0 || oy1 <= oy0 {
         return None;
     }
-    let (w, h) = (x1 - x0, y1 - y0);
+    let (ow, oh) = (ox1 - ox0, oy1 - oy0);
     let r = ((radius.max(0.0) * scale).round() as i32)
-        .min(w / 2)
-        .min(h / 2);
+        .min(ow / 2)
+        .min(oh / 2);
     Some(Hole {
         x: x0,
         y: y0,
-        w,
-        h,
+        w: x1 - x0,
+        h: y1 - y0,
         r,
+        outer: (ox0, oy0, ow, oh),
     })
 }
 
@@ -298,21 +306,44 @@ pub fn hole(bubble: Area, radius: f64, page: Area, scale: f64) -> Option<Hole> {
 /// прямоугольником. Так его можно вычесть и из региона окна WebView2, и из
 /// региона GTK, где есть только прямоугольники.
 pub fn rows(hole: Hole) -> Vec<(i32, i32, i32, i32)> {
-    let Hole { x, y, w, h, r } = hole;
-    let mut out = Vec::with_capacity(2 * r.max(0) as usize + 1);
-    let rf = f64::from(r);
-    for i in 0..r {
-        // Отступ строки от края: где окружность радиуса r пересекает середину строки.
-        let dy = rf - f64::from(i) - 0.5;
-        let dx = (rf - (rf * rf - dy * dy).max(0.0).sqrt()).round() as i32;
-        let width = w - 2 * dx;
-        if width > 0 {
-            out.push((x + dx, y + i, width, 1));
-            out.push((x + dx, y + h - 1 - i, width, 1));
+    let Hole {
+        x,
+        y,
+        w,
+        h,
+        r,
+        outer: (ox, oy, ow, oh),
+    } = hole;
+    let rf = f64::from(r.max(0));
+    // Отступ строки `row` от края окошка: где окружность скругления пересекает её середину.
+    let inset = |row: i32| -> i32 {
+        let i = (row - oy).min(oy + oh - 1 - row);
+        if i >= r {
+            return 0;
         }
-    }
-    if h > 2 * r {
-        out.push((x, y + r, w, h - 2 * r));
+        let dy = rf - f64::from(i) - 0.5;
+        (rf - (rf * rf - dy * dy).max(0.0).sqrt()).round() as i32
+    };
+    let mut out = Vec::with_capacity(2 * r.max(0) as usize + 1);
+    let mut row = y;
+    while row < y + h {
+        let dx = inset(row);
+        // Без отступа — одним прямоугольником до первой строки нижнего скругления,
+        // где отступ уже есть.
+        let end = if dx == 0 {
+            let mut end = (oy + oh - r).max(row + 1).min(y + h);
+            while end < y + h && inset(end) == 0 {
+                end += 1;
+            }
+            end
+        } else {
+            row + 1
+        };
+        let (left, right) = ((ox + dx).max(x), (ox + ow - dx).min(x + w));
+        if right > left {
+            out.push((left, row, right - left, end - row));
+        }
+        row = end;
     }
     out
 }
@@ -512,7 +543,8 @@ mod tests {
                 y: 0,
                 w: 220,
                 h: 42,
-                r: 12
+                r: 12,
+                outer: (594, -4, 220, 46),
             })
         );
         // 125 %: физические пиксели, края — внутрь окошка.
@@ -523,7 +555,8 @@ mod tests {
                 y: 0,
                 w: 274,
                 h: 52,
-                r: 15
+                r: 15,
+                outer: (743, -5, 274, 57),
             })
         );
         // Окошко целиком над панелью инструментов — выреза нет.
@@ -553,10 +586,12 @@ mod tests {
             w: 100,
             h: 40,
             r: 8,
+            outer: (10, 20, 100, 40),
         };
         let rows = rows(h);
-        // 8 строк сверху, 8 снизу и середина.
-        assert_eq!(rows.len(), 17);
+        // Строки скруглений — только там, где у строки есть отступ (по 5 сверху и снизу),
+        // остальное — одним прямоугольником.
+        assert_eq!(rows.len(), 11);
         let area: i32 = rows.iter().map(|&(_, _, w, h)| w * h).sum();
         // Площадь скруглённого прямоугольника: w·h − (4 − π)·r².
         let exact = 100.0 * 40.0 - (4.0 - std::f64::consts::PI) * 64.0;
@@ -566,9 +601,38 @@ mod tests {
             assert!(x >= 10 && y >= 20 && x + w <= 110 && y + hh <= 60);
         }
         assert!(rows[0].2 < 100);
-        assert_eq!(rows.last().copied(), Some((10, 28, 100, 24)));
+        assert!(rows.contains(&(10, 25, 100, 30)));
         // Без скругления — один прямоугольник.
         assert_eq!(rows_of(0), vec![(10, 20, 100, 40)]);
+    }
+
+    #[test]
+    fn clipped_side_of_hole_has_no_corners() {
+        // Панель вкладок выехала поверх страницы: левее страницы она начинается, а у края
+        // страницы скруглений нет — иначе в углах выглядывала бы страница.
+        let page = Area {
+            x: 56.0,
+            y: 6.0,
+            w: 900.0,
+            h: 600.0,
+        };
+        let panel = Area {
+            x: 6.0,
+            y: 6.0,
+            w: 228.0,
+            h: 600.0,
+        };
+        let Some(h) = hole(panel, 10.0, page, 1.0) else {
+            panic!("выреза под панелью нет");
+        };
+        assert_eq!((h.x, h.y, h.w, h.h, h.r), (0, 0, 178, 600, 10));
+        let rows = rows(h);
+        // Левый край — ровный, во всю высоту; правый — скруглён сверху и снизу.
+        assert!(rows.iter().all(|&(x, ..)| x == 0));
+        assert!(rows[0].2 < 178 && rows.iter().any(|&(_, _, w, hh)| w == 178 && hh > 500));
+        let area: i32 = rows.iter().map(|&(_, _, w, hh)| w * hh).sum();
+        let exact = 178.0 * 600.0 - (4.0 - std::f64::consts::PI) / 2.0 * 100.0;
+        assert!((f64::from(area) - exact).abs() < 6.0, "{area} vs {exact}");
     }
 
     fn rows_of(r: i32) -> Vec<(i32, i32, i32, i32)> {
@@ -578,6 +642,7 @@ mod tests {
             w: 100,
             h: 40,
             r,
+            outer: (10, 20, 100, 40),
         })
     }
 }

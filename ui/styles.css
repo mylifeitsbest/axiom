@@ -6,6 +6,8 @@
   --h:265;--c:.012;--acc:#8b9cff;--acc-fg:#0b0b10;
   --r:10px;--gap:6px;--fs:12.5px;--k:1;
   --ai-w:400px;--side-w:228px;--set-w:340px;
+  /* Откреплённая боковая панель: ширина полосы значков (см. «боковая панель» ниже). */
+  --strip-w:44px;
   --font:"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,BlinkMacSystemFont,"SF Pro Text",Roboto,"Helvetica Neue",sans-serif;
   --d1:calc(140ms*var(--k));--d2:calc(240ms*var(--k));--d3:calc(420ms*var(--k));
   --e:cubic-bezier(.22,1,.36,1);--sp:cubic-bezier(.34,1.45,.64,1);
@@ -184,6 +186,77 @@ input,textarea,select{font:inherit;color:inherit}
 [data-layout=side] .tab.grp{padding-left:24px;transition:height var(--d3) var(--e),margin var(--d3) var(--e),background-color var(--d2),color var(--d2),opacity var(--d2),transform var(--d2) var(--e)}
 [data-layout=side] .tab.grp::before{left:14px;right:auto;top:7px;bottom:7px;width:2px;height:auto}
 [data-layout=side] .tab.gx{height:0;margin-left:0;margin-top:-2px}
+
+/* ---------- рабочие пространства ---------- */
+/* Вкладки и метки групп других пространств остаются в полосе, но не видны совсем. */
+.tab.wsx,.tgrp.wsx{display:none!important}
+/* Сменили пространство — вкладки въезжают с его стороны (--sp-dx задаёт app.js). */
+@keyframes spIn{from{opacity:0;transform:translateX(var(--sp-dx,16px))}}
+.tablist.sp-in{animation:spIn var(--d2) var(--e)}
+/* Переключатель: кнопка на пространство (эмодзи или буква в кружке его цвета) и «+». */
+.spaces{display:flex;align-items:center;gap:2px;flex:none;min-width:0}
+.sp-list{display:flex;align-items:center;gap:2px;min-width:0;overflow-x:auto;scrollbar-width:none}
+.sp{position:relative;width:28px;height:28px;display:grid;place-items:center;border-radius:calc(var(--r)*.7);flex:none;color:var(--t2);transition:background-color var(--d1),box-shadow var(--d1),transform var(--d1) var(--e)}
+.sp:hover,.sp.ctx{background:color-mix(in oklab,var(--s1) 75%,transparent)}
+.sp:active{transform:scale(.9)}
+.sp.on{background:color-mix(in oklab,var(--g) 24%,transparent)}
+.sp.on::after{content:'';position:absolute;left:50%;bottom:2px;width:10px;height:2px;border-radius:2px;background:var(--g);translate:-50% 0}
+/* Над кнопкой держат вкладку — отпустят, и она уйдёт в это пространство. */
+.sp.drop{background:color-mix(in oklab,var(--g) 34%,transparent);box-shadow:0 0 0 2px var(--g)}
+.sp-ic{font-size:15px;line-height:1;font-family:"Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",var(--font)}
+.sp-l{width:16px;height:16px;display:grid;place-items:center;border-radius:50%;background:var(--g);color:var(--g-fg);font:700 10px/1 var(--font)}
+.sp:not(.on) .sp-ic{filter:saturate(.75);opacity:.85}
+.sp-add{color:var(--t3)}
+/* Сверху — перед вкладками, отделён чертой. */
+.app:not([data-layout=side]) .spaces{margin-right:4px;padding-right:6px;box-shadow:inset -1px 0 var(--line)}
+/* Сбоку — внизу панели, во всю её ширину; «+» справа. */
+[data-layout=side] .spaces{padding:4px 0 0;box-shadow:inset 0 1px var(--line)}
+[data-layout=side] .sp-list{flex:1}
+/* Сбоку над вкладками — значок и название открытого пространства. */
+.sp-head{display:flex;align-items:center;gap:8px;flex:none;height:26px;padding:0 9px;color:var(--t2);font-size:calc(var(--fs) - .5px);font-weight:600;white-space:nowrap;overflow:hidden}
+.sp-head .sp-n{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.sp-head .sp-ic{font-size:14px}
+/* Меню пространства: значки сеткой, выбранный — в рамке. */
+.tm-emo{font-size:14px;line-height:1;font-family:"Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",var(--font)}
+.tm-sis{display:grid;grid-template-columns:repeat(9,24px);gap:3px;padding:8px 8px 2px;flex:none}
+.tm-si{width:24px;height:24px;display:grid;place-items:center;border-radius:7px;font-size:15px;line-height:1;font-family:"Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",var(--font);transition:background-color var(--d1),box-shadow var(--d1),transform var(--d1) var(--e)}
+.tm-si:hover{background:var(--s2);transform:scale(1.08)}
+.tm-si.on{background:var(--s2);box-shadow:inset 0 0 0 1.5px var(--acc)}
+.tm-si.none{width:18px;height:18px;margin:3px;border-radius:50%;background:var(--g);color:var(--g-fg);font:700 10px/1 var(--font)}
+.tm-si.none.on{box-shadow:0 0 0 2px var(--s1),0 0 0 3.5px var(--acc)}
+.tabm.anim .tm-sis{animation:rise var(--d2) var(--e) both}
+
+/* ---------- откреплённая боковая панель (как компактный режим Zen) ---------- */
+/* --side-at — сколько места панель занимает слева от страницы, --side-m — отступ за ней.
+   Откреплённая панель занимает только полосу значков (data-fold=icons) или почти ничего
+   (hide: край окна шириной 8 px, за который её выдвигают). Выехавшая (.peek) — во всю
+   ширину поверх страницы; отрицательный отступ держит страницу на месте, а под панелью
+   в странице прорезан вырез (app.js, LIVE.side). */
+.app{--side-at:var(--side-w);--side-m:var(--gap)}
+.app.side-free[data-layout=side]{--side-at:var(--strip-w)}
+.app.side-free[data-fold=hide][data-layout=side]{--strip-w:max(0px,calc(8px - var(--gap)));--side-m:0px}
+.app.side-free[data-layout=side] .side{position:relative;z-index:6;width:var(--strip-w);margin-right:var(--side-m);border-radius:var(--r);overflow:hidden;transition:width var(--d2) var(--e),margin-right var(--d2) var(--e),background-color var(--d2),box-shadow var(--d2)}
+.app.side-free.peek[data-layout=side] .side{z-index:16;width:var(--side-w);margin-right:calc(var(--side-m) + var(--strip-w) - var(--side-w));padding-right:6px;background:var(--bg);box-shadow:var(--shadow)}
+.app.side-free[data-layout=side]:not(.peek) .side{cursor:default}
+/* Свёрнутая: в полосе — кнопка «закрепить», значки вкладок, меток групп и открытого
+   пространства; адресной строки, кнопок и названий нет. */
+.app.side-free:not(.peek)[data-layout=side] :is(#nav,#growA,#wc,#omni,#acts,#spHead,.sp-add,.sp:not(.on)){display:none!important}
+.app.side-free:not(.peek)[data-layout=side] .side-top{justify-content:center}
+.app.side-free:not(.peek)[data-layout=side] .tabs{scrollbar-width:none}
+.app.side-free:not(.peek)[data-layout=side] .tablist{justify-content:center}
+.app.side-free:not(.peek)[data-layout=side] .tab{flex:0 0 36px;width:36px;min-width:36px;max-width:36px;padding:0;justify-content:center;gap:0}
+.app.side-free:not(.peek)[data-layout=side] :is(.tt,.tx,.tmem){display:none}
+.app.side-free:not(.peek)[data-layout=side] .tab.snd .fav{display:none}
+.app.side-free:not(.peek)[data-layout=side] .tab.snd .ta{width:16px;height:16px;margin:0}
+.app.side-free:not(.peek)[data-layout=side] .tab.grp::before{left:2px}
+.app.side-free:not(.peek)[data-layout=side] .tgrp{flex:0 0 36px;justify-content:center;padding:0;gap:0}
+.app.side-free:not(.peek)[data-layout=side] .tgrp>*{display:none}
+.app.side-free:not(.peek)[data-layout=side] .nt-btn{justify-content:center;padding:0}
+.app.side-free:not(.peek)[data-layout=side] .nt-label{display:none}
+.app.side-free:not(.peek)[data-layout=side] .spaces{justify-content:center}
+.app.side-free:not(.peek)[data-layout=side] .sp-list{flex:none}
+/* Убранная совсем: в полосе ничего. */
+.app.side-free[data-fold=hide]:not(.peek)[data-layout=side] .side>*{visibility:hidden}
 
 /* ---------- адресная строка ---------- */
 /* Ширина в целых пикселях (round): от дробной ширины строки значки и текст в ней сидели на полупикселе. */
@@ -595,7 +668,7 @@ kbd{display:inline-grid;place-items:center;min-width:24px;height:22px;padding:0 
 /* Лист — содержимое вкладки «Настройки»: закрывает контент и место панели ИИ (она на этой
    вкладке спрятана), а полоса вкладок остаётся на виду и в боковой раскладке. */
 .sheet{position:absolute;top:0;left:var(--gap);right:var(--gap);bottom:var(--gap);z-index:15;display:none}
-[data-layout=side] .sheet{top:var(--gap);left:calc(var(--gap)*2 + var(--side-w))}
+[data-layout=side] .sheet{top:var(--gap);left:calc(var(--gap) + var(--side-at) + var(--side-m))}
 .app[data-bar=bottom]:not([data-layout=side]) .sheet{top:var(--gap);bottom:0}
 .sheet.on{display:block;animation:sheetIn var(--d3) var(--e) both}
 @keyframes sheetIn{from{opacity:0;transform:translateY(10px) scale(.985)}}
@@ -1365,7 +1438,7 @@ button.trp-row .i{width:15px;height:15px;color:var(--t2)}
 .bm-more.off{visibility:hidden}
 .bm-more.ctx{background:var(--s1);color:var(--t1)}
 /* Вкладки сбоку: панель — над страницей и панелью ИИ, боковая панель на всю высоту. */
-[data-layout=side] .bmbar{position:absolute;top:var(--gap);left:calc(var(--gap)*2 + var(--side-w));right:var(--gap);padding:0 0 2px}
+[data-layout=side] .bmbar{position:absolute;top:var(--gap);left:calc(var(--gap) + var(--side-at) + var(--side-m));right:var(--gap);padding:0 0 2px}
 .app.bm-on[data-layout=side] .main{padding-top:calc(var(--gap) + var(--bm-h))}
 .app.bm-on[data-layout=side] .side{margin-top:calc(-1*var(--bm-h))}
 .app.bm-on[data-layout=side] .sheet{top:calc(var(--gap) + var(--bm-h))}
@@ -1537,7 +1610,7 @@ button.trp-row .i{width:15px;height:15px;color:var(--t2)}
 .hpp .krow{gap:10px}
 /* Лист настроек при открытой панели — справа от неё, а не поверх. */
 .app.hp-open:not(.hp-closing) .sheet{left:calc(var(--gap)*2 + min(var(--hp-w),42vw))}
-.app.hp-open:not(.hp-closing)[data-layout=side] .sheet{left:calc(var(--gap)*3 + var(--side-w) + min(var(--hp-w),42vw))}
+.app.hp-open:not(.hp-closing)[data-layout=side] .sheet{left:calc(var(--gap)*2 + var(--side-at) + var(--side-m) + min(var(--hp-w),42vw))}
 
 /* ---------- разделённый вид (src/tabs/split.rs) ----------
    Две вкладки рядом: область страницы делится на две половины с промежутком 8 px

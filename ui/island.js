@@ -24,7 +24,8 @@ function createIsland(ax) {
   const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
   // Что занимает место в ряду вкладок: вкладки (кроме спрятанных в свёрнутых группах)
   // и метки групп.
-  const IN_ROW = '.tab:not(.out):not(.gx), .tgrp';
+  // Вкладки других рабочих пространств (.wsx) спрятаны и места в ряду не занимают.
+  const IN_ROW = '.tab:not(.out):not(.gx):not(.wsx), .tgrp:not(.wsx)';
 
   const W = 240; // ширина чёлки
   const H = 30; // высота чёлки

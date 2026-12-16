@@ -9,6 +9,10 @@
 //!
 //! Пару разделённого вида помнит левая вкладка (`split` — доля её половины), пара ей —
 //! следующая вкладка того же окна.
+//!
+//! Рабочие пространства — у своего окна (`SavedWindow::spaces`), а вкладка не первого
+//! пространства называет номер своего. Версии без пространств этих полей не знают и
+//! открывают вкладки всех пространств окна вместе, в одной полосе.
 
 use serde::{Deserialize, Serialize};
 
@@ -41,6 +45,28 @@ pub struct SavedTab {
     /// вкладка окна. Старые версии поля не знают и открывают обе вкладки как обычные.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub split: Option<f64>,
+    /// Номер пространства вкладки из `SavedWindow::spaces` её окна; нет (или такого
+    /// номера нет) — первое пространство окна.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<u64>,
+}
+
+/// Рабочее пространство окна в сессии.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedSpace {
+    /// Номер, по которому пространство находят его вкладки (только внутри файла).
+    pub id: u64,
+    #[serde(default)]
+    pub name: String,
+    /// Эмодзи; пустой — без значка.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub icon: String,
+    /// Цвет по имени (`tabs::GROUP_COLORS`); незнакомый — синий.
+    #[serde(default)]
+    pub color: String,
+    /// Вкладка, открытая в нём последней, — номер среди вкладок окна.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active: Option<usize>,
 }
 
 /// Группа вкладок в сессии.
@@ -81,7 +107,7 @@ pub struct Session {
 }
 
 /// Окно сессии.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedWindow {
     /// Сколько вкладок из `Session::tabs` (подряд) — этого окна.
     pub tabs: usize,
@@ -93,6 +119,9 @@ pub struct SavedWindow {
     pub place: Option<Place>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub maximized: bool,
+    /// Рабочие пространства окна по порядку. Пусто — у окна одно «Основное».
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spaces: Vec<SavedSpace>,
 }
 
 /// Место окна на экране в физических пикселях: левый верхний угол и размер.
@@ -126,6 +155,7 @@ impl Session {
                 active: self.active,
                 place,
                 maximized: false,
+                spaces: Vec::new(),
             }];
         }
         // Вкладки настроек, истории, диспетчера задач и загрузок восстанавливаются
@@ -141,16 +171,20 @@ impl Session {
             // Пара разделённого вида — левая вкладка и следующая: следующую выбросили —
             // пары нет (иначе левая встала бы в пару с чужой вкладкой).
             let mut paired = false;
+            // Новый номер каждой вкладки окна (выброшенная — `None`).
+            let mut moved = Vec::with_capacity(window.tabs);
             for (i, tab) in tabs.by_ref().take(window.tabs).enumerate() {
                 let extra = (tab.url == SETTINGS && std::mem::replace(&mut settings, true))
                     || (tab.url == HISTORY && std::mem::replace(&mut history, true))
                     || (tab.url == TASKS && std::mem::replace(&mut tasks, true))
                     || (tab.url == DOWNLOADS && std::mem::replace(&mut downloads, true));
                 if is_restorable(&tab.url) && !extra && kept_tabs.len() + kept.len() < MAX_TABS {
+                    moved.push(Some(kept.len()));
                     paired = tab.split.is_some();
                     kept.push(tab);
                     continue;
                 }
+                moved.push(None);
                 if std::mem::take(&mut paired)
                     && let Some(left) = kept.last_mut()
                 {
@@ -166,10 +200,15 @@ impl Session {
             if kept.is_empty() {
                 continue;
             }
+            let mut spaces = window.spaces.clone();
+            for space in &mut spaces {
+                space.active = space.active.and_then(|i| moved.get(i).copied().flatten());
+            }
             windows.push(SavedWindow {
                 tabs: kept.len(),
                 active: active.min(kept.len() - 1),
-                ..*window
+                spaces,
+                ..window.clone()
             });
             kept_tabs.extend(kept);
         }
@@ -223,12 +262,20 @@ impl Session {
             pinned: false,
             group: None,
             split: None,
+            space: None,
         });
         let active = tabs.len() - 1;
+        // Пространства окна остаются (закреплённые — каждая в своём, новая вкладка — в
+        // первом), но без прежних последних вкладок.
+        let mut spaces = first.spaces.clone();
+        for space in &mut spaces {
+            space.active = None;
+        }
         let window = SavedWindow {
             tabs: tabs.len(),
             active,
-            ..*first
+            spaces,
+            ..first.clone()
         };
         Self {
             tabs,
@@ -273,12 +320,14 @@ mod tests {
                     active: 2,
                     place: None,
                     maximized: true,
+                    spaces: Vec::new(),
                 },
                 SavedWindow {
                     tabs: 1,
                     active: 0,
                     place: None,
                     maximized: false,
+                    spaces: Vec::new(),
                 },
             ],
             groups: vec![SavedGroup {
@@ -311,6 +360,7 @@ mod tests {
             pinned: false,
             group: None,
             split: None,
+            space: None,
         }
     }
 
@@ -454,6 +504,91 @@ mod tests {
         let plain = r#"{"tabs":[{"url":"https://a.example/","title":"a"}],"active":0}"#;
         let plain = serde_json::from_str::<Session>(plain).ok();
         assert!(plain.is_some_and(|s| s.groups.is_empty() && s.tabs[0].group.is_none()));
+    }
+
+    #[test]
+    fn spaces_round_trip_and_old_versions_open_all_tabs() {
+        let spaces = vec![
+            SavedSpace {
+                id: 1,
+                name: "Основное".into(),
+                icon: String::new(),
+                color: "blue".into(),
+                active: Some(1),
+            },
+            SavedSpace {
+                id: 4,
+                name: "Работа".into(),
+                icon: "💼".into(),
+                color: "green".into(),
+                active: Some(3),
+            },
+        ];
+        let saved = Session {
+            tabs: vec![
+                tab("data:text/html,x"),
+                tab("https://a.example/"),
+                SavedTab {
+                    space: Some(4),
+                    ..tab("https://b.example/")
+                },
+                SavedTab {
+                    space: Some(4),
+                    ..tab("https://c.example/")
+                },
+            ],
+            active: 3,
+            windows: vec![SavedWindow {
+                spaces: spaces.clone(),
+                ..window(4, 3)
+            }],
+            groups: Vec::new(),
+        };
+        let json = serde_json::to_string(&saved).unwrap_or_default();
+        // Вкладка первого пространства поля не пишет.
+        assert_eq!(json.matches("\"space\"").count(), 2);
+        let back = serde_json::from_str::<Session>(&json)
+            .ok()
+            .and_then(Session::normalized);
+        let Some(back) = back else {
+            panic!("сессия с пространствами не прочиталась");
+        };
+        // Выброшенная вкладка `data:` сдвинула номера последних вкладок пространств.
+        let Some((window, tabs)) = back.windows().next() else {
+            panic!("окно сессии пропало");
+        };
+        assert_eq!(
+            urls(tabs),
+            [
+                "https://a.example/",
+                "https://b.example/",
+                "https://c.example/"
+            ]
+        );
+        assert_eq!(window.spaces[0].active, Some(0));
+        assert_eq!(window.spaces[1].active, Some(2));
+        assert_eq!(window.spaces[1].icon, "💼");
+        assert_eq!(tabs[1].space, Some(4));
+        // Версия без пространств: все вкладки окна, лишние поля не мешают.
+        #[derive(Deserialize)]
+        struct OldWindow {
+            tabs: usize,
+            active: usize,
+        }
+        #[derive(Deserialize)]
+        struct Old {
+            tabs: Vec<SavedTab>,
+            windows: Vec<OldWindow>,
+        }
+        let old = serde_json::from_str::<Old>(&json).ok();
+        assert!(old.is_some_and(|o| o.tabs.len() == 4
+            && o.windows.len() == 1
+            && o.windows[0].tabs == 4
+            && o.windows[0].active == 3));
+        // Файл версии без пространств читается с одним пространством.
+        let plain = r#"{"tabs":[{"url":"https://a.example/","title":"a"}],"active":0,"windows":[{"tabs":1}]}"#;
+        let plain = serde_json::from_str::<Session>(plain).ok();
+        assert!(plain.is_some_and(|s| s.windows[0].spaces.is_empty() && s.tabs[0].space.is_none()));
     }
 
     #[test]
@@ -622,12 +757,14 @@ mod tests {
                     active: 1,
                     place: Some(place),
                     maximized: false,
+                    spaces: Vec::new(),
                 },
                 SavedWindow {
                     tabs: 1,
                     active: 0,
                     place: None,
                     maximized: true,
+                    spaces: Vec::new(),
                 },
             ],
         };

@@ -677,12 +677,12 @@ impl App {
                 tab.webview = None;
             }
         }
-        // Прежнее окно: на место ушедшей — соседняя, опустевшее закрывается.
+        // Прежнее окно: на место ушедшей — соседняя (в опустевшем пространстве — новая
+        // вкладка), опустевшее окно закрывается.
         if self.tabs.count(from) == 0 {
             self.close_window_now(from, false);
-        } else if was_active && let Some(next) = self.tabs.successor_for(from, index) {
-            self.enter(from);
-            self.activate(next);
+        } else if was_active {
+            self.fill_space(from, index);
         } else if was_side {
             self.enter(from);
             self.apply_layout();

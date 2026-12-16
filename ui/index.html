@@ -124,6 +124,14 @@
 
 <!-- Части интерфейса: app.js раскладывает их по строкам или в боковую панель -->
 <div id="parts" hidden>
+  <!-- Вкладки сбоку: открепить панель — она сворачивается и выезжает поверх страницы -->
+  <button class="ib side-pin" id="sidePin" data-i="panel"></button>
+  <!-- Рабочие пространства: сбоку — внизу панели, сверху — перед вкладками -->
+  <div class="spaces" id="spaces" aria-label="Рабочие пространства" data-drag>
+    <div class="sp-list" id="spList" role="tablist" aria-label="Рабочие пространства" data-drag></div>
+    <button class="ib sm sp-add" id="spAdd" title="Новое пространство" aria-label="Новое пространство" data-i="plus"></button>
+  </div>
+  <div class="sp-head" id="spHead" hidden><span class="sp-ic"></span><span class="sp-n"></span></div>
   <div class="nav" id="nav">
     <button class="ib" data-act="back" title="Назад (Alt+←)" data-i="back"></button>
     <button class="ib" data-act="forward" title="Вперёд (Alt+→)" data-i="fwd"></button>

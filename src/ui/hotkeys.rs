@@ -22,6 +22,9 @@ pub enum Hotkey {
     RestoreTab,
     NextTab,
     PrevTab,
+    /// Ctrl+Alt+→ и Ctrl+Alt+←: соседнее рабочее пространство окна.
+    NextSpace,
+    PrevSpace,
     SelectTab(u8),
     Reload,
     Back,
@@ -68,6 +71,8 @@ impl Hotkey {
             "restore_tab" => Self::RestoreTab,
             "next_tab" => Self::NextTab,
             "prev_tab" => Self::PrevTab,
+            "next_space" => Self::NextSpace,
+            "prev_space" => Self::PrevSpace,
             "reload" => Self::Reload,
             "back" => Self::Back,
             "forward" => Self::Forward,
@@ -110,6 +115,8 @@ impl Hotkey {
             Self::RestoreTab => "restore_tab".into(),
             Self::NextTab => "next_tab".into(),
             Self::PrevTab => "prev_tab".into(),
+            Self::NextSpace => "next_space".into(),
+            Self::PrevSpace => "prev_space".into(),
             Self::SelectTab(n) => format!("tab_{n}"),
             Self::Reload => "reload".into(),
             Self::Back => "back".into(),
@@ -238,6 +245,8 @@ impl Hotkey {
             (v, true, false, false) if v == key(b'H') => Self::History,
             (VK_LEFT, false, false, true) => Self::Back,
             (VK_RIGHT, false, false, true) => Self::Forward,
+            (VK_LEFT, true, false, true) => Self::PrevSpace,
+            (VK_RIGHT, true, false, true) => Self::NextSpace,
             (v, true, false, false) if (key(b'1')..=key(b'9')).contains(&v) => {
                 Self::SelectTab((v - key(b'0')) as u8)
             }
@@ -589,6 +598,25 @@ mod tests {
         assert!(Hotkey::TaskManager.consumes() && !Hotkey::TaskManager.is_page_tool());
         assert_eq!(Hotkey::parse("task_manager"), Some(Hotkey::TaskManager));
         assert_eq!(Hotkey::from_vk(0x1B, true, true, false), None);
+        // Ctrl+Alt+стрелки — пространства, Alt+стрелки — по-прежнему назад и вперёд.
+        assert_eq!(
+            Hotkey::from_vk(0x27, true, false, true),
+            Some(Hotkey::NextSpace)
+        );
+        assert_eq!(
+            Hotkey::from_vk(0x25, true, false, true),
+            Some(Hotkey::PrevSpace)
+        );
+        assert_eq!(
+            Hotkey::from_vk(0x25, false, false, true),
+            Some(Hotkey::Back)
+        );
+        assert_eq!(Hotkey::from_vk(0x25, true, true, true), None);
+        assert_eq!(Hotkey::parse("next_space"), Some(Hotkey::NextSpace));
+        assert_eq!(
+            Hotkey::parse(&Hotkey::PrevSpace.name()),
+            Some(Hotkey::PrevSpace)
+        );
     }
 
     #[test]
@@ -673,5 +701,7 @@ mod tests {
         assert_eq!(hk(0x5f, true, true, false), Some(Hotkey::ZoomOut));
         assert_eq!(hk(0x30, true, false, false), Some(Hotkey::ZoomReset));
         assert_eq!(hk(0xffb0, true, false, false), Some(Hotkey::ZoomReset));
+        assert_eq!(hk(0xff53, true, false, true), Some(Hotkey::NextSpace));
+        assert_eq!(hk(0xff51, true, false, true), Some(Hotkey::PrevSpace));
     }
 }

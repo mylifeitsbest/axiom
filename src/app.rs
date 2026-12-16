@@ -20,6 +20,7 @@ mod task_manager;
 mod translation;
 mod waking;
 mod windows;
+mod workspaces;
 mod zoom;
 
 use std::{
@@ -49,7 +50,7 @@ use crate::{
         history::History,
         import::{self, Browser},
         pinned::Pinned,
-        session::{Place, SavedGroup, SavedTab, SavedWindow, Session},
+        session::{Place, SavedGroup, SavedSpace, SavedTab, SavedWindow, Session},
     },
     system,
     tabs::{
@@ -283,7 +284,7 @@ impl App {
         let session = Session::load(&paths).map(|s| if restore { s } else { s.pinned_only() });
         let first = session
             .as_ref()
-            .and_then(|s| s.windows().next().map(|(w, _)| *w))
+            .and_then(|s| s.windows().next().map(|(w, _)| w.clone()))
             .unwrap_or_default();
         // Развёрнутым — если так было, если так просят настройки и в самый первый раз
         // (сессии ещё нет): окно 1280×820 на большом экране выглядит островком.
@@ -422,6 +423,7 @@ impl App {
         };
         app.sync_tracking();
         app.sync_identity();
+        app.tabs.set_spaces_enabled(app.spaces_setting());
         app.restore_session(event_loop, session, open);
         Ok(app)
     }
@@ -812,6 +814,16 @@ impl App {
             UiCmd::Ungroup { id } => self.ungroup(id),
             UiCmd::CloseGroup { id } => self.close_group(id),
             UiCmd::GroupNewTab { id } => self.group_new_tab(id),
+            UiCmd::NewSpace => self.new_space(),
+            UiCmd::SwitchSpace { id } => self.switch_space(id),
+            UiCmd::EditSpace {
+                id,
+                name,
+                icon,
+                color,
+            } => self.edit_space(id, name.as_deref(), icon.as_deref(), color.as_deref()),
+            UiCmd::DeleteSpace { id } => self.delete_space(id),
+            UiCmd::SpaceTab { id, space } => self.space_tab(id, space),
             UiCmd::ToggleMute { id } => self.toggle_mute(id),
             UiCmd::Media { id, action } => self.media(id, action),
             UiCmd::IslandDock { dock } => {
@@ -1085,6 +1097,8 @@ impl App {
                     self.focus_switched();
                 }
             }
+            Hotkey::NextSpace => self.step_space(1),
+            Hotkey::PrevSpace => self.step_space(-1),
             Hotkey::SelectTab(n) => {
                 if let Some(id) = self.tabs.nth(self.cur, n) {
                     self.activate(id);
@@ -1137,6 +1151,20 @@ impl App {
                     _ => self.restore_window(target, saved).unwrap_or(FIRST_WIN),
                 };
                 self.enter(win);
+                // Пространства окна: номер в файле → пространство здесь, в том же порядке.
+                // Вкладка без своего (или с незнакомым) — в первом.
+                let spaces: Vec<(u64, crate::tabs::SpaceId)> = saved
+                    .spaces
+                    .iter()
+                    .map(|s| {
+                        let color = crate::tabs::group_color(&s.color)
+                            .unwrap_or(crate::tabs::GROUP_COLORS[1]);
+                        let id = self
+                            .tabs
+                            .make_space(win, s.name.clone(), s.icon.clone(), color);
+                        (s.id, id)
+                    })
+                    .collect();
                 // Группы окна: номер в файле → группа здесь; свёрнутые — после всех
                 // вкладок, когда известна активная (её группа не сворачивается).
                 let mut groups: Vec<(u64, GroupId)> = Vec::new();
@@ -1172,10 +1200,29 @@ impl App {
                         tab.loaded = true;
                         tab.pinned = saved_tab.pinned;
                     }
+                    // Без номера (или с незнакомым) — в первом пространстве окна, а не в
+                    // том, что открыто сейчас.
+                    let space = saved_tab
+                        .space
+                        .and_then(|key| spaces.iter().find(|(k, _)| *k == key))
+                        .or(spaces.first())
+                        .map(|&(_, s)| s);
+                    if let Some(space) = space {
+                        self.tabs.join_space(id, space);
+                    }
                     if i == saved.active || self.tabs.active(win).is_none() {
                         self.tabs.set_active(id);
                     }
                     ids.push(id);
+                    // Вкладка, открытая в своём пространстве последней.
+                    for (saved_space, &(_, space)) in saved.spaces.iter().zip(&spaces) {
+                        if saved_space.active == Some(i)
+                            && self.tabs.space_of(id) == Some(space)
+                            && let Some(s) = self.tabs.space_mut(space)
+                        {
+                            s.last = Some(id);
+                        }
+                    }
                 }
                 // Закреплённые — первыми, группы — подряд, даже если файл правили руками.
                 self.tabs.settle(win);
@@ -1562,11 +1609,13 @@ impl App {
             let next = prefer
                 .filter(|&p| self.tabs.win_of(p) == Some(win))
                 .or_else(|| self.tabs.successor_for(win, index));
-            if let Some(next) = next {
-                self.activate(next);
-                // Фокус был у закрытой страницы и пропал вместе с ней.
-                self.focus_switched();
+            match next {
+                Some(next) => self.activate(next),
+                // Это была последняя вкладка пространства: в нём открывается новая.
+                None => self.fill_space(win, index),
             }
+            // Фокус был у закрытой страницы и пропал вместе с ней.
+            self.focus_switched();
         } else {
             if shown_side {
                 self.apply_layout();
@@ -1672,6 +1721,8 @@ impl App {
                     self.tabs.set_pinned(id, true);
                     self.tabs.move_to(id, closed.index);
                 }
+                // В своё пространство, если оно ещё есть: оно и откроется.
+                self.tabs.join_space(id, closed.space);
                 self.activate(id);
             }
             None => self.send(&ToUi::Toast {
@@ -2193,6 +2244,7 @@ impl App {
             });
         }
         self.limit_live_tabs();
+        self.sync_spaces_setting();
         // Частые сайты включили или выключили — открытая новая вкладка меняет плитки сразу.
         if self.settings.newtab_frequent != old_frequent {
             self.push_state();
@@ -2982,6 +3034,9 @@ impl App {
         for (win, tabs) in self.session_windows() {
             let start = session.tabs.len();
             let mut active = 0;
+            let spaces: Vec<&crate::tabs::Space> = self.tabs.spaces_in(win.id).collect();
+            // Вкладки первого пространства номера пространства не пишут.
+            let first = spaces.first().map(|s| s.id);
             for (i, t) in tabs.iter().enumerate() {
                 if self.tabs.is_active(t.id) {
                     active = i;
@@ -3000,8 +3055,22 @@ impl App {
                         .split_of(t.id)
                         .filter(|p| p.left == t.id)
                         .map(|p| p.ratio),
+                    space: (Some(t.space) != first).then_some(t.space),
                 });
             }
+            // Одно «Основное», как его создаёт окно, — в файле не нужно.
+            let custom = spaces.len() > 1 || spaces.first().is_some_and(|s| !s.is_default());
+            let saved_spaces = spaces
+                .iter()
+                .filter(|_| custom)
+                .map(|s| SavedSpace {
+                    id: s.id,
+                    name: s.name.clone(),
+                    icon: s.icon.clone(),
+                    color: s.color.to_string(),
+                    active: s.last.and_then(|l| tabs.iter().position(|t| t.id == l)),
+                })
+                .collect();
             session
                 .groups
                 .extend(self.tabs.groups_in(win.id).into_iter().map(|g| SavedGroup {
@@ -3017,6 +3086,7 @@ impl App {
                 active,
                 place: win.place,
                 maximized: win.window.is_maximized(),
+                spaces: saved_spaces,
             });
         }
         match session.save(&self.paths) {
@@ -3112,6 +3182,7 @@ impl App {
                     pinned: t.pinned,
                     group: t.group,
                     split: self.tabs.partner(t.id),
+                    space: t.space,
                 })
                 .collect();
             let groups = self
@@ -3123,6 +3194,16 @@ impl App {
                     name: &g.name,
                     color: g.color,
                     collapsed: g.collapsed,
+                })
+                .collect();
+            let spaces = self
+                .tabs
+                .spaces_in(win.id)
+                .map(|s| ipc::SpaceView {
+                    id: s.id,
+                    name: &s.name,
+                    icon: &s.icon,
+                    color: s.color,
                 })
                 .collect();
             let active = self.tabs.active(win.id);
@@ -3155,6 +3236,8 @@ impl App {
                         right: p.right,
                         ratio: p.ratio,
                     }),
+                    spaces,
+                    space: self.tabs.current_space(win.id),
                 },
             );
         }

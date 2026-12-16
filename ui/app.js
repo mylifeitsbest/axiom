@@ -66,6 +66,9 @@
     // Свои цвета частей поверх темы; пусто — из темы.
     colTab: '', colOmni: '', colText: '', colIcons: '',
     barOrder: ['nav', 'tabs', 'omni', 'acts'], actsOrder: ['dl', 'ext', 'net', 'ai', 'set'],
+    // Рабочие пространства (переключатель) и открепляемая боковая панель: sideFree —
+    // панель откреплена, sideFold — что от неё остаётся: 'icons' — значки, 'hide' — ничего.
+    spaces: true, sideFree: false, sideFold: 'icons',
   };
   const BAR_PARTS = DEFAULTS.barOrder;
   const ACT_PARTS = DEFAULTS.actsOrder;
@@ -77,7 +80,7 @@
   const FAV_COLORS = ['#7F77DD', '#1D9E75', '#D85A30', '#378ADD', '#D4537E', '#BA7517', '#639922', '#534AB7'];
 
   // ---------- состояние ----------
-  const S = { tabs: [], groups: [], active: null, aiOpen: false, canRestore: false, topSites: null, maximized: false, split: null };
+  const S = { tabs: [], groups: [], spaces: [], space: null, active: null, aiOpen: false, canRestore: false, topSites: null, maximized: false, split: null };
   let A = { ...DEFAULTS };
   // no_sleep_sites: null — настройки ещё не пришли, Rust список не трогает.
   let B = { double_search: true, proxy_mode: 'warp', proxy_custom: '', proxy_bypass: [], warp_ipv6: false, ai_new_chat: true, ai_google_header: false, newtab_frequent: true, newtab_single: true, restore_tabs: true, start_maximized: false, download_dir: '', sleep_minutes: 5, live_tabs: 3, no_sleep_sites: null, onboarded: true, check_updates: true, strip_tracking: true, crash_reports: true, usage_stats: true, adblock: true, adblock_updates: true, search_suggest: true, helper_ai: true, search_engine: 'duckduckgo', search_custom: '', user_agent: 'default', user_agent_custom: '', referer: 'default', referer_custom: '' };
@@ -123,6 +126,13 @@
     const pane = S.active === p.l ? p.left : p.right;
     return new DOMRect(c.left + pane.x + SV.frame, c.top + SV.frame, Math.max(0, pane.w - 2 * SV.frame), Math.max(0, c.height - 2 * SV.frame));
   }
+
+  // Рабочие пространства (src/tabs/mod.rs): в полосе — только вкладки открытого.
+  // Выключены в настройках — все вкладки окна вместе.
+  const spacesOn = () => A.spaces !== false;
+  const inSpace = (t) => !spacesOn() || S.space == null || t.space === S.space;
+  // Группа видна, если её вкладки — в открытом пространстве (группа целиком в одном).
+  const groupShown = (g) => S.tabs.some((t) => t.group === g.id && inSpace(t));
   const speed = () => (reduceMotion.matches ? 0 : clamp(A.speed, 0, 3, 1));
   const ms = (n) => Math.round(n * speed());
 
@@ -146,7 +156,9 @@
   // картинки. Эти окна сами закрываются, когда фокус уходит в страницу. Остальные
   // окна закрываются только щелчком по интерфейсу, и под ними по-прежнему снимок:
   // щелчок по нему и закрывает окно.
-  const LIVE = { sug: '#sug', tabm: '#tabm', bmm: '#bmm', actm: '#actm', dl: '#dlp' };
+  // Открепленная боковая панель, выехавшая поверх страницы (side), — так же: страница
+  // под ней живая, вырез идёт за панелью, пока она выезжает и уезжает.
+  const LIVE = { sug: '#sug', tabm: '#tabm', bmm: '#bmm', actm: '#actm', dl: '#dlp', side: '#side' };
   const holes = (() => {
     const open = new Set();
     let last = '';
@@ -157,6 +169,15 @@
     const moved = new MutationObserver(watch);
     function rect(reason) {
       const el = $(LIVE[reason]);
+      if (reason === 'side') {
+        if (!sideOver()) return null;
+        const b = el.getBoundingClientRect();
+        const r = Math.min(64, Math.max(0, parseFloat(getComputedStyle(el).borderTopRightRadius) || 0));
+        const [x, y, w, h] = [Math.floor(b.left), Math.floor(b.top), Math.ceil(b.width), Math.ceil(b.height)];
+        // Двумя вырезами: левая часть — без скруглений (там край страницы, и уголок
+        // страницы не выглядывал бы из-под скругления панели), правая — со скруглениями панели.
+        return [{ x, y, w: Math.max(0, w - r), h, radius: 0 }, { x: x + Math.max(0, w - 2 * r), y, w: Math.min(w, 2 * r), h, radius: r }];
+      }
       if (!el?.classList.contains('on')) return null;
       // offset* — место без transform: окно может ещё доезжать анимацией появления.
       const radius = parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0;
@@ -165,7 +186,7 @@
     function flush() {
       cancelAnimationFrame(raf);
       raf = 0;
-      const list = [...open].map(rect).filter((r) => r && r.w > 0 && r.h > 0);
+      const list = [...open].flatMap((r) => [].concat(rect(r) || [])).filter((r) => r.w > 0 && r.h > 0);
       const key = JSON.stringify(list);
       if (key !== last) { last = key; send({ cmd: 'popup_holes', holes: list }); }
     }
@@ -247,14 +268,19 @@
 
   // ---------- меню вкладки (ui/tabmenu.js) ----------
   const tm = createTabMenu({
-    send, ms, esc, setOverlay, NEWTAB, tabs: () => S.tabs, groups: () => S.groups, canRestore: () => S.canRestore, volume: () => SYS.platform !== 'linux',
+    send, ms, esc, setOverlay, NEWTAB, tabs: () => S.tabs, canRestore: () => S.canRestore, volume: () => SYS.platform !== 'linux',
     active: () => S.active,
+    // Группы — только открытого пространства: в группу другого вкладку не поставить.
+    groups: () => S.groups.filter(groupShown),
+    // Рабочие пространства окна; выключены в настройках — их пунктов нет.
+    spaces: () => (spacesOn() ? S.spaces : null),
     // Меню панели: перенести её к другому краю окна или открыть раскладку.
     barDown: () => barDown(),
     bar(what) {
       if (what === 'move') setA('barPos', barDown() ? 'top' : 'bottom');
       else if (what === 'layout') openSettings('layout');
       else if (what === 'tasks') send({ cmd: 'open_tasks' });
+      else if (what === 'space') send({ cmd: 'new_space' });
     },
   });
   // ---------- панель закладок (ui/bookmarks.js) ----------
@@ -326,12 +352,14 @@
     const l = A.layout;
     app.dataset.layout = l;
     app.dataset.bar = A.barPos === 'bottom' ? 'bottom' : 'top';
+    placeSide();
     const order = orderOf(A.barOrder, BAR_PARTS);
     const acts = orderOf(A.actsOrder, ACT_PARTS);
     const key = `${l}|${order}|${acts}`;
     if (key === placed) { bf.fit(); queueLayout(); return; }
     placed = key;
     const [nav, tabs, omni, actsEl, wc, grow] = ['#nav', '#tabs', '#omni', '#acts', '#wc', '#growA'].map((s) => $(s));
+    const [pin, spaces, head] = ['#sidePin', '#spaces', '#spHead'].map((s) => $(s));
     const part = { nav, tabs, omni, acts: actsEl };
     // Порядок частей на панели — свой (Настройки → Раскладка → Порядок), кнопки окна — всегда с краю.
     const parts = (...only) => order.filter((p) => only.includes(p)).map((p) => part[p]);
@@ -341,19 +369,28 @@
       $('#parts').append(grow);
       $('#row2').after($('#bmbar'));
     } else if (l === 'side') {
-      $('#sideTop').append(nav, grow, wc);
+      $('#sideTop').append(pin, nav, grow, wc);
       // Сбоку адресная строка по умолчанию над вкладками; свой порядок — как на панели.
       const own = order.join() !== BAR_PARTS.join();
-      const slot = tabs.parentNode === $('#side') ? tabs.previousElementSibling : null;
+      const before = tabs.parentNode === $('#side') ? tabs.previousElementSibling : null;
+      const slot = before === head ? head.previousElementSibling : before;
       $('#side').append(...(own ? parts('omni', 'tabs', 'acts') : [omni, tabs, actsEl]));
       // Место островка (ui/island.js) — прямо над вкладками, где бы они теперь ни стояли.
       if (slot && slot !== omni && slot !== actsEl && slot.id !== 'sideTop') $('#side').insertBefore(slot, tabs);
+      // Название открытого пространства — над его вкладками, переключатель — внизу панели.
+      tabs.before(head);
+      $('#side').append(spaces);
       // Вкладки сбоку: панель закладок — над страницей, а не над всем окном.
       $('#main').prepend($('#bmbar'));
     } else {
       $('#row1').append(...parts('nav', 'tabs', 'omni', 'acts'), wc);
       $('#parts').append(grow);
       $('#row2').after($('#bmbar'));
+    }
+    if (l !== 'side') {
+      // Сверху переключатель пространств — сразу перед вкладками (виден, когда их больше одного).
+      tabs.before(spaces);
+      $('#parts').append(pin, head);
     }
     // Кнопки справа: «Обновить» и ответы — всегда первыми, остальные — в своём порядке.
     const ACT = { dl: ['#dlBtn'], ext: ['#extensionActions', '#chromeExtensionInstall', '#extensionsBtn'], net: ['#netBtn'], ai: ['#aiBtn'], set: ['#setBtn'] };
@@ -543,7 +580,9 @@
   function configureIsland() {
     const win = SYS.platform === 'windows';
     const video = win || SYS.platform === 'linux';
-    isl.configure({ enabled: A.island !== false, video: video && A.islandVideo !== false, pip: win && A.islandPip !== false, collapsed: !!A.islandCollapsed, side: A.islandSide, down: barDown(), overPage: SYS.platform !== 'linux' });
+    // Откреплённая боковая панель большую часть времени свёрнута: островок — над страницей.
+    const side = freeSide() ? 'top' : A.islandSide;
+    isl.configure({ enabled: A.island !== false, video: video && A.islandVideo !== false, pip: win && A.islandPip !== false, collapsed: !!A.islandCollapsed, side, down: barDown(), overPage: SYS.platform !== 'linux' });
   }
   function applyAppearance() {
     const mode =A.mode === 'system' ? (darkScheme.matches ? 'dark' : 'light') : (A.mode === 'light' ? 'light' : 'dark');
@@ -710,6 +749,8 @@
 
   function setA(key, value) {
     A[key] = value;
+    // Открепить можно только боковую панель: открепили при вкладках сверху — они уходят вбок.
+    if (key === 'sideFree' && value === true) A.layout = 'side';
     if (['hue', 'tint', 'accent', 'mode', 'oled'].includes(key)) A.preset = 'custom';
     applyAppearance();
     saveSettings();
@@ -738,7 +779,9 @@
   // Группа вкладок (src/tabs/mod.rs): перед её вкладками — метка (.tgrp) с названием
   // и цветом. Щелчок по метке сворачивает и разворачивает группу, правый щелчок —
   // меню группы (ui/tabmenu.js). Вкладки свёрнутой группы остаются в полосе (.gx),
-  // но не видны и не занимают места.
+  // но не видны и не занимают места. Вкладки (и метки групп) других рабочих пространств
+  // тоже остаются в полосе, спрятанными (.wsx): места при перетаскивании считаются среди
+  // всех вкладок окна.
   const tabEls = new Map();
   const grpEls = new Map();
   // Пока вкладку тащат, полоса не перестраивается: тащимая не должна прыгать назад.
@@ -805,6 +848,7 @@
       grpEls.delete(gid);
       el.remove();
     }
+    const shownGroups = new Set(S.groups.filter(groupShown).map((g) => g.id));
     let prev = null;
     const put = (node) => {
       let want = prev ? prev.nextElementSibling : list.firstElementChild;
@@ -812,11 +856,12 @@
       if (want?.classList.contains('isl-gap')) want = want.nextElementSibling;
       if (node !== want) list.insertBefore(node, want);
       prev = node;
+      return node;
     };
     let open = null;
     for (const t of S.tabs) {
       const g = t.group != null ? groups.get(t.group) : null;
-      if (g && g.id !== open) put(groupLabel(g, counts.get(g.id)));
+      if (g && g.id !== open) put(groupLabel(g, counts.get(g.id))).classList.toggle('wsx', !shownGroups.has(g.id));
       open = g ? g.id : null;
       let el = tabEls.get(t.id);
       if (!el) {
@@ -829,6 +874,7 @@
         tabEls.set(t.id, el);
       }
       el.classList.toggle('on', t.id === S.active);
+      el.classList.toggle('wsx', !inSpace(t));
       el.classList.toggle('pin', !!t.pinned);
       el.classList.toggle('grp', !!g);
       el.classList.toggle('gx', !!g?.collapsed);
@@ -968,12 +1014,16 @@
     let torn = false;
     let last = e;
     el.setPointerCapture(e.pointerId);
+    // Вкладку отпустили над другим пространством в переключателе — она уходит туда.
+    let toSpace = null;
     const move = (ev) => {
       last = ev;
       const p = vertical ? ev.clientY : ev.clientX;
       const cross = vertical ? ev.clientX : ev.clientY;
       if (!dragging && !onClose && !onSound && (Math.abs(p - start) > 5 || Math.abs(cross - startCross) > 5)) { dragging = true; el.classList.add('drag'); }
       if (!dragging) return;
+      toSpace = spaceUnder(ev, id);
+      if (toSpace) { torn = false; el.classList.remove('torn'); return; }
       torn = tornOut(ev, vertical);
       el.classList.toggle('torn', torn);
       if (torn) return;
@@ -1018,7 +1068,11 @@
       el.removeEventListener('pointerup', done);
       el.removeEventListener('pointercancel', done);
       el.classList.toggle('torn', false);
-      if (dragging && torn && ev.type === 'pointerup') {
+      spaceUnder(null);
+      if (dragging && toSpace && ev.type === 'pointerup') {
+        el.classList.toggle('drag', false);
+        send({ cmd: 'space_tab', id, space: toSpace });
+      } else if (dragging && torn && ev.type === 'pointerup') {
         el.classList.toggle('drag', false);
         // Точка — от угла этого окна, за его краем тоже: Rust переведёт её в экран.
         send({ cmd: 'tear_tab', id, x: last.clientX, y: last.clientY });
@@ -1046,7 +1100,7 @@
     el.addEventListener('pointercancel', done);
   });
   // Видимые места полосы: вкладки (кроме спрятанных в свёрнутых группах) и метки групп.
-  const STRIP = '.tab:not(.out):not(.gx), .tgrp';
+  const STRIP = '.tab:not(.out):not(.gx):not(.wsx), .tgrp:not(.wsx)';
   // Группа, в которую встанет вкладка на этом месте. Между вкладками одной группы — в неё,
   // сразу за меткой — в её группу (свёрнутую — нет: вкладка встанет за ней). На краю
   // группы — куда вкладка «клонится»: курсор в её половине ближе к группе — в группу,
@@ -1093,6 +1147,187 @@
     tm.open(null, e.clientX, e.clientY);
   });
   $('#newTabBtn').addEventListener('click', () => send({ cmd: 'new_tab' }));
+
+  // ---------- рабочие пространства (src/app/workspaces.rs) ----------
+  // Переключатель: кнопка на пространство (эмодзи или первая буква названия в кружке его
+  // цвета) и «+». Сбоку — внизу панели всегда, сверху — перед вкладками, когда пространств
+  // больше одного. Щелчок — открыть пространство, правый щелчок — его меню (ui/tabmenu.js),
+  // колесо — соседнее, вкладку можно бросить на кнопку — она уйдёт в то пространство.
+  const spaceTitle = (sp) => sp.name || 'Без названия';
+  function spaceIcon(sp) {
+    if (sp.icon) return `<span class="sp-ic">${esc(sp.icon)}</span>`;
+    const letter = (spaceTitle(sp).trim()[0] || '?').toUpperCase();
+    return `<span class="sp-ic sp-l">${esc(letter)}</span>`;
+  }
+  let shownSpace = null;
+  function renderSpaces() {
+    const box = $('#spaces');
+    const list = $('#spList');
+    const side = A.layout === 'side';
+    const many = S.spaces.length > 1;
+    box.hidden = !spacesOn() || !S.spaces.length || (!side && !many);
+    const key = JSON.stringify([S.spaces, S.space]);
+    if (list.dataset.key !== key) {
+      list.dataset.key = key;
+      list.innerHTML = S.spaces.map((sp) => {
+        const on = sp.id === S.space;
+        const title = `${esc(spaceTitle(sp))}${on ? ' — открыто' : ''}\nЩелчок — открыть, правый щелчок — название, значок и цвет. Ctrl+Alt+← и → — соседнее`;
+        return `<button class="sp${on ? ' on' : ''}" data-s="${sp.id}" data-gc="${esc(sp.color)}" role="tab" aria-selected="${on}" aria-label="${esc(spaceTitle(sp))}" title="${title}">${spaceIcon(sp)}</button>`;
+      }).join('');
+      tm.sync();
+    }
+    // Над вкладками сбоку — название открытого пространства, когда их несколько.
+    const head = $('#spHead');
+    const cur = S.spaces.find((sp) => sp.id === S.space);
+    head.hidden = box.hidden || !side || !many || !cur;
+    const headKey = cur ? JSON.stringify(cur) : '';
+    if (cur && head.dataset.key !== headKey) {
+      head.dataset.key = headKey;
+      head.dataset.gc = cur.color;
+      head.dataset.s = cur.id;
+      head.querySelector('.sp-ic').outerHTML = spaceIcon(cur);
+      head.querySelector('.sp-n').textContent = spaceTitle(cur);
+      head.title = `${spaceTitle(cur)}\nПравый щелчок — название, значок и цвет`;
+    }
+    // Сменили пространство — вкладки въезжают с той стороны, где оно в переключателе.
+    if (shownSpace != null && S.space != null && S.space !== shownSpace && spacesOn() && speed()) {
+      const from = S.spaces.findIndex((sp) => sp.id === shownSpace);
+      const to = S.spaces.findIndex((sp) => sp.id === S.space);
+      const tl = $('#tablist');
+      tl.style.setProperty('--sp-dx', `${to < from ? -16 : 16}px`);
+      tl.classList.remove('sp-in');
+      void tl.offsetWidth;
+      tl.classList.add('sp-in');
+    }
+    shownSpace = S.space;
+  }
+  $('#tablist').addEventListener('animationend', (e) => { if (e.target === e.currentTarget) e.currentTarget.classList.remove('sp-in'); });
+  $('#spList').addEventListener('click', (e) => {
+    const b = e.target.closest('.sp');
+    if (b && +b.dataset.s !== S.space) send({ cmd: 'switch_space', id: +b.dataset.s });
+  });
+  $('#spAdd').addEventListener('click', () => send({ cmd: 'new_space' }));
+  for (const el of [$('#spList'), $('#spHead')]) {
+    el.addEventListener('contextmenu', (e) => {
+      const b = e.target.closest('.sp, .sp-head');
+      if (!b) return;
+      e.preventDefault();
+      tm.openSpace(+b.dataset.s, e.clientX, e.clientY);
+    });
+  }
+  // Колесо над переключателем — соседнее пространство (тачпад — не чаще раза в 300 мс).
+  let spaceWheel = 0;
+  $('#spaces').addEventListener('wheel', (e) => {
+    if (S.spaces.length < 2) return;
+    e.preventDefault();
+    const d = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+    const now = performance.now();
+    if (!d || now - spaceWheel < 300) return;
+    spaceWheel = now;
+    send({ cmd: 'hotkey', action: d > 0 ? 'next_space' : 'prev_space' });
+  }, { passive: false });
+  // Тащат вкладку: над кнопкой другого пространства — она подсвечена, отпустили — вкладка
+  // уходит туда. `ev` null — перетаскивание кончилось.
+  function spaceUnder(ev, id) {
+    const hit = ev && spacesOn() ? document.elementFromPoint(ev.clientX, ev.clientY)?.closest('#spList .sp') : null;
+    const t = hit && S.tabs.find((x) => x.id === id);
+    const target = t && +hit.dataset.s !== t.space ? hit : null;
+    $$('#spList .sp.drop').forEach((b) => { if (b !== target) b.classList.remove('drop'); });
+    target?.classList.add('drop');
+    return target ? +target.dataset.s : null;
+  }
+
+  // ---------- открепленная боковая панель (как компактный режим Zen) ----------
+  // Вкладки сбоку, панель откреплена (A.sideFree): она свёрнута в узкую полосу значков
+  // (A.sideFold 'icons') или убрана совсем ('hide'), и место отдано странице. Мышь левее
+  // страницы — панель выезжает поверх неё целиком; страница под панелью живая: Rust
+  // прорезает в ней вырез по панели (popup_holes, LIVE.side), как под меню. Мышь ушла —
+  // панель уезжает; пока в ней что-то делают (адресная строка, меню, перетаскивание
+  // вкладки, загрузки), она остаётся. Сама страница при этом не сдвигается и не
+  // перерисовывается: место под неё (#content) всё время одно и то же.
+  // function, а не const: place() зовёт её и при первой раскладке.
+  function freeSide() { return A.layout === 'side' && A.sideFree === true; }
+  let sideHover = false;
+  let sideClosing = false;
+  let sideClosed = 0;
+  let peekTimer = 0;
+  // Вырез в странице нужен, пока панель над ней: выехала или ещё уезжает.
+  function sideOver() { return app.classList.contains('peek') || sideClosing; }
+  function placeSide() {
+    const free = freeSide();
+    app.classList.toggle('side-free', free);
+    app.dataset.fold = A.sideFold === 'hide' ? 'hide' : 'icons';
+    if (!free) setPeek(false, true);
+    const pin = $('#sidePin');
+    pin.innerHTML = icon(free ? 'tack' : 'panelFree');
+    pin.title = free ? 'Закрепить панель' : 'Открепить панель: она спрячется и будет выезжать, когда мышь у левого края окна';
+    pin.setAttribute('aria-label', free ? 'Закрепить панель' : 'Открепить панель');
+    pin.setAttribute('aria-pressed', String(free));
+  }
+  function setPeek(on, now = false) {
+    clearTimeout(peekTimer);
+    if (on && !freeSide()) on = false;
+    if (app.classList.contains('peek') === on) return;
+    app.classList.toggle('peek', on);
+    clearTimeout(sideClosed);
+    if (on) {
+      sideClosing = false;
+      holes.set('side', true);
+      foldLater(900);
+      return;
+    }
+    // Уезжает: вырез идёт за ней до конца анимации, потом страница снова целиком.
+    sideClosing = !now && !!speed();
+    if (sideClosing) sideClosed = setTimeout(() => { sideClosing = false; holes.set('side', false); }, ms(240) + 60);
+    else holes.set('side', false);
+  }
+  // В панели что-то делают — она не уезжает, даже если мышь ушла.
+  const sideBusy = () => (document.hasFocus() && $('#side').contains(document.activeElement) && document.activeElement.matches('input, textarea, select'))
+    || tm.isOpen() || dl.isOpen() || $('#sug').classList.contains('on') || !!$('#actm.on') || !!$('#tablist .tab.drag');
+  function foldLater(delay = 260) {
+    clearTimeout(peekTimer);
+    peekTimer = setTimeout(function check() {
+      if (!app.classList.contains('peek')) return;
+      if (sideHover || sideBusy()) { peekTimer = setTimeout(check, 400); return; }
+      setPeek(false);
+    }, delay);
+  }
+  // Мышь левее страницы (полоса значков, край окна) — панель выезжает, если задержалась
+  // там хоть немного: проскочившая к краю экрана мышь её не дёргает.
+  let peekSoon = 0;
+  document.addEventListener('mousemove', (e) => {
+    if (!freeSide() || app.classList.contains('peek')) return;
+    const edge = $('#content').getBoundingClientRect().left;
+    if (e.clientX < edge && !overlayReasons.has('onb')) {
+      if (!peekSoon) peekSoon = setTimeout(() => { peekSoon = 0; sideHover = true; setPeek(true); }, 90);
+    } else if (peekSoon) { clearTimeout(peekSoon); peekSoon = 0; }
+  }, true);
+  // Панель доехала до своей ширины: кнопкам внизу — место по ней (ui/barfit.js).
+  $('#side').addEventListener('transitionend', (e) => { if (e.target === e.currentTarget && e.propertyName === 'width') bf.fit(); });
+  $('#side').addEventListener('mouseenter', () => { sideHover = true; });
+  $('#side').addEventListener('mouseleave', () => {
+    sideHover = false;
+    if (peekSoon) { clearTimeout(peekSoon); peekSoon = 0; }
+    if (app.classList.contains('peek')) foldLater();
+  });
+  // Мышь ушла из окна интерфейса совсем (на страницу, в другое окно).
+  document.documentElement.addEventListener('mouseleave', () => {
+    if (peekSoon) { clearTimeout(peekSoon); peekSoon = 0; }
+    if (!sideHover) return;
+    sideHover = false;
+    if (app.classList.contains('peek')) foldLater();
+  });
+  // Ctrl+L, Ctrl+F и другое, что открывает поле панели, — панель выезжает сама.
+  function revealSide() {
+    if (!freeSide()) return;
+    setPeek(true);
+  }
+  $('#sidePin').addEventListener('click', () => {
+    const free = !freeSide();
+    setA('sideFree', free);
+    // Открепили кнопкой под мышью: панель остаётся, пока мышь на ней.
+    if (free) { sideHover = true; setPeek(true); }
+  });
 
   // ---------- контент и новая вкладка (ui/newtab.js) ----------
   const newtab = createNewtab({
@@ -1813,6 +2048,9 @@
     if (mod && !e.shiftKey && (c === 'Digit0' || c === 'Numpad0')) return 'zoom_reset';
     if (c === 'F11' && !mod && !e.altKey && !e.shiftKey) return 'fullscreen';
     if (mod && c === 'Comma') return 'settings';
+    // Ctrl+Alt+стрелки — соседнее рабочее пространство (раньше Alt+стрелок).
+    if ((e.ctrlKey || e.metaKey) && e.altKey && !e.shiftKey && c === 'ArrowLeft') return 'prev_space';
+    if ((e.ctrlKey || e.metaKey) && e.altKey && !e.shiftKey && c === 'ArrowRight') return 'next_space';
     if (e.altKey && c === 'ArrowLeft') return 'back';
     if (e.altKey && c === 'ArrowRight') return 'forward';
     if (mod && /^Digit[1-9]$/.test(c)) return 'tab_' + c.slice(5);
@@ -1840,13 +2078,13 @@
     if (a !== 'downloads' && dl.isOpen()) dl.close();
     if (upd.isOpen()) upd.close();
     switch (a) {
-      case 'focus_omnibox': if (mode === 'find') exitFind(); inp.focus(); inp.select(); break;
+      case 'focus_omnibox': if (mode === 'find') exitFind(); revealSide(); inp.focus(); inp.select(); break;
       case 'toggle_ai': toggleAi(); break;
       // На вкладке истории Ctrl+F ищет в самой истории.
       case 'find':
         if (isHistory(activeTab())) hist.focus();
         else if (isDownloads(activeTab())) dp.focus();
-        else startFind();
+        else { revealSide(); startFind(); }
         break;
       case 'settings': openSettings(); break;
       case 'history': if (!overlayReasons.has('onb')) openHistory(); break;
@@ -2069,6 +2307,7 @@
 
   // ---------- приём сообщений из Rust ----------
   function render() {
+    renderSpaces();
     renderTabs();
     renderContent();
     renderLoader();
@@ -2120,6 +2359,8 @@
       Object.assign(S, {
         tabs: Array.isArray(m.tabs) ? m.tabs : [],
         groups: Array.isArray(m.groups) ? m.groups : [],
+        spaces: Array.isArray(m.spaces) ? m.spaces : [],
+        space: m.space ?? null,
         active: m.active,
         aiOpen: !!m.ai_open,
         canRestore: !!m.can_restore,
@@ -2212,13 +2453,26 @@
         return (vertical ? r.top + r.height / 2 : r.left + r.width / 2) < p;
       };
       const tabs = $$('.tab:not(.out)', $('#tablist'));
-      const to = tabs.filter(ahead).length;
+      // Место — перед первой видимой вкладкой за точкой: спрятанные вкладки других
+      // пространств своего места на экране не имеют.
+      const after = tabs.find((x) => !x.classList.contains('wsx') && !ahead(x));
+      const to = after ? tabs.indexOf(after) : tabs.length;
       const shown = $$(STRIP, $('#tablist'));
       const prev = shown.filter(ahead).pop();
       const next = shown.find((x) => !ahead(x));
       const g = prev?.classList.contains('tgrp') ? prev.dataset.g : prev?.dataset.g;
       const group = g && !prev.classList.contains('gc') && next?.classList.contains('tab') && next.dataset.g === g ? +g : null;
       send({ cmd: 'adopt_tab', id: m.id, to, group });
+    },
+    // Пространство только что создали («+», «Переместить в новое пространство») — сразу
+    // его меню: назвать, выбрать значок и цвет. Сверху переключатель мог ещё не появиться.
+    space_created(m) {
+      requestAnimationFrame(() => {
+        const b = $(`#spList .sp[data-s="${+m.id}"]`);
+        const r = b && !$('#spaces').hidden ? b.getBoundingClientRect() : null;
+        if (A.layout === 'side' && r) { revealSide(); tm.openSpace(+m.id, r.left, r.top - 4, true); } else if (r) tm.openSpace(+m.id, r.left, r.bottom + 4, true);
+        else tm.openSpace(+m.id, 80, 60, true);
+      });
     },
     // Группу только что создали из меню вкладки — сразу её меню: назвать и выбрать цвет.
     group_created(m) {

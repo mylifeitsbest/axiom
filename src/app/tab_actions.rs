@@ -94,9 +94,11 @@ impl App {
         }
         let (url, title, ai, win) = (tab.url.clone(), tab.title.clone(), tab.ai, tab.win);
         let (volume, zoom, pinned, group) = (tab.volume, tab.zoom, tab.pinned, tab.group);
+        let space = tab.space;
         let at = self.tabs.index_of(id).map(|i| i + 1);
-        // Копия вкладки группы — в той же группе.
+        // Копия вкладки группы — в той же группе, и в том же пространстве.
         let copy = self.tabs.add_in_group(win, url, title, ai, at, group);
+        self.tabs.join_space(copy, space);
         // Копия той же страницы звучит и выглядит так же.
         if let Some(tab) = self.tabs.get_mut(copy) {
             tab.volume = volume;
@@ -175,11 +177,13 @@ impl App {
         if !self.tabs.is_active(id) {
             self.activate(id);
         }
-        // Только в окне этой вкладки; закреплённые остаются, как в Chrome и Firefox.
+        // Только в окне и пространстве этой вкладки; закреплённые остаются, как в Chrome
+        // и Firefox.
+        let space = self.tabs.space_of(id);
         let others: Vec<TabId> = self
             .tabs
             .in_window(win)
-            .filter(|t| t.id != id && !t.pinned)
+            .filter(|t| t.id != id && !t.pinned && self.same_space(t, space))
             .map(|t| t.id)
             .collect();
         for other in others.into_iter().rev() {
@@ -193,11 +197,12 @@ impl App {
         let (Some(index), Some(win)) = (self.tabs.index_of(id), self.tabs.win_of(id)) else {
             return;
         };
+        let space = self.tabs.space_of(id);
         let right: Vec<TabId> = self
             .tabs
             .in_window(win)
             .skip(index + 1)
-            .filter(|t| !t.pinned)
+            .filter(|t| !t.pinned && self.same_space(t, space))
             .map(|t| t.id)
             .collect();
         if self.tabs.active(win).is_some_and(|a| right.contains(&a)) {
@@ -206,6 +211,12 @@ impl App {
         for other in right.into_iter().rev() {
             self.close_tab(other);
         }
+    }
+
+    /// Вкладка в пространстве `space` (с выключенными пространствами — любая): меню
+    /// вкладки трогает только вкладки, которые видно рядом с ней.
+    fn same_space(&self, tab: &Tab, space: Option<crate::tabs::SpaceId>) -> bool {
+        !self.tabs.spaces_enabled() || Some(tab.space) == space
     }
 
     // ---------- исходный код ----------
@@ -851,11 +862,14 @@ impl App {
             if background && let Some(rect) = self.win().content {
                 tab_webview::set_bounds(&webview, rect);
             }
-            // Сразу за открывшей и в её группе.
+            // Сразу за открывшей, в её группе и пространстве.
             let at = self.tabs.child_index(from);
             let group = self.tabs.group_of(from);
             self.tabs
                 .adopt(win, id, url.clone(), display_title(&url), ai, at, group);
+            if let Some(space) = self.tabs.space_of(from) {
+                self.tabs.join_space(id, space);
+            }
             let Some(tab) = self.tabs.get_mut(id) else {
                 return;
             };
@@ -913,6 +927,10 @@ impl App {
         let id = self
             .tabs
             .add_in_group(win, url.clone(), display_title(&url), ai, at, group);
+        // И в пространство открывшей, даже если сейчас открыто другое.
+        if let Some(space) = from.and_then(|f| self.tabs.space_of(f)) {
+            self.tabs.join_space(id, space);
+        }
         if let Some(tab) = self.tabs.get_mut(id) {
             tab.opener = from;
         }

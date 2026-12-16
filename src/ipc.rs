@@ -530,6 +530,33 @@ pub enum UiCmd {
     GroupNewTab {
         id: u64,
     },
+    /// Кнопка «+» у переключателя пространств: новое пространство окна, сразу открытое.
+    NewSpace,
+    /// Щелчок по пространству в переключателе.
+    SwitchSpace {
+        id: u64,
+    },
+    /// Меню пространства: новое название, значок (эмодзи, пустой — без значка) и (или) цвет.
+    EditSpace {
+        id: u64,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        icon: Option<String>,
+        #[serde(default)]
+        color: Option<String>,
+    },
+    /// «Удалить пространство»: его вкладки переходят в соседнее.
+    DeleteSpace {
+        id: u64,
+    },
+    /// «Переместить в пространство»: в одно из пространств окна (`space`) или в новое
+    /// (нет `space`).
+    SpaceTab {
+        id: u64,
+        #[serde(default)]
+        space: Option<u64>,
+    },
     ToggleMute {
         id: u64,
     },
@@ -894,6 +921,25 @@ fn validate(cmd: &UiCmd) -> Result<(), IpcError> {
                 return Err(IpcError::Invalid("group_color"));
             }
         }
+        UiCmd::EditSpace {
+            name, icon, color, ..
+        } => {
+            if let Some(name) = name {
+                short(name, 4 * crate::tabs::MAX_GROUP_NAME, "space_name")?;
+            }
+            if icon
+                .as_deref()
+                .is_some_and(|i| crate::tabs::space_icon(i).is_none())
+            {
+                return Err(IpcError::Invalid("space_icon"));
+            }
+            if color
+                .as_deref()
+                .is_some_and(|c| crate::tabs::group_color(c).is_none())
+            {
+                return Err(IpcError::Invalid("space_color"));
+            }
+        }
         UiCmd::DownloadsRemove { ids } | UiCmd::DownloadsTrash { ids } => {
             if ids.is_empty() || ids.len() > crate::downloads::MAX_ITEMS {
                 return Err(IpcError::Invalid("download_ids"));
@@ -1106,6 +1152,8 @@ pub struct TabView<'a> {
     pub group: Option<u64>,
     /// Вторая вкладка разделённого вида, если вкладка в паре.
     pub split: Option<u64>,
+    /// Рабочее пространство вкладки (из `ToUi::State::spaces`).
+    pub space: u64,
 }
 
 /// Пара разделённого вида на экране окна (в ней активная вкладка).
@@ -1116,6 +1164,17 @@ pub struct SplitView {
     /// Доля левой половины: интерфейс рисует рамки и разделитель по той же формуле,
     /// что и Rust ставит страницы (`tabs::split::panes`).
     pub ratio: f64,
+}
+
+/// Рабочее пространство окна: кнопка в переключателе.
+#[derive(Debug, Serialize)]
+pub struct SpaceView<'a> {
+    pub id: u64,
+    pub name: &'a str,
+    /// Эмодзи; пустой — интерфейс рисует первую букву названия.
+    pub icon: &'a str,
+    /// Имя цвета (`tabs::GROUP_COLORS`), как у групп.
+    pub color: &'a str,
 }
 
 /// Группа вкладок окна: метка с названием и цветом перед своими вкладками.
@@ -1179,9 +1238,17 @@ pub enum ToUi<'a> {
         groups: Vec<GroupView<'a>>,
         /// Разделённый вид на экране; `None` — страница одна.
         split: Option<SplitView>,
+        /// Рабочие пространства окна в порядке переключателя.
+        spaces: Vec<SpaceView<'a>>,
+        /// Открытое пространство: в полосе — только его вкладки.
+        space: Option<u64>,
     },
     /// Из меню вкладки создана группа: интерфейс открывает её меню, чтобы назвать её.
     GroupCreated {
+        id: u64,
+    },
+    /// Создано пространство: интерфейс открывает его меню — название и значок.
+    SpaceCreated {
         id: u64,
     },
     Settings {
@@ -2053,6 +2120,49 @@ mod tests {
         assert!(parse(&long).is_err());
         assert!(parse(r#"{"cmd":"collapse_group","id":2}"#).is_err());
         assert!(parse(r#"{"cmd":"close_group","id":"2"}"#).is_err());
+    }
+
+    #[test]
+    fn parses_space_commands() {
+        assert!(matches!(
+            parse(r#"{"cmd":"new_space"}"#),
+            Ok(UiCmd::NewSpace)
+        ));
+        assert!(matches!(
+            parse(r#"{"cmd":"switch_space","id":4}"#),
+            Ok(UiCmd::SwitchSpace { id: 4 })
+        ));
+        // Без пространства — в новое, с пространством — в него.
+        assert!(matches!(
+            parse(r#"{"cmd":"space_tab","id":3}"#),
+            Ok(UiCmd::SpaceTab { id: 3, space: None })
+        ));
+        assert!(matches!(
+            parse(r#"{"cmd":"space_tab","id":3,"space":2}"#),
+            Ok(UiCmd::SpaceTab {
+                id: 3,
+                space: Some(2)
+            })
+        ));
+        assert!(matches!(
+            parse(r#"{"cmd":"edit_space","id":2,"name":"Работа","icon":"💼","color":"green"}"#),
+            Ok(UiCmd::EditSpace { id: 2, name: Some(n), icon: Some(i), color: Some(c) })
+                if n == "Работа" && i == "💼" && c == "green"
+        ));
+        // Значок можно убрать пустой строкой.
+        assert!(matches!(
+            parse(r#"{"cmd":"edit_space","id":2,"icon":""}"#),
+            Ok(UiCmd::EditSpace { icon: Some(i), name: None, color: None, .. }) if i.is_empty()
+        ));
+        // Значок — короткий и без пробелов, цвет — только из своих.
+        assert!(parse(r#"{"cmd":"edit_space","id":2,"icon":"<img src=x>"}"#).is_err());
+        assert!(parse(r##"{"cmd":"edit_space","id":2,"color":"#ff0000"}"##).is_err());
+        let long = format!(
+            r#"{{"cmd":"edit_space","id":2,"name":"{}"}}"#,
+            "я".repeat(200)
+        );
+        assert!(parse(&long).is_err());
+        assert!(parse(r#"{"cmd":"delete_space","id":"2"}"#).is_err());
     }
 
     #[test]

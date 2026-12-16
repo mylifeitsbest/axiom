@@ -34,6 +34,8 @@ pub type TabId = u64;
 pub type WinId = u64;
 /// Группа вкладок (свой номер, не пересекается с вкладками).
 pub type GroupId = u64;
+/// Рабочее пространство окна (свой номер).
+pub type SpaceId = u64;
 
 /// Цвета групп, как в Chrome. Как каждый выглядит в светлой и тёмной теме, решает
 /// интерфейс; в сессию и из интерфейса приходит только имя.
@@ -57,6 +59,45 @@ pub fn group_name(name: &str) -> String {
         .take(MAX_GROUP_NAME)
         .collect();
     name.trim().to_string()
+}
+
+/// Название пространства, которое окно получает само, пока человек не создал своих.
+pub const DEFAULT_SPACE_NAME: &str = "Основное";
+/// Цвет пространства «Основное».
+const DEFAULT_SPACE_COLOR: &str = GROUP_COLORS[1];
+
+/// Значок пространства: эмодзи или пара знаков, без пробелов и переводов строк.
+/// Пустой — значка нет (интерфейс рисует первую букву названия). Негодный — `None`.
+pub fn space_icon(icon: &str) -> Option<String> {
+    let icon = icon.trim();
+    let ok = icon.chars().count() <= 8
+        && icon.len() <= 32
+        && !icon.chars().any(|c| c.is_control() || c.is_whitespace());
+    ok.then(|| icon.to_string())
+}
+
+/// Рабочее пространство, как в Zen: свой набор вкладок окна со своим названием, значком
+/// и цветом. Каждая вкладка — в одном пространстве своего окна, закреплённые тоже
+/// (у каждого пространства свои закреплённые, как в Zen по умолчанию); в полосе видны
+/// только вкладки открытого пространства. Группа целиком живёт в одном пространстве.
+/// У окна всегда есть хотя бы одно пространство; пустое пространство не пропадает.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Space {
+    pub id: SpaceId,
+    pub win: WinId,
+    pub name: String,
+    /// Эмодзи (см. [`space_icon`]); пустой — первая буква названия.
+    pub icon: String,
+    pub color: &'static str,
+    /// Вкладка, открытая в нём последней: переключение возвращает на неё.
+    pub last: Option<TabId>,
+}
+
+impl Space {
+    /// Пространство таким, каким окно получает его само: его незачем писать в сессию.
+    pub fn is_default(&self) -> bool {
+        self.name == DEFAULT_SPACE_NAME && self.icon.is_empty() && self.color == DEFAULT_SPACE_COLOR
+    }
 }
 
 /// Группа вкладок, как в Chrome: цветная метка с названием перед своими вкладками,
@@ -148,6 +189,8 @@ pub struct Tab {
     /// Группа вкладки (см. [`Group`]). Меняют через `TabStore`; поменяли напрямую —
     /// потом [`TabStore::settle`]: вкладки группы должны стоять подряд.
     pub group: Option<GroupId>,
+    /// Рабочее пространство вкладки (см. [`Space`]). Меняют через `TabStore`.
+    pub space: SpaceId,
 }
 
 impl Tab {
@@ -233,6 +276,8 @@ pub struct ClosedTab {
     pub pinned: bool,
     /// Вкладка была в группе: возвращается в неё.
     pub group: Option<ClosedGroup>,
+    /// Пространство, где вкладка была: возвращается в него, если оно ещё есть.
+    pub space: SpaceId,
     /// Место в полосе своего окна.
     pub index: usize,
     /// Окно, где вкладка была: Ctrl+Shift+T возвращает её туда, если оно ещё открыто.
@@ -257,6 +302,14 @@ pub struct TabStore {
     next_group: GroupId,
     /// Пары вкладок разделённого вида (см. `split`): левая в полосе сразу перед правой.
     splits: Vec<split::Split>,
+    /// Пространства всех окон, в порядке переключателя.
+    spaces: Vec<Space>,
+    next_space: SpaceId,
+    /// Открытое пространство каждого окна.
+    shown: Vec<(WinId, SpaceId)>,
+    /// Пространства выключены в настройках: вкладки всех пространств окна видны вместе
+    /// (каждая помнит своё пространство и вернётся в него, когда их включат).
+    spaces_off: bool,
 }
 
 impl TabStore {
@@ -327,17 +380,22 @@ impl TabStore {
     }
 
     /// Делает вкладку активной в её окне.
-    /// Вкладка в свёрнутой группе разворачивает её, как в Chrome.
+    /// Вкладка в свёрнутой группе разворачивает её, как в Chrome, а вкладка другого
+    /// пространства открывает своё пространство (диспетчер задач, Ctrl+Shift+T).
     pub fn set_active(&mut self, id: TabId) {
         let Some(tab) = self.get(id) else {
             return;
         };
-        let (win, group) = (tab.win, tab.group);
+        let (win, group, space) = (tab.win, tab.group, tab.space);
         if let Some(g) = group.and_then(|g| self.group_mut(g)) {
             g.collapsed = false;
         }
         self.active.retain(|(w, _)| *w != win);
         self.active.push((win, id));
+        if let Some(s) = self.space_mut(space).filter(|s| s.win == win) {
+            s.last = Some(id);
+            self.show_space(win, space);
+        }
     }
 
     /// Место вкладки в полосе её окна.
@@ -428,6 +486,11 @@ impl TabStore {
         group: Option<GroupId>,
     ) {
         let group = group.filter(|&g| self.group(g).is_some_and(|g| g.win == win));
+        // Вкладка группы — в пространстве группы, остальные — в открытом пространстве.
+        let space = match group.and_then(|g| self.group_space(g)) {
+            Some(space) => space,
+            None => self.ensure_space(win),
+        };
         // В группу с вкладками — только среди них: у края, если место за ними.
         let at = match group.and_then(|g| self.group_span(g)) {
             Some((first, last)) => {
@@ -466,6 +529,7 @@ impl TabStore {
             private: self.is_private_window(win),
             pinned: false,
             group,
+            space,
         };
         self.place(tab, at);
         self.settle(win);
@@ -550,17 +614,39 @@ impl TabStore {
     /// как вкладкам поменяли флаги напрямую, — при восстановлении сессии):
     /// закреплённые — первыми, вкладки каждой группы — подряд, там, где стоит первая
     /// из них; группы без вкладок пропадают, активная не прячется в свёрнутой группе.
+    /// Пространство вкладки — одно из пространств её окна, а группа — целиком в одном
+    /// пространстве (в пространстве первой своей вкладки).
     pub fn settle(&mut self, win: WinId) {
-        // Группа вкладки — только своего окна, и не у закреплённой.
+        let homeless = |s: &Self, t: &Tab| !s.space(t.space).is_some_and(|x| x.win == win);
+        if self.in_window(win).any(|t| homeless(self, t)) {
+            let space = self.ensure_space(win);
+            let lost: Vec<TabId> = self
+                .in_window(win)
+                .filter(|t| homeless(self, t))
+                .map(|t| t.id)
+                .collect();
+            for t in self.tabs.iter_mut().filter(|t| lost.contains(&t.id)) {
+                t.space = space;
+            }
+        }
+        // Группа вкладки — только своего окна и своего пространства, и не у закреплённой.
         let groups: Vec<GroupId> = self
             .groups
             .iter()
             .filter(|g| g.win == win)
             .map(|g| g.id)
             .collect();
+        let mut homes: Vec<(GroupId, SpaceId)> = Vec::new();
         for t in self.tabs.iter_mut().filter(|t| t.win == win) {
             if t.pinned || t.group.is_some_and(|g| !groups.contains(&g)) {
                 t.group = None;
+            }
+            if let Some(g) = t.group {
+                match homes.iter().find(|(x, _)| *x == g) {
+                    Some(&(_, space)) if space != t.space => t.group = None,
+                    Some(_) => {}
+                    None => homes.push((g, t.space)),
+                }
             }
         }
         // Пары разделённого вида: правая — в группе левой и сразу за ней.
@@ -681,11 +767,26 @@ impl TabStore {
         Some((first, at.last().unwrap_or(first)))
     }
 
-    /// Вкладка спрятана в свёрнутой группе.
+    /// Пространство группы — пространство её первой вкладки; пустая группа — `None`.
+    pub fn group_space(&self, id: GroupId) -> Option<SpaceId> {
+        let win = self.group(id)?.win;
+        self.in_window(win)
+            .find(|t| t.group == Some(id))
+            .map(|t| t.space)
+    }
+
+    /// Вкладка не видна в полосе: спрятана в свёрнутой группе или живёт в другом
+    /// пространстве, а не в открытом.
     pub fn is_hidden(&self, tab: &Tab) -> bool {
         tab.group
             .and_then(|g| self.group(g))
             .is_some_and(|g| g.collapsed)
+            || self.off_space(tab)
+    }
+
+    /// Вкладка в пространстве, которое сейчас не открыто (а пространства включены).
+    pub fn off_space(&self, tab: &Tab) -> bool {
+        !self.spaces_off && self.current_space(tab.win).is_some_and(|s| s != tab.space)
     }
 
     /// Новая пустая группа в окне `win`: без названия, цвета, которого в окне ещё нет.
@@ -746,6 +847,11 @@ impl TabStore {
         if group.is_some_and(|g| self.group(g).is_none_or(|g| g.win != win)) {
             return;
         }
+        // Группа другого пространства вкладку не принимает: группа целиком в одном.
+        let space = self.space_of(id);
+        if group.is_some_and(|g| self.group_space(g).is_some_and(|s| Some(s) != space)) {
+            return;
+        }
         if group.is_some() && self.get(id).is_some_and(|t| t.pinned) {
             self.set_pinned(id, false);
         }
@@ -784,8 +890,12 @@ impl TabStore {
         let Some(tab) = self.get(id) else {
             return;
         };
-        let win = tab.win;
-        let group = group.filter(|&g| !tab.pinned && self.group(g).is_some_and(|g| g.win == win));
+        let (win, space) = (tab.win, tab.space);
+        let group = group.filter(|&g| {
+            !tab.pinned
+                && self.group(g).is_some_and(|g| g.win == win)
+                && self.group_space(g).is_none_or(|s| s == space)
+        });
         if let Some(tab) = self.get_mut(id) {
             tab.group = group;
         }
@@ -850,6 +960,7 @@ impl TabStore {
                 volume: tab.volume,
                 pinned: tab.pinned,
                 group,
+                space: tab.space,
                 index,
                 win: tab.win,
                 private: tab.private,
@@ -894,7 +1005,8 @@ impl TabStore {
 
     /// Переносит вкладку в окно `win` на место `at` его полосы (`None` — в конец).
     /// Закреплённая остаётся закреплённой и встаёт среди закреплённых того окна;
-    /// из своей группы вкладка уходит: группа живёт в одном окне.
+    /// из своей группы вкладка уходит: группа живёт в одном окне. В новом окне
+    /// вкладка — в его открытом пространстве.
     /// В прежнем окне она перестаёт быть активной: какую открыть там вместо неё,
     /// решает вызывающий.
     pub fn move_to_window(&mut self, id: TabId, win: WinId, at: Option<usize>) {
@@ -906,6 +1018,7 @@ impl TabStore {
         if old != win {
             self.active.retain(|&(_, a)| a != id);
             tab.group = None;
+            tab.space = self.ensure_space(win);
         }
         tab.win = win;
         self.place(tab, Some(at.unwrap_or(usize::MAX)));
@@ -913,19 +1026,23 @@ impl TabStore {
         self.settle(win);
     }
 
-    /// Окно закрылось: его активная больше не нужна.
+    /// Окно закрылось: его активная и его пространства больше не нужны.
     pub fn forget_window(&mut self, win: WinId) {
         self.active.retain(|(w, _)| *w != win);
         self.private_wins.retain(|&w| w != win);
+        self.spaces.retain(|s| s.win != win);
+        self.shown.retain(|(w, _)| *w != win);
     }
 
-    /// Вкладки окна `win`, которые видно в полосе: без спрятанных в свёрнутых группах.
+    /// Вкладки окна `win`, которые видно в полосе: без спрятанных в свёрнутых группах
+    /// и без вкладок других пространств.
     pub fn visible(&self, win: WinId) -> impl Iterator<Item = &Tab> {
         self.in_window(win).filter(|t| !self.is_hidden(t))
     }
 
     /// Соседняя вкладка в полосе её окна по кругу: `step = 1` — следующая, `-1` — предыдущая.
-    /// Вкладки свёрнутых групп Ctrl+Tab пропускает, как Chrome.
+    /// Вкладки свёрнутых групп Ctrl+Tab пропускает, как Chrome, вкладки других
+    /// пространств — тоже.
     pub fn neighbor(&self, id: TabId, step: isize) -> Option<TabId> {
         let win = self.win_of(id)?;
         let strip: Vec<TabId> = self
@@ -1004,6 +1121,7 @@ impl TabStore {
         };
         if left == right
             || l.win != r.win
+            || l.space != r.space
             || !l.splittable()
             || !r.splittable()
             || (l.is_newtab() && r.is_newtab())
@@ -1089,15 +1207,19 @@ impl TabStore {
         self.tabs.insert(index, tab);
     }
 
-    /// Пары, которых больше не может быть: вкладку закрыли, увели в другое окно,
-    /// закрепили.
+    /// Пары, которых больше не может быть: вкладку закрыли, увели в другое окно или
+    /// пространство, закрепили.
     fn prune_splits(&mut self) {
         let keep: Vec<bool> = self
             .splits
             .iter()
             .map(|s| match (self.get(s.left), self.get(s.right)) {
                 (Some(l), Some(r)) => {
-                    s.left != s.right && l.win == r.win && l.splittable() && r.splittable()
+                    s.left != s.right
+                        && l.win == r.win
+                        && l.space == r.space
+                        && l.splittable()
+                        && r.splittable()
                 }
                 _ => false,
             })
@@ -1108,21 +1230,220 @@ impl TabStore {
 
     /// Какую вкладку окна `win` активировать после закрытия вкладки с индексом `index`:
     /// ту, что встала на её место, или левее. Спрятанные в свёрнутых группах — только
-    /// если других нет (тогда группа развернётся).
+    /// если других нет (тогда группа развернётся). Только из открытого пространства:
+    /// в нём больше нет вкладок — `None`, и вызывающий открывает в нём новую.
     pub fn successor_for(&self, win: WinId, index: usize) -> Option<TabId> {
-        let strip: Vec<(TabId, bool)> = self
+        let strip: Vec<(TabId, bool, bool)> = self
             .in_window(win)
-            .map(|t| (t.id, !self.is_hidden(t)))
+            .map(|t| (t.id, !self.is_hidden(t), !self.off_space(t)))
             .collect();
-        let shown = strip
+        let near = |ok: fn(&(TabId, bool, bool)) -> bool| {
+            strip
+                .iter()
+                .skip(index)
+                .find(|x| ok(x))
+                .or_else(|| strip.iter().take(index).rev().find(|x| ok(x)))
+                .map(|&(id, ..)| id)
+        };
+        near(|x| x.1).or_else(|| near(|x| x.2))
+    }
+
+    // ---------- пространства ----------
+
+    /// Пространства выключены в настройках: все вкладки окна видны вместе.
+    pub fn set_spaces_enabled(&mut self, on: bool) {
+        self.spaces_off = !on;
+    }
+
+    pub fn spaces_enabled(&self) -> bool {
+        !self.spaces_off
+    }
+
+    pub fn space(&self, id: SpaceId) -> Option<&Space> {
+        self.spaces.iter().find(|s| s.id == id)
+    }
+
+    pub fn space_mut(&mut self, id: SpaceId) -> Option<&mut Space> {
+        self.spaces.iter_mut().find(|s| s.id == id)
+    }
+
+    /// Пространства окна `win` в порядке переключателя.
+    pub fn spaces_in(&self, win: WinId) -> impl Iterator<Item = &Space> {
+        self.spaces.iter().filter(move |s| s.win == win)
+    }
+
+    /// Открытое пространство окна.
+    pub fn current_space(&self, win: WinId) -> Option<SpaceId> {
+        self.shown.iter().find(|(w, _)| *w == win).map(|&(_, s)| s)
+    }
+
+    /// Пространство вкладки.
+    pub fn space_of(&self, id: TabId) -> Option<SpaceId> {
+        self.get(id).map(|t| t.space)
+    }
+
+    fn show_space(&mut self, win: WinId, space: SpaceId) {
+        self.shown.retain(|(w, _)| *w != win);
+        self.shown.push((win, space));
+    }
+
+    /// Открытое пространство окна; у окна без пространств появляется «Основное».
+    fn ensure_space(&mut self, win: WinId) -> SpaceId {
+        let current = self
+            .current_space(win)
+            .filter(|&s| self.space(s).is_some_and(|x| x.win == win));
+        if let Some(space) = current {
+            return space;
+        }
+        let first = self.spaces_in(win).next().map(|s| s.id);
+        let space = match first {
+            Some(s) => s,
+            None => self.make_space(
+                win,
+                DEFAULT_SPACE_NAME.into(),
+                String::new(),
+                DEFAULT_SPACE_COLOR,
+            ),
+        };
+        self.show_space(win, space);
+        space
+    }
+
+    /// Новое пространство окна `win` (кнопка «+»): «Пространство N» цвета, которого
+    /// у пространств окна ещё нет. Открывает его вызывающий.
+    pub fn new_space(&mut self, win: WinId) -> SpaceId {
+        self.ensure_space(win);
+        let names: Vec<String> = self.spaces_in(win).map(|s| s.name.clone()).collect();
+        let name = (2..)
+            .map(|n| format!("Пространство {n}"))
+            .find(|n| !names.contains(n))
+            .unwrap_or_default();
+        // Серый — последним: у пространства цвет должен быть заметен.
+        let used: Vec<&str> = self.spaces_in(win).map(|s| s.color).collect();
+        let color = GROUP_COLORS[1..]
             .iter()
-            .skip(index)
-            .find(|(_, v)| *v)
-            .or_else(|| strip.iter().take(index).rev().find(|(_, v)| *v));
-        shown
-            .or_else(|| strip.get(index))
-            .or_else(|| strip.get(index.saturating_sub(1)))
-            .map(|&(id, _)| id)
+            .chain(&GROUP_COLORS[..1])
+            .find(|c| !used.contains(c))
+            .copied()
+            .unwrap_or(GROUP_COLORS[1 + used.len() % (GROUP_COLORS.len() - 1)]);
+        self.make_space(win, name, String::new(), color)
+    }
+
+    /// Пространство с заданными названием, значком и цветом — в конец переключателя окна.
+    pub fn make_space(
+        &mut self,
+        win: WinId,
+        name: String,
+        icon: String,
+        color: &'static str,
+    ) -> SpaceId {
+        self.next_space += 1;
+        let id = self.next_space;
+        self.spaces.push(Space {
+            id,
+            win,
+            name: group_name(&name),
+            icon: space_icon(&icon).unwrap_or_default(),
+            color,
+            last: None,
+        });
+        id
+    }
+
+    /// Открыть пространство `space` окна `win`. Возвращает вкладку, которую в нём
+    /// открыть: ту, что была открыта в нём последней, иначе первую видимую. Пустое
+    /// пространство — `None`: новую вкладку в нём открывает вызывающий.
+    pub fn switch_space(&mut self, win: WinId, space: SpaceId) -> Option<TabId> {
+        if !self.space(space).is_some_and(|s| s.win == win) {
+            return None;
+        }
+        self.show_space(win, space);
+        let last = self.space(space).and_then(|s| s.last).filter(|&t| {
+            self.get(t)
+                .is_some_and(|t| t.win == win && t.space == space)
+        });
+        last.or_else(|| self.visible(win).find(|t| t.space == space).map(|t| t.id))
+            .or_else(|| self.in_window(win).find(|t| t.space == space).map(|t| t.id))
+    }
+
+    /// Соседнее пространство окна по кругу (Ctrl+Alt+→ и ←). Одно — `None`.
+    pub fn space_beside(&self, win: WinId, step: isize) -> Option<SpaceId> {
+        let list: Vec<SpaceId> = self.spaces_in(win).map(|s| s.id).collect();
+        let len = list.len() as isize;
+        if len < 2 {
+            return None;
+        }
+        let at = self
+            .current_space(win)
+            .and_then(|c| list.iter().position(|&s| s == c))
+            .unwrap_or(0) as isize;
+        list.get((at + step).rem_euclid(len) as usize).copied()
+    }
+
+    /// Вкладка — в пространство `space` своего окна, на своём месте в полосе: открыта
+    /// со страницы вкладки того пространства, возвращена по Ctrl+Shift+T, из сессии.
+    /// Вкладку группы, в которой есть вкладки другого пространства, не трогает.
+    pub fn join_space(&mut self, id: TabId, space: SpaceId) {
+        let Some(tab) = self.get(id) else {
+            return;
+        };
+        let (win, group) = (tab.win, tab.group);
+        let split = group.is_some_and(|g| {
+            self.in_window(win)
+                .any(|t| t.group == Some(g) && t.id != id && t.space != space)
+        });
+        if split || !self.space(space).is_some_and(|s| s.win == win) {
+            return;
+        }
+        if let Some(tab) = self.get_mut(id) {
+            tab.space = space;
+        }
+        self.settle(win);
+    }
+
+    /// «Переместить в пространство»: вкладка уходит из своей группы и встаёт в конец
+    /// полосы (закреплённая — в конец закреплённых), то есть последней в том
+    /// пространстве. Пара разделённого вида переезжает целиком: она — одна плашка.
+    /// Была на экране — какую открыть вместо неё, решает вызывающий.
+    pub fn move_to_space(&mut self, id: TabId, space: SpaceId) {
+        let Some(at) = self.tabs.iter().position(|t| t.id == id) else {
+            return;
+        };
+        let win = self.tabs[at].win;
+        if self.tabs[at].space == space || !self.space(space).is_some_and(|s| s.win == win) {
+            return;
+        }
+        let partner = self.partner(id);
+        let mut tab = self.tabs.remove(at);
+        tab.space = space;
+        tab.group = None;
+        self.place(tab, Some(usize::MAX));
+        if let Some(t) = partner.and_then(|p| self.get_mut(p)) {
+            t.space = space;
+            t.group = None;
+        }
+        self.carry_partner(id);
+        self.settle(win);
+    }
+
+    /// Удалить пространство: его вкладки вместе с группами переходят в соседнее (левее,
+    /// а у первого — правее), ничего не закрывается. Было открыто — открывается
+    /// соседнее, открытая вкладка остаётся. Последнее пространство окна не удаляется
+    /// (`None`), иначе — пространство, куда ушли вкладки.
+    pub fn remove_space(&mut self, space: SpaceId) -> Option<SpaceId> {
+        let win = self.space(space)?.win;
+        let list: Vec<SpaceId> = self.spaces_in(win).map(|s| s.id).collect();
+        let at = list.iter().position(|&s| s == space)?;
+        let target = if at > 0 { list[at - 1] } else { *list.get(1)? };
+        for t in self.tabs.iter_mut().filter(|t| t.space == space) {
+            t.space = target;
+        }
+        self.spaces.retain(|s| s.id != space);
+        if self.current_space(win) == Some(space) {
+            self.show_space(win, target);
+        }
+        self.settle(win);
+        Some(target)
     }
 }
 
@@ -1638,6 +1959,188 @@ mod tests {
         s.forget_window(2);
         assert_eq!(s.active(2), None);
         assert!(s.active(W).is_some());
+    }
+
+    #[test]
+    fn spaces_show_only_their_tabs() {
+        let mut s = store(3);
+        let ids = strip(&s, W);
+        // Окно получило «Основное» само, все вкладки в нём.
+        let main = s.current_space(W).unwrap_or_default();
+        assert!(s.space(main).is_some_and(|x| x.is_default()));
+        assert_eq!(s.spaces_in(W).count(), 1);
+        assert!(ids.iter().all(|&t| s.space_of(t) == Some(main)));
+        // Новое пространство пусто: переключение не находит вкладки.
+        let work = s.new_space(W);
+        assert!(s.space(work).is_some_and(|x| x.name == "Пространство 2"));
+        assert_ne!(
+            s.space(work).map(|x| x.color),
+            s.space(main).map(|x| x.color)
+        );
+        assert_eq!(s.space(work).map(|x| x.color), Some("red"));
+        assert_eq!(s.switch_space(W, work), None);
+        assert_eq!(s.current_space(W), Some(work));
+        // Новые вкладки — в открытом пространстве; видны только они.
+        let a = new_tab(&mut s, W, Some(usize::MAX));
+        s.set_active(a);
+        let b = new_tab(&mut s, W, None);
+        assert_eq!(s.space_of(b), Some(work));
+        assert_eq!(s.visible(W).map(|t| t.id).collect::<Vec<_>>(), vec![a, b]);
+        // Ctrl+Tab и Ctrl+1…9 — только по вкладкам открытого пространства.
+        assert_eq!(s.neighbor(b, 1), Some(a));
+        assert_eq!(s.nth(W, 1), Some(a));
+        assert_eq!(s.nth(W, 9), Some(b));
+        // Назад в «Основное» — на вкладку, что была там открыта последней.
+        assert_eq!(s.switch_space(W, main), Some(ids[2]));
+        s.set_active(ids[2]);
+        assert_eq!(s.nth(W, 9), Some(ids[2]));
+        assert!(s.get(a).is_some_and(|t| s.is_hidden(t)));
+        // Перешли на вкладку другого пространства (диспетчер задач) — оно открылось.
+        s.set_active(b);
+        assert_eq!(s.current_space(W), Some(work));
+        assert_eq!(s.switch_space(W, main), Some(ids[2]));
+        assert_eq!(s.switch_space(W, work), Some(b));
+        // По кругу.
+        assert_eq!(s.space_beside(W, 1), Some(main));
+        assert_eq!(s.space_beside(W, -1), Some(main));
+        // Выключили пространства — видно всё.
+        s.set_spaces_enabled(false);
+        assert_eq!(s.visible(W).count(), 5);
+        s.set_spaces_enabled(true);
+        assert_eq!(s.visible(W).count(), 2);
+    }
+
+    #[test]
+    fn closing_last_tab_of_space_stays_in_it() {
+        let mut s = store(2);
+        let ids = strip(&s, W);
+        let work = s.new_space(W);
+        s.switch_space(W, work);
+        let a = new_tab(&mut s, W, Some(usize::MAX));
+        s.set_active(a);
+        let index = s.index_of(a).unwrap_or_default();
+        assert!(s.remove(a, true).is_some());
+        // Вкладок «Основного» вместо закрытой не открываем: пространство пусто.
+        assert_eq!(s.successor_for(W, index), None);
+        assert_eq!(s.current_space(W), Some(work));
+        // Ctrl+Shift+T помнит пространство.
+        assert_eq!(s.pop_closed(false).map(|c| c.space), Some(work));
+        assert_eq!(s.count(W), 2);
+        assert!(
+            ids.iter()
+                .all(|&t| s.get(t).is_some_and(|t| s.is_hidden(t)))
+        );
+    }
+
+    #[test]
+    fn tab_moves_between_spaces() {
+        let mut s = store(4);
+        let ids = strip(&s, W);
+        let main = s.current_space(W).unwrap_or_default();
+        let g = s.new_group(W);
+        s.set_group(ids[1], Some(g));
+        s.set_group(ids[2], Some(g));
+        s.set_pinned(ids[3], true);
+        let work = s.new_space(W);
+        // Вкладка группы уходит из группы, закреплённая остаётся закреплённой.
+        s.move_to_space(ids[1], work);
+        assert_eq!(s.space_of(ids[1]), Some(work));
+        assert_eq!(s.group_of(ids[1]), None);
+        assert_eq!(s.group_tabs(g), vec![ids[2]]);
+        s.move_to_space(ids[3], work);
+        assert!(s.get(ids[3]).is_some_and(|t| t.pinned));
+        assert_eq!(strip(&s, W)[..1], [ids[3]]);
+        // В группу другого пространства вкладку не поставить — ни меню, ни перетаскиванием.
+        s.set_group(ids[1], Some(g));
+        assert_eq!(s.group_of(ids[1]), None);
+        s.move_to_group(ids[1], 1, Some(g));
+        assert_eq!(s.group_of(ids[1]), None);
+        // Новая вкладка в группе — в пространстве группы, даже если открыто другое.
+        s.switch_space(W, work);
+        let inside = s.add_in_group(W, "https://i/".into(), String::new(), false, None, Some(g));
+        assert_eq!(s.space_of(inside), Some(main));
+        // Открыта со страницы вкладки другого пространства — там же.
+        let child = new_tab(&mut s, W, None);
+        s.join_space(child, main);
+        assert_eq!(s.space_of(child), Some(main));
+        // Другое окно: вкладка — в его открытом пространстве.
+        let other = new_tab(&mut s, 2, None);
+        let there = s.current_space(2).unwrap_or_default();
+        assert_ne!(there, work);
+        s.move_to_window(ids[1], 2, None);
+        assert_eq!(s.space_of(ids[1]), Some(there));
+        assert_eq!(s.space_of(other), Some(there));
+        // Чужое пространство вкладку не принимает.
+        s.move_to_space(ids[0], there);
+        s.join_space(ids[0], there);
+        assert_eq!(s.space_of(ids[0]), Some(main));
+    }
+
+    #[test]
+    fn split_pair_lives_in_one_space() {
+        let mut s = store(4);
+        let ids = strip(&s, W);
+        assert!(s.split(ids[1], ids[2], 0.5));
+        let work = s.new_space(W);
+        // В пару — только вкладки одного пространства.
+        let there = s.add(W, "https://w.example/".into(), String::new(), false, None);
+        s.join_space(there, work);
+        assert!(!s.split(ids[0], there, 0.5));
+        // Пару переносят целиком: обе — в новом пространстве, рядом и по-прежнему в паре.
+        s.move_to_space(ids[2], work);
+        assert_eq!(s.space_of(ids[1]), Some(work));
+        assert_eq!(s.space_of(ids[2]), Some(work));
+        assert_eq!(s.partner(ids[1]), Some(ids[2]));
+        let at = s.index_of(ids[1]).unwrap_or_default();
+        assert_eq!(s.index_of(ids[2]), Some(at + 1));
+        // Вкладку пары увели в другое пространство в обход — пары больше нет.
+        let main = s.current_space(W).unwrap_or_default();
+        if let Some(t) = s.get_mut(ids[1]) {
+            t.space = main;
+        }
+        s.settle(W);
+        assert!(s.split_of(ids[2]).is_none());
+    }
+
+    #[test]
+    fn removed_space_hands_tabs_to_neighbour() {
+        let mut s = store(2);
+        let ids = strip(&s, W);
+        let main = s.current_space(W).unwrap_or_default();
+        // Последнее пространство не удалить.
+        assert_eq!(s.remove_space(main), None);
+        let work = s.new_space(W);
+        s.switch_space(W, work);
+        let a = new_tab(&mut s, W, None);
+        let g = s.new_group(W);
+        s.set_group(a, Some(g));
+        let b = new_tab(&mut s, W, None);
+        s.set_group(b, Some(g));
+        s.set_active(b);
+        // Удалили открытое: вкладки с группой — в «Основное», открытая остаётся.
+        assert_eq!(s.remove_space(work), Some(main));
+        assert!(s.space(work).is_none());
+        assert_eq!(s.current_space(W), Some(main));
+        assert_eq!(s.active(W), Some(b));
+        assert_eq!(s.group_tabs(g), vec![a, b]);
+        assert_eq!(s.visible(W).count(), 4);
+        // Удалили первое — вкладки уходят вправо.
+        let third = s.new_space(W);
+        assert_eq!(s.remove_space(main), Some(third));
+        assert!(ids.iter().all(|&t| s.space_of(t) == Some(third)));
+        // Окно закрылось — его пространств больше нет.
+        s.forget_window(W);
+        assert_eq!(s.spaces_in(W).count(), 0);
+    }
+
+    #[test]
+    fn space_icons_are_short() {
+        assert_eq!(space_icon(" 💼 "), Some("💼".into()));
+        assert_eq!(space_icon("👨‍💻"), Some("👨‍💻".into()));
+        assert_eq!(space_icon(""), Some(String::new()));
+        assert_eq!(space_icon("a b"), None);
+        assert_eq!(space_icon("\n"), Some(String::new()));
+        assert_eq!(space_icon(&"я".repeat(9)), None);
     }
 
     #[test]

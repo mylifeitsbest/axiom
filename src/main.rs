@@ -6,6 +6,17 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+/// `eprintln!`, который не паникует. stderr направлен в журнал (`reports::journal`),
+/// а стандартный `eprintln!` паникует, если запись не прошла: на полном диске
+/// строка журнала роняла весь браузер, а отчёт о вылете уже не мог записаться.
+/// Объявлен до модулей — и заменяет стандартный во всём крейте.
+macro_rules! eprintln {
+    ($($arg:tt)*) => {{
+        use ::std::io::Write as _;
+        let _ = ::std::writeln!(::std::io::stderr(), $($arg)*);
+    }};
+}
+
 mod adblock;
 mod agent;
 mod ai_panel;

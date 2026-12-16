@@ -130,11 +130,11 @@ pub fn pick(
         csv.set_name(Some("Файлы CSV"));
         csv.add_pattern("*.csv");
         csv.add_pattern("*.CSV");
-        dialog.add_filter(&csv);
+        dialog.add_filter(csv);
         let all = gtk::FileFilter::new();
         all.set_name(Some("Все файлы"));
         all.add_pattern("*");
-        dialog.add_filter(&all);
+        dialog.add_filter(all);
     }
     if let Some(dir) = start.filter(|d| d.is_dir()) {
         let _ = dialog.set_current_folder(dir);

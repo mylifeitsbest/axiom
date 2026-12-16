@@ -189,10 +189,20 @@ static RUN: OnceLock<(bool, u32)> = OnceLock::new();
 /// Журнал, перехват паники, метка запуска и фоновая отправка. Вызывать один раз,
 /// у главного экземпляра (он один пишет в журнал профиля). `heavy` — этот запуск
 /// идёт в тяжёлом режиме отрисовки (Linux).
+/// Прошлый запуск закрылся аварийно (метка осталась): см. [`crashed_before`].
+static CRASHED_BEFORE: AtomicBool = AtomicBool::new(false);
+
+/// Прошлый запуск не закрылся сам (вылет, зависание, выключение компьютера). Вкладки
+/// после такого возвращаются, даже если «Восстанавливать вкладки» выключено.
+pub fn crashed_before() -> bool {
+    CRASHED_BEFORE.load(Ordering::Relaxed)
+}
+
 pub fn start(root: &Path, heavy: bool) {
     // Метка осталась — прошлый запуск не закрылся сам. Журнал читаем до того,
     // как его продолжит (или отложит в `axiom.log.1`) этот запуск.
     let previous = read_marker(root);
+    CRASHED_BEFORE.store(previous.is_some(), Ordering::Relaxed);
     let previous_log = previous
         .as_ref()
         .filter(|m| !m.panic)

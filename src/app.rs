@@ -218,6 +218,7 @@ impl App {
         open: &[String],
         just_updated: bool,
         updated_from: Option<crate::update::Version>,
+        relaunched: bool,
     ) -> Result<Self> {
         let mut settings = Settings::load(&paths);
         crate::reports::set_auto(settings.crash_reports);
@@ -261,12 +262,22 @@ impl App {
         let downloads = Downloads::load(&paths);
         let zoom = zoom::State::load(&paths);
         // Сессия — до первого окна: оно встаёт туда, где было в прошлый раз.
-        let session = Session::load(&paths);
+        // «Восстанавливать вкладки» выключено — только окно и закреплённые вкладки,
+        // но не после обновления, перезапуска самим Axiom и вылета: там вкладки ждут.
+        let restore = settings.restore_tabs
+            || just_updated
+            || updated_from.is_some()
+            || relaunched
+            || crate::reports::crashed_before();
+        let session = Session::load(&paths).map(|s| if restore { s } else { s.pinned_only() });
         let first = session
             .as_ref()
             .and_then(|s| s.windows().next().map(|(w, _)| *w))
             .unwrap_or_default();
-        let window = build_window(event_loop, first.place, first.maximized, false)?;
+        // Развёрнутым — если так было, если так просят настройки и в самый первый раз
+        // (сессии ещё нет): окно 1280×820 на большом экране выглядит островком.
+        let maximized = first.maximized || settings.start_maximized || session.is_none();
+        let window = build_window(event_loop, first.place, maximized, false)?;
         // Окна, которые открывают сайты, создаются в этом окне, а потом переезжают
         // в окно своей вкладки.
         #[cfg(windows)]
@@ -1405,12 +1416,42 @@ impl App {
             display_title(&url)
         };
         let typed_data = url.starts_with("data:");
+        let empty = url == NEWTAB;
         let id = self.tabs.add(self.cur, url, title, false, None);
         if typed_data {
             omnibox::allow_typed(id);
         }
         self.ai_search_new_tab(id, input);
         self.activate(id);
+        if empty && self.settings.newtab_single {
+            self.close_other_empty_tabs(id);
+        }
+    }
+
+    /// Новая пустая вкладка закрывает прежние пустые в этом окне («Одна пустая
+    /// вкладка», Настройки → Раскладка): сколько ни жми Ctrl+T, пустая — одна. Пустая —
+    /// новая вкладка, в которой ничего не открывали (без страницы и истории), не
+    /// закреплённая и не в группе: такие человек оставил нарочно. В «Недавно
+    /// закрытые» они не попадают — возвращать там нечего.
+    fn close_other_empty_tabs(&mut self, keep: TabId) {
+        let Some(win) = self.tabs.win_of(keep) else {
+            return;
+        };
+        let empty: Vec<TabId> = self
+            .tabs
+            .in_window(win)
+            .filter(|t| {
+                t.id != keep
+                    && t.is_newtab()
+                    && t.webview.is_none()
+                    && !t.pinned
+                    && t.group.is_none()
+            })
+            .map(|t| t.id)
+            .collect();
+        for id in empty {
+            self.close_tab_with(id, false);
+        }
     }
 
     fn close_tab(&mut self, id: TabId) {

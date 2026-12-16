@@ -203,6 +203,15 @@ pub struct SettingsIn {
     /// Частые сайты на новой вкладке. Нет поля или null — не менять.
     #[serde(default)]
     pub newtab_frequent: Option<bool>,
+    /// Одна пустая вкладка: новая закрывает прежние пустые. Нет поля или null — не менять.
+    #[serde(default)]
+    pub newtab_single: Option<bool>,
+    /// Открывать вкладки прошлого запуска. Нет поля или null — не менять.
+    #[serde(default)]
+    pub restore_tabs: Option<bool>,
+    /// Окно при запуске развёрнуто. Нет поля или null — не менять.
+    #[serde(default)]
+    pub start_maximized: Option<bool>,
     /// Бета-версии. Нет поля или null — не менять.
     #[serde(default)]
     pub beta: Option<bool>,

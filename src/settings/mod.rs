@@ -96,6 +96,19 @@ pub struct Settings {
     /// Шапка Google в панели ИИ (значки, «Войти», вкладки «Режим ИИ / Все / Картинки…»).
     /// По умолчанию спрятана: ответу — всё место панели (см. `ai_panel::header`).
     pub ai_google_header: bool,
+    /// Новая пустая вкладка закрывает прежние пустые вкладки окна (см. `App::new_tab`):
+    /// сколько ни жми Ctrl+T, пустая вкладка одна.
+    pub newtab_single: bool,
+    /// Открывать вкладки прошлого запуска. Выключено — Axiom, запущенный человеком,
+    /// начинает с новой вкладки (закреплённые остаются). Перезапуск самим Axiom
+    /// (обновление, WARP, сбой движка) и запуск после вылета вкладки возвращают всегда.
+    pub restore_tabs: bool,
+    /// Окно при запуске — развёрнутым на весь экран, как бы его ни закрыли.
+    /// Самый первый запуск (сессии ещё нет) открывает развёрнутое окно и без этого.
+    pub start_maximized: bool,
+    /// Своя папка для загрузок; пусто — системная «Загрузки» (см. `downloads::folder`).
+    /// Папки нет (флешку вынули) — файлы снова идут в системную.
+    pub download_dir: String,
     /// Через сколько минут неактивности усыплять вкладку (0 — никогда).
     pub sleep_minutes: u32,
     /// Сколько фоновых вкладок держать загруженными (0 — без ограничения).
@@ -166,6 +179,10 @@ impl Default for Settings {
             ai_new_chat: true,
             ai_google_header: false,
             newtab_frequent: true,
+            newtab_single: true,
+            restore_tabs: true,
+            start_maximized: false,
+            download_dir: String::new(),
             sleep_minutes: 5,
             live_tabs: 3,
             no_sleep_sites: Vec::new(),
@@ -283,6 +300,15 @@ impl Settings {
         if let Some(on) = incoming.newtab_frequent {
             self.newtab_frequent = on;
         }
+        if let Some(on) = incoming.newtab_single {
+            self.newtab_single = on;
+        }
+        if let Some(on) = incoming.restore_tabs {
+            self.restore_tabs = on;
+        }
+        if let Some(on) = incoming.start_maximized {
+            self.start_maximized = on;
+        }
         // Переключатель есть не у всех: у кого его нет, приходит null.
         if let Some(on) = incoming.beta {
             self.beta = Some(on);
@@ -382,6 +408,10 @@ impl Settings {
         self.proxy_bypass = clean_bypass(&self.proxy_bypass);
         self.adblock_sites = sleep::clean_sites(&self.adblock_sites);
         self.translate = self.translate.sanitized();
+        // Папка загрузок — только полный путь; остальное — системная «Загрузки».
+        if !std::path::Path::new(self.download_dir.trim()).is_absolute() {
+            self.download_dir.clear();
+        }
         self.fix_identity();
         // Прокси только для ИИ больше нет — его заменил WARP по кнопке. Сказать
         // об этом один раз; поле больше не записывается.

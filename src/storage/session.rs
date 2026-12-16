@@ -175,6 +175,45 @@ impl Session {
     pub fn save(&self, paths: &Paths) -> anyhow::Result<()> {
         write_json(&paths.root.join(FILE), self)
     }
+
+    /// Запуск без вкладок прошлого раза («Восстанавливать вкладки» выключено): первое
+    /// окно на своём месте, его закреплённые вкладки и открытая новая вкладка — как в
+    /// Chrome и Firefox.
+    pub fn pinned_only(self) -> Self {
+        let Some((first, tabs)) = self.windows().next() else {
+            return Self::default();
+        };
+        let mut tabs: Vec<SavedTab> = tabs
+            .iter()
+            .filter(|t| t.pinned)
+            .cloned()
+            .map(|mut t| {
+                t.group = None;
+                t
+            })
+            .collect();
+        tabs.push(SavedTab {
+            url: crate::tabs::omnibox::NEWTAB.into(),
+            title: String::new(),
+            ai: false,
+            no_sleep: false,
+            volume: full_volume(),
+            pinned: false,
+            group: None,
+        });
+        let active = tabs.len() - 1;
+        let window = SavedWindow {
+            tabs: tabs.len(),
+            active,
+            ..*first
+        };
+        Self {
+            tabs,
+            active,
+            windows: vec![window],
+            groups: Vec::new(),
+        }
+    }
 }
 
 fn is_restorable(url: &str) -> bool {
@@ -191,6 +230,53 @@ fn is_restorable(url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pinned_only_keeps_first_window_and_its_pinned_tabs() {
+        let mut pinned = tab("https://mail.example/");
+        pinned.pinned = true;
+        pinned.group = Some(1);
+        let session = Session {
+            tabs: vec![
+                tab("https://a.example/"),
+                pinned,
+                tab("https://b.example/"),
+                tab("https://c.example/"),
+            ],
+            active: 2,
+            windows: vec![
+                SavedWindow {
+                    tabs: 3,
+                    active: 2,
+                    place: None,
+                    maximized: true,
+                },
+                SavedWindow {
+                    tabs: 1,
+                    active: 0,
+                    place: None,
+                    maximized: false,
+                },
+            ],
+            groups: vec![SavedGroup {
+                id: 1,
+                ..SavedGroup::default()
+            }],
+        };
+        let only = session.pinned_only();
+        assert_eq!(only.tabs.len(), 2);
+        assert_eq!(only.tabs[0].url, "https://mail.example/");
+        assert_eq!(only.tabs[0].group, None);
+        // Открыта — новая вкладка после закреплённых.
+        assert_eq!(only.tabs[1].url, crate::tabs::omnibox::NEWTAB);
+        assert_eq!((only.active, only.windows[0].active), (1, 1));
+        assert_eq!(only.windows.len(), 1);
+        assert_eq!(only.windows[0].tabs, 2);
+        assert!(only.windows[0].maximized);
+        assert!(only.groups.is_empty());
+        // Сессии нет — нет и окна: запуск как самый первый.
+        assert!(Session::default().pinned_only().tabs.is_empty());
+    }
 
     fn tab(url: &str) -> SavedTab {
         SavedTab {

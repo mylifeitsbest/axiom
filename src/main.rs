@@ -81,6 +81,7 @@ fn run() -> Result<()> {
     }
     OPENING_WINDOW.store(true, std::sync::atomic::Ordering::Relaxed);
     let updated = command == Some(update::UPDATED_FLAG);
+    let relaunched = command == Some(RELAUNCH_FLAG);
     let handed_off = command == Some(system::handoff::FLAG);
     let urls: Vec<String> = args
         .into_iter()
@@ -136,7 +137,7 @@ fn run() -> Result<()> {
     let updated_from = system::started(&paths);
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
-    let mut app = App::new(&event_loop, paths, &urls, updated, updated_from)?;
+    let mut app = App::new(&event_loop, paths, &urls, updated, updated_from, relaunched)?;
     events::spawn_ticker(event_loop.create_proxy());
     #[cfg(target_os = "linux")]
     quit_on_signals(event_loop.create_proxy());
@@ -176,10 +177,15 @@ fn run() -> Result<()> {
     });
 }
 
+/// Ключ перезапуска самим Axiom ([`relaunch`]): вкладки возвращаются, даже если
+/// «Восстанавливать вкладки» выключено — перезапуск не должен их терять.
+const RELAUNCH_FLAG: &str = "--relaunch";
+
 /// Запускает Axiom заново (поставили WARP: прокси движку дают только при запуске).
 /// Новый процесс ждёт, пока этот отпустит замок профиля, и восстанавливает вкладки.
 fn relaunch() {
-    let spawned = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).spawn());
+    let spawned = std::env::current_exe()
+        .and_then(|exe| std::process::Command::new(exe).arg(RELAUNCH_FLAG).spawn());
     if let Err(err) = spawned {
         eprintln!("не удалось запустить Axiom заново: {err}");
     }

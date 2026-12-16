@@ -23,7 +23,6 @@ use aes_gcm::{
 };
 use anyhow::{Context, Result, anyhow, bail};
 use argon2::{Algorithm, Argon2, Params, Version};
-use rand::Rng;
 use serde::{Deserialize, Serialize};
 use url::Url;
 use zeroize::{Zeroize, ZeroizeOnDrop};
@@ -70,9 +69,31 @@ struct SecretKey([u8; 32]);
 
 impl SecretKey {
     fn random() -> Self {
-        let mut bytes = [0_u8; 32];
-        rand::rng().fill(&mut bytes);
-        Self(bytes)
+        Self(random())
+    }
+}
+
+/// Случайные байты от системы. Без них ключи, nonce и номера записей создавать
+/// нельзя: такой отказ ОС не исправить, и лучше остановиться, чем взять
+/// предсказуемые байты.
+fn random<const N: usize>() -> [u8; N] {
+    let mut bytes = [0_u8; N];
+    if let Err(err) = getrandom::fill(&mut bytes) {
+        panic!("система не выдала случайные числа: {err}");
+    }
+    bytes
+}
+
+/// Равномерно случайное число от 0 до `n - 1` (`n` — до 256): байты, на которые
+/// `n` не делится нацело, отбрасываются, иначе первые значения выпадали бы чаще.
+fn random_below(n: usize) -> usize {
+    debug_assert!((1..=256).contains(&n));
+    let limit = 256 - 256 % n;
+    loop {
+        let [byte] = random::<1>();
+        if usize::from(byte) < limit {
+            return usize::from(byte) % n;
+        }
     }
 }
 
@@ -122,8 +143,7 @@ struct Kdf {
 impl Kdf {
     /// Параметры по умолчанию и новая случайная соль.
     fn fresh() -> Self {
-        let mut salt = [0_u8; 16];
-        rand::rng().fill(&mut salt);
+        let salt: [u8; 16] = random();
         Self {
             salt: hex(&salt),
             // Разблокировка — доли секунды, а перебор паролей на видеокарте
@@ -1126,8 +1146,7 @@ fn derive_key(master: &str, kdf: &Kdf) -> Result<SecretKey> {
 fn seal(key: &SecretKey, aad: &[u8], plaintext: &[u8]) -> Result<Sealed> {
     let cipher =
         Aes256Gcm::new_from_slice(&key.0).map_err(|_| anyhow!("Некорректный ключ шифрования"))?;
-    let mut nonce = [0_u8; 12];
-    rand::rng().fill(&mut nonce);
+    let nonce: [u8; 12] = random();
     let data = cipher
         .encrypt(
             Nonce::from_slice(&nonce),
@@ -1265,9 +1284,7 @@ fn entry_aad(container: &str, id: &str) -> Vec<u8> {
 }
 
 fn new_id() -> String {
-    let mut bytes = [0_u8; 16];
-    rand::rng().fill(&mut bytes);
-    hex(&bytes)
+    hex(&random::<16>())
 }
 
 fn valid_id(id: &str) -> bool {
@@ -1326,17 +1343,15 @@ pub fn generate_password(
         groups.push(b"!@#$%^&*()-_=+[]{};:,.?");
     }
     let alphabet: Vec<u8> = groups.concat();
-    let mut rng = rand::rng();
     let mut bytes: Vec<u8> = groups
         .iter()
-        .map(|group| group[rng.random_range(0..group.len())])
+        .map(|group| group[random_below(group.len())])
         .collect();
     while bytes.len() < length {
-        bytes.push(alphabet[rng.random_range(0..alphabet.len())]);
+        bytes.push(alphabet[random_below(alphabet.len())]);
     }
     for index in (1..bytes.len()).rev() {
-        let other = rng.random_range(0..=index);
-        bytes.swap(index, other);
+        bytes.swap(index, random_below(index + 1));
     }
     String::from_utf8(bytes).map_err(|_| anyhow!("Не удалось создать пароль"))
 }
@@ -1908,6 +1923,18 @@ mod tests {
                 .is_dir()
         );
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn random_below_is_in_range_and_even() {
+        // 256 на 3 не делится: без отбрасывания байтов 0 выпадал бы чаще.
+        let mut counts = [0_u32; 3];
+        for _ in 0..6000 {
+            counts[random_below(3)] += 1;
+        }
+        assert!(counts.iter().all(|&count| (1700..2300).contains(&count)));
+        assert!((0..1000).all(|_| random_below(1) == 0));
+        assert!((0..1000).all(|_| random_below(256) < 256));
     }
 
     #[test]

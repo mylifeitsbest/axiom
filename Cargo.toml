@@ -15,14 +15,18 @@ publish = false
 adblock = { version = "0.13.6", default-features = false, features = ["full-regex-handling"] }
 # Локальный менеджер паролей: AES-256-GCM и Argon2id, без сетевого хранилища.
 # zeroize: ключи раундов AES, ключ GHASH и рабочая память Argon2 затираются после работы.
+# Без возможностей по умолчанию: свои nonce и соль берём у getrandom, а формат
+# PHC-строк паролей (password-hash) не нужен — ключ выводится в буфер.
 aes = { version = "0.8", features = ["zeroize"] }
-aes-gcm = { version = "0.10", features = ["zeroize"] }
-argon2 = { version = "0.5", features = ["zeroize"] }
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc", "zeroize"] }
+argon2 = { version = "0.5", default-features = false, features = ["alloc", "zeroize"] }
 anyhow = "1.0.105"
 directories = "6.0.0"
 # Встроенные списки фильтров сжаты build.rs: распаковка при запуске.
 miniz_oxide = "0.9.1"
-rand = "0.9"
+# Случайные байты системы для ключей, nonce, соли и генератора паролей. Та же
+# версия уже есть среди зависимостей.
+getrandom = "0.4"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.157"

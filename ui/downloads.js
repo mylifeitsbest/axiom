@@ -313,8 +313,14 @@ function createDownloads(ax) {
     panel.classList.toggle('up', up);
     Object.assign(panel.style, { left: Math.round(left) + 'px', top: Math.round(up ? r.top - 6 - h : r.bottom + 6) + 'px' });
   }
+  // Список не прячет страницу (вырез, см. LIVE в app.js): щелчок по странице уводит
+  // фокус из интерфейса — и список закрывается, как меню в Chrome. Только что
+  // открытый список не закрываем: фокус может ещё уходить с кнопки или страницы.
+  let openedAt = 0;
+  const settling = () => performance.now() - openedAt < 400;
   function open() {
     if (isOpen()) return;
+    openedAt = performance.now();
     renderList();
     panel.classList.add('on', 'anim');
     position();
@@ -334,6 +340,7 @@ function createDownloads(ax) {
   document.addEventListener('mousedown', (e) => {
     if (isOpen() && !e.target.closest('#dlp,#dlBtn')) close();
   }, true);
+  addEventListener('blur', () => { if (isOpen() && !settling()) close(); });
   addEventListener('resize', () => { if (isOpen()) position(); });
 
   panel.addEventListener('click', (e) => {
@@ -385,8 +392,7 @@ function createDownloads(ax) {
     addEventListener('pointercancel', reset);
     addEventListener('blur', reset);
   }
-  // Список закрывается: под ним спрятана настоящая страница (снимок вместо неё),
-  // а файл бросают именно на неё.
+  // Список закрывается: файл бросают на страницу, а вырез под списком ей ни к чему.
   dragSource(listEl, () => {
     if (!isOpen()) return false;
     close();

@@ -339,12 +339,16 @@ impl App {
         let extension_restart = extensions::refresh_installed(&paths.root);
         // Интерфейс с доступом к командам браузера — в своём профиле без расширений, но в
         // общем со вкладками окружении (см. `ui::PROFILE`).
-        let ui = build_ui(&window, &mut context, &events, ui_look, FIRST_WIN, false)?;
+        let ui = retry_busy(&paths.root, || {
+            build_ui(&window, &mut context, &events, ui_look, FIRST_WIN, false)
+        })?;
         // Прежние версии держали интерфейс в отдельном окружении — его папка не нужна.
         #[cfg(windows)]
         crate::storage::drop_dir(paths.root.join("webview-ui"));
         #[cfg(windows)]
-        let extension_host = extensions::build_host(&window, &mut context, ui_look)?;
+        let extension_host = retry_busy(&paths.root, || {
+            extensions::build_host(&window, &mut context, ui_look)
+        })?;
         #[cfg(target_os = "linux")]
         if settings.ui_cpu {
             tab_webview::render_on_cpu(&ui);
@@ -3610,6 +3614,26 @@ fn build_ui(
     crate::reports::watch(&ui, crate::reports::Source::Ui);
     tab_webview::fill_window(&ui, full_bounds(window));
     Ok(ui)
+}
+
+/// Создать webview первого окна; если мешает движок прошлого запуска с другими
+/// аргументами (0x8007139F, #67), закрыть его и попробовать ещё раз — а не показывать
+/// сразу окно «Axiom не смог открыться», после которого человек запускает Axiom снова
+/// и снова застаёт тот же движок.
+fn retry_busy<T>(root: &std::path::Path, mut make: impl FnMut() -> Result<T>) -> Result<T> {
+    const TRIES: u32 = 3;
+    let mut tried = 0;
+    loop {
+        match make() {
+            Err(err) if tried < TRIES && crate::system::leftover::busy(&err) => {
+                tried += 1;
+                eprintln!("{err:#} — закрываем движок прошлого запуска, попытка {tried}");
+                crate::system::leftover::kill(root);
+                std::thread::sleep(std::time::Duration::from_millis(600 * u64::from(tried)));
+            }
+            other => return other,
+        }
+    }
 }
 
 fn full_bounds(window: &Window) -> Rect {

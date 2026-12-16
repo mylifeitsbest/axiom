@@ -31,7 +31,7 @@ pub fn tree(root: u32) -> Vec<Proc> {
 
 /// Номера в `all` процесса `root` и всех его потомков (корень первым). Ребёнок
 /// моложе родителя: так процесс с тем же номером, но от умершего родителя, не попадёт.
-fn descendants(all: &[Proc], root: u32) -> Vec<usize> {
+pub fn descendants(all: &[Proc], root: u32) -> Vec<usize> {
     let Some(first) = all.iter().position(|p| p.pid == root) else {
         return Vec::new();
     };
@@ -62,7 +62,7 @@ pub fn cpus() -> u32 {
 
 /// Все процессы системы одним вызовом: память и время процессора уже в ответе.
 #[cfg(windows)]
-fn list() -> Vec<Proc> {
+pub fn list() -> Vec<Proc> {
     use std::ffi::c_void;
 
     /// Начало `SYSTEM_PROCESS_INFORMATION` (x64 и x86) — до нужных полей.
@@ -174,7 +174,7 @@ fn fill_memory(_tree: &mut [Proc]) {}
 /// Все процессы из `/proc/<pid>/stat`: родитель, время запуска и процессора.
 /// Память читаем потом и только у своих (`fill_memory`): это дороже.
 #[cfg(target_os = "linux")]
-fn list() -> Vec<Proc> {
+pub fn list() -> Vec<Proc> {
     let Ok(dir) = std::fs::read_dir("/proc") else {
         return Vec::new();
     };
@@ -206,7 +206,7 @@ fn fill_memory(tree: &mut [Proc]) {
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
-fn list() -> Vec<Proc> {
+pub fn list() -> Vec<Proc> {
     Vec::new()
 }
 

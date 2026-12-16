@@ -1109,14 +1109,26 @@ pub fn finish() {}
 #[cfg(windows)]
 pub fn wait_webview(paths: &crate::storage::Paths) {
     let locks = webview_locks(&paths.root);
-    let deadline = Instant::now() + Duration::from_secs(8);
-    while locks
-        .iter()
-        .any(|l| l.exists() && std::fs::remove_file(l).is_err())
-        && Instant::now() < deadline
-    {
-        thread::sleep(Duration::from_millis(100));
+    let busy = || {
+        locks
+            .iter()
+            .any(|l| l.exists() && std::fs::remove_file(l).is_err())
+    };
+    let free_within = |time: Duration| {
+        let deadline = Instant::now() + time;
+        while busy() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(100));
+        }
+        !busy()
+    };
+    // Движок закрытого Axiom обычно уходит за секунду-две.
+    if free_within(Duration::from_secs(5)) {
+        return;
     }
+    // Не ушёл — он ничей (профиль наш, см. `instance`): с другими аргументами движка
+    // окно к нему не подключится (0x8007139F, #67), а сам он, бывало, жил минутами.
+    crate::system::leftover::kill(&paths.root);
+    free_within(Duration::from_secs(5));
 }
 
 #[cfg(not(windows))]

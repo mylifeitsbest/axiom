@@ -237,7 +237,7 @@ impl std::fmt::Debug for Entry {
     }
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, Zeroize)]
 pub struct EntrySummary {
     pub id: String,
     pub container: String,
@@ -273,7 +273,9 @@ enum Fault {
     Damaged,
 }
 
-/// Состояние одного хранилища профиля. Расшифрованные записи не кэшируются.
+/// Состояние одного хранилища профиля. Пароли и заметки расшифровываются только
+/// по запросу записи; в памяти, пока хранилище открыто, — лишь сайт и логин каждой
+/// записи ([`PasswordStore::index`]).
 pub struct PasswordStore {
     root: PathBuf,
     root_key: Option<SecretKey>,
@@ -286,6 +288,10 @@ pub struct PasswordStore {
     skipped_containers: usize,
     /// Записи, не прочитанные при последнем полном списке.
     skipped_entries: usize,
+    /// Сайт и логин каждой записи, прочитанные один раз после разблокировки: список,
+    /// записи сайта для автозаполнения и поиск повторов не расшифровывают заново все
+    /// файлы. `None` — ещё не читали (или есть непрочитанные: тогда читаем заново).
+    index: Option<Vec<EntrySummary>>,
 }
 
 impl PasswordStore {
@@ -298,6 +304,7 @@ impl PasswordStore {
             set_aside: 0,
             skipped_containers: 0,
             skipped_entries: 0,
+            index: None,
         }
     }
 
@@ -458,6 +465,7 @@ impl PasswordStore {
         self.set_aside = 0;
         self.skipped_containers = 0;
         self.skipped_entries = 0;
+        self.forget_index();
     }
 
     /// Возвращает `true`, если хранилище только что закрылось по таймеру.
@@ -473,13 +481,18 @@ impl PasswordStore {
 
     pub fn containers(&mut self) -> Result<Vec<ContainerView>> {
         self.require_unlocked()?;
+        self.index()?;
+        let index = self.index.as_deref().unwrap_or_default();
         let views = self
             .containers
             .iter()
             .map(|container| ContainerView {
                 id: container.id.clone(),
                 name: container.name.clone(),
-                entries: count_entries(&self.entries_dir(&container.id)),
+                entries: index
+                    .iter()
+                    .filter(|entry| entry.container == container.id)
+                    .count(),
             })
             .collect();
         self.touch();
@@ -568,6 +581,9 @@ impl PasswordStore {
         let _ = fs::remove_dir_all(&doomed);
         fs::rename(containers.join(id), &doomed).context("не удалось удалить контейнер паролей")?;
         self.containers.remove(index);
+        if let Some(index) = &mut self.index {
+            index.retain(|entry| entry.container != id);
+        }
         if let Err(err) = fs::remove_dir_all(&doomed) {
             eprintln!("пароли: остатки удалённого контейнера уберём позже: {err}");
         }
@@ -589,10 +605,10 @@ impl PasswordStore {
 
         // Повторное сохранение того же логина на том же сайте обновляет запись,
         // а не создаёт неотличимые дубликаты после каждого входа.
-        let existing = self.list(None, "")?;
         if draft.id.as_deref().is_some_and(|id| !valid_id(id)) {
             bail!("Некорректный номер записи");
         }
+        let existing = self.index()?;
         let duplicate = existing
             .iter()
             .find(|entry| {
@@ -616,6 +632,7 @@ impl PasswordStore {
             bail!("Достигнут предел: {MAX_ENTRIES} записей в хранилище");
         }
         let created_at = previous.map_or_else(now_secs, |entry| entry.created_at);
+        let username = draft.username.clone();
         let password = if keep_password {
             self.load_entry(index, &id)
                 .map_err(|_| anyhow!("Не удалось прочитать прежний пароль записи"))?
@@ -629,7 +646,7 @@ impl PasswordStore {
             id: id.clone(),
             container: draft.container.clone(),
             origin,
-            username: draft.username.clone(),
+            username,
             password,
             note: draft.note.clone(),
             created_at,
@@ -637,6 +654,7 @@ impl PasswordStore {
         };
         self.write_entry(&entry)?;
         let summary = EntrySummary::from(&entry);
+        self.indexed(summary.clone());
         self.touch();
         Ok(summary)
     }
@@ -646,24 +664,37 @@ impl PasswordStore {
         if query.len() > 256 {
             bail!("Слишком длинный поисковый запрос");
         }
-        let ids: Vec<String> = match container {
-            Some(id) => {
-                self.container_index(id)?;
-                vec![id.to_owned()]
-            }
-            None => self.containers.iter().map(|item| item.id.clone()).collect(),
-        };
-        let mut entries = Vec::new();
-        let mut skipped = 0;
-        for id in ids {
-            let chunk = self.list_in_container(&id, query, &mut skipped)?;
-            if entries.len().saturating_add(chunk.len()) > MAX_ENTRIES {
-                bail!("Слишком много записей в хранилище паролей");
-            }
-            entries.extend(chunk);
+        if let Some(id) = container {
+            self.container_index(id)?;
         }
-        if container.is_none() {
-            self.skipped_entries = skipped;
+        // Что-то не прочиталось (файл был занят): полный список читает папки заново,
+        // и такие записи появляются, как только прочитаются.
+        if container.is_none() && self.skipped_entries > 0 {
+            self.forget_index();
+        }
+        let query = query.to_lowercase();
+        let mut entries: Vec<EntrySummary> = self
+            .index()?
+            .iter()
+            .filter(|entry| container.is_none_or(|id| entry.container == id))
+            .cloned()
+            .collect();
+        if !query.is_empty() {
+            // Сайт и логин — из памяти; заметку читаем из записи, только если по
+            // ним не нашлось.
+            let mut found = Vec::with_capacity(entries.len());
+            for entry in entries {
+                let matches = entry.origin.to_lowercase().contains(&query)
+                    || entry.username.to_lowercase().contains(&query)
+                    || self.container_index(&entry.container).is_ok_and(|index| {
+                        self.load_entry(index, &entry.id)
+                            .is_ok_and(|full| full.note.to_lowercase().contains(&query))
+                    });
+                if matches {
+                    found.push(entry);
+                }
+            }
+            entries = found;
         }
         entries.sort_by(|a, b| {
             a.origin
@@ -676,12 +707,16 @@ impl PasswordStore {
 
     /// Записи для автозаполнения: только точный scheme + host + port, без поддоменов.
     pub fn list_for_origin(&mut self, origin: &str) -> Result<Vec<EntrySummary>> {
+        self.require_unlocked()?;
         let origin = normalize_origin(origin)?;
-        Ok(self
-            .list(None, "")?
-            .into_iter()
+        let entries = self
+            .index()?
+            .iter()
             .filter(|entry| entry.origin == origin)
-            .collect())
+            .cloned()
+            .collect();
+        self.touch();
+        Ok(entries)
     }
 
     /// Пароль возвращается только по отдельному явному запросу записи.
@@ -693,13 +728,17 @@ impl PasswordStore {
         let index = self.container_index(container)?;
         let entry = match self.load_entry(index, id) {
             Ok(entry) => entry,
-            Err(Fault::Missing) => bail!("Запись пароля не найдена"),
+            Err(Fault::Missing) => {
+                self.unindexed(id);
+                bail!("Запись пароля не найдена")
+            }
             Err(Fault::Unreadable) => {
                 bail!("Не удалось прочитать запись пароля: файл занят. Попробуйте ещё раз")
             }
             Err(Fault::Newer) => bail!("Запись сохранена более новой версией Axiom"),
             Err(Fault::Damaged) => {
                 let moved = self.set_entry_aside(container, id);
+                self.unindexed(id);
                 bail!(
                     "Запись пароля повреждена{}",
                     if moved { " и отложена" } else { "" }
@@ -720,6 +759,7 @@ impl PasswordStore {
         if path.is_file() {
             fs::remove_file(path).context("не удалось удалить запись пароля")?;
         }
+        self.unindexed(id);
         self.touch();
         Ok(())
     }
@@ -801,16 +841,59 @@ impl PasswordStore {
         write_json(&self.entry_path(&entry.container, &entry.id), &sealed?)
     }
 
+    /// Сайт и логин всех записей: из памяти, а в первый раз после разблокировки —
+    /// из файлов (каждая запись расшифровывается один раз).
+    fn index(&mut self) -> Result<&Vec<EntrySummary>> {
+        if self.index.is_none() {
+            let ids: Vec<String> = self.containers.iter().map(|item| item.id.clone()).collect();
+            let mut entries = Vec::new();
+            let mut skipped = 0;
+            for id in ids {
+                let chunk = self.scan_container(&id, &mut skipped)?;
+                if entries.len().saturating_add(chunk.len()) > MAX_ENTRIES {
+                    bail!("Слишком много записей в хранилище паролей");
+                }
+                entries.extend(chunk);
+            }
+            self.skipped_entries = skipped;
+            self.index = Some(entries);
+        }
+        self.index
+            .as_ref()
+            .ok_or_else(|| anyhow!("Сначала разблокируйте хранилище мастер-паролем"))
+    }
+
+    fn forget_index(&mut self) {
+        if let Some(mut index) = self.index.take() {
+            index.zeroize();
+        }
+    }
+
+    /// Запись сохранена: в памяти её сайт и логин — новые.
+    fn indexed(&mut self, summary: EntrySummary) {
+        let Some(index) = &mut self.index else {
+            return;
+        };
+        match index.iter_mut().find(|entry| entry.id == summary.id) {
+            Some(entry) => *entry = summary,
+            None => index.push(summary),
+        }
+    }
+
+    fn unindexed(&mut self, id: &str) {
+        if let Some(index) = &mut self.index {
+            index.retain(|entry| entry.id != id);
+        }
+    }
+
     /// Записи одного контейнера. Испорченные откладываются, непрочитанные
     /// считаются в `skipped`; ни те ни другие не мешают показать остальные.
-    fn list_in_container(
+    fn scan_container(
         &mut self,
         container: &str,
-        query: &str,
         skipped: &mut usize,
     ) -> Result<Vec<EntrySummary>> {
         let index = self.container_index(container)?;
-        let query = query.to_lowercase();
         let mut result = Vec::new();
         let Ok(items) = fs::read_dir(self.entries_dir(container)) else {
             *skipped += 1;
@@ -841,26 +924,15 @@ impl PasswordStore {
                 bail!("Слишком много записей в хранилище паролей");
             }
             seen += 1;
-            let entry = match self.load_entry(index, id) {
-                Ok(entry) => entry,
-                Err(Fault::Missing) => continue,
+            match self.load_entry(index, id) {
+                Ok(entry) => result.push(EntrySummary::from(&entry)),
+                Err(Fault::Missing) => {}
                 Err(Fault::Damaged) => {
                     if !self.set_entry_aside(container, id) {
                         *skipped += 1;
                     }
-                    continue;
                 }
-                Err(Fault::Unreadable | Fault::Newer) => {
-                    *skipped += 1;
-                    continue;
-                }
-            };
-            if query.is_empty()
-                || entry.origin.to_lowercase().contains(&query)
-                || entry.username.to_lowercase().contains(&query)
-                || entry.note.to_lowercase().contains(&query)
-            {
-                result.push(EntrySummary::from(&entry));
+                Err(Fault::Unreadable | Fault::Newer) => *skipped += 1,
             }
         }
         Ok(result)
@@ -1026,22 +1098,6 @@ fn sweep(containers: &Path) {
             let _ = fs::remove_dir_all(item.path());
         }
     }
-}
-
-fn count_entries(dir: &Path) -> usize {
-    fs::read_dir(dir).map_or(0, |items| {
-        items
-            .flatten()
-            .filter(|item| {
-                item.file_type().is_ok_and(|kind| kind.is_file())
-                    && item
-                        .file_name()
-                        .to_str()
-                        .and_then(|name| name.strip_suffix(".json"))
-                        .is_some_and(valid_id)
-            })
-            .count()
-    })
 }
 
 fn derive_key(master: &str, kdf: &Kdf) -> Result<SecretKey> {
@@ -1513,6 +1569,9 @@ mod tests {
         sealed.data.replace_range(0..1, flipped);
         write_json(&path, &sealed).unwrap();
 
+        // Файлы испортились снаружи: следующая разблокировка читает их заново.
+        store.lock();
+        store.unlock("master password").unwrap();
         let listed = store.list(None, "").unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, good.id);
@@ -1559,6 +1618,67 @@ mod tests {
                 .join(format!("{second}.bad"))
                 .is_dir()
         );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn list_in_memory_follows_every_change() {
+        let root = root("index");
+        let mut store = PasswordStore::new(&root);
+        store.create("master password").unwrap();
+        let first = store.containers().unwrap()[0].id.clone();
+        let second = store.create_container("Работа").unwrap().id;
+        let a = store
+            .save(draft(&first, "https://a.example", "alice", "1"))
+            .unwrap();
+        store
+            .save(draft(&second, "https://a.example", "bob", "2"))
+            .unwrap();
+        assert_eq!(
+            store
+                .list_for_origin("https://a.example/login")
+                .unwrap()
+                .len(),
+            2
+        );
+        // Правка логина видна сразу, без перечитывания файлов.
+        store
+            .save(EntryDraft {
+                id: Some(a.id.clone()),
+                container: first.clone(),
+                origin: "https://a.example".into(),
+                username: "carol".into(),
+                password: String::new(),
+                note: String::new(),
+            })
+            .unwrap();
+        let names: Vec<String> = store
+            .list(None, "")
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.username)
+            .collect();
+        assert_eq!(names, ["bob", "carol"]);
+        assert_eq!(store.get(&first, &a.id).unwrap().password, "1");
+        store.delete(&first, &a.id).unwrap();
+        assert_eq!(store.list(Some(&first), "").unwrap().len(), 0);
+        store.delete_container(&second).unwrap();
+        assert!(
+            store
+                .list_for_origin("https://a.example")
+                .unwrap()
+                .is_empty()
+        );
+        // Список в памяти совпадает с тем, что прочиталось бы с диска.
+        store
+            .save(draft(&first, "https://b.example", "dave", "4"))
+            .unwrap();
+        let cached = store.list(None, "").unwrap();
+        store.forget_index();
+        assert_eq!(store.list(None, "").unwrap(), cached);
+        // Заблокировали — в памяти ничего.
+        store.lock();
+        assert!(store.index.is_none());
         let _ = fs::remove_dir_all(root);
     }
 
@@ -1770,7 +1890,9 @@ mod tests {
         store.create("master password").unwrap();
         let container = store.containers().unwrap()[0].id.clone();
         fs::remove_dir_all(store.entries_dir(&container)).unwrap();
-        // Пока хранилище открыто — список пуст, но пропажа видна.
+        // Пока хранилище открыто, папки перечитываются, когда список собирается
+        // заново, — список пуст, но пропажа видна.
+        store.forget_index();
         assert!(store.list(None, "").unwrap().is_empty());
         assert_eq!(store.status().unreadable, 1);
         assert_eq!(store.containers().unwrap()[0].entries, 0);

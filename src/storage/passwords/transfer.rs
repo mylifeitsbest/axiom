@@ -9,8 +9,8 @@ use url::Url;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use super::{
-    Entry, MAX_ENTRIES, MAX_NOTE, MAX_PASSWORD, MAX_USERNAME, PasswordStore, VERSION, new_id,
-    normalize_origin, now_secs,
+    Entry, EntrySummary, MAX_ENTRIES, MAX_NOTE, MAX_PASSWORD, MAX_USERNAME, PasswordStore, VERSION,
+    new_id, normalize_origin, now_secs,
 };
 
 /// Больше этого CSV не читаем: 10 000 записей — несколько мегабайт.
@@ -323,6 +323,7 @@ impl PasswordStore {
                     writes.len()
                 )
             })?;
+            self.indexed(EntrySummary::from(entry));
         }
         self.touch();
         Ok(report)

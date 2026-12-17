@@ -58,18 +58,20 @@
     </section>
 
     <div class="resizer" id="aiResizer" title="Потяните, чтобы изменить ширину"></div>
-    <!-- Панель ИИ: строка помощника (ui/helper.js) и под ней Google AI Mode — нативная
-         панель Rust ложится ровно на #aiBody. -->
+    <!-- Панель ИИ: сверху Google AI Mode — нативная панель Rust ложится ровно на #aiBody,
+         под ним разговор с помощником и строка (ui/helper.js), как поле в самом Google. -->
     <aside class="ai" id="ai" aria-label="ИИ">
       <div class="ai-head">
         <span class="ai-title"><span data-i="sparkles"></span>ИИ</span>
         <span class="pdot" id="pdot"></span>
         <span class="grow"></span>
+        <span class="ai-src">Google AI Mode</span>
+        <button class="ib sm ai-g" id="aiNew" title="Новый разговор" data-i="compose"></button>
+        <button class="ib sm ai-g" id="aiPop" title="Открыть разговор с Google во вкладке" data-i="popout"></button>
         <button class="ib sm" id="aiClose" title="Закрыть (Ctrl+K)" data-i="x"></button>
       </div>
-      <div class="ai-chat" id="aiChat"></div>
-      <div class="ai-src"><span>Google AI Mode</span><button class="ib sm" id="aiPop" title="Открыть разговор с Google во вкладке" data-i="popout"></button></div>
       <div class="ai-body" id="aiBody"><div class="ai-skel"><i></i><i></i><i></i><i></i></div></div>
+      <div class="ai-chat" id="aiChat"></div>
     </aside>
 
     <section class="sheet" id="sheet" aria-label="Настройки"></section>

@@ -481,7 +481,7 @@ input,textarea,select{font:inherit;color:inherit}
 .pdot{width:6px;height:6px;border-radius:50%;background:var(--t3);transition:background-color var(--d2)}
 .pdot.on{background:#2fb67c}
 .pdot.down{background:#e5484d}
-.ai-body{position:relative;flex:1;min-height:0;margin:0 4px 4px;border-radius:calc(var(--r) - 3px);background:var(--pg)}
+.ai-body{position:relative;flex:1;min-height:0;background:var(--pg)}
 .ai-skel{position:absolute;inset:18px;display:flex;flex-direction:column;gap:12px}
 .ai-skel i{height:8px;border-radius:4px;background:var(--s2);animation:pulse 1.2s ease-in-out infinite}
 .ai-body.ready .ai-skel{display:none}
@@ -1581,19 +1581,37 @@ button.trp-row .i{width:15px;height:15px;color:var(--t2)}
 .hp-flash{animation:hpFlash 2.4s var(--e)}
 @keyframes hpFlash{0%,40%{background:color-mix(in oklab,var(--acc) 16%,transparent);box-shadow:0 0 0 8px color-mix(in oklab,var(--acc) 16%,transparent);border-radius:8px}}
 
-/* Строка помощника в панели ИИ: над Google AI Mode — разговор с помощником и строка,
-   не выше половины панели; без Google (кнопка «Помощник», Настройки) — вся панель, как чат.
-   Пустой экран с подсказками — только без Google. */
+/* Панель ИИ — одно целое с Google AI Mode: сверху во всю ширину его ответ, под ним
+   разговор с помощником (не выше половины панели) и строка — там же, где поле в самом
+   Google. Без Google (кнопка «Помощник», Настройки) вся панель — чат.
+   Цвета панель берёт со страницы Google (ai_look в app.js): фон и текст — её, поля и
+   карточки — цвет её поля ввода, рамки — его рамка. Пока их нет — свои. Текст — тоже
+   Google: тему он меняет только с новой страницей, и до неё фон может быть тёмным
+   при светлой теме Axiom. */
+.ai.tint{--s1:var(--ai-bg);--pg:var(--ai-bg);
+  --t1:var(--ai-text);--t2:color-mix(in srgb,var(--ai-text) 72%,var(--ai-bg));--t3:color-mix(in srgb,var(--ai-text) 52%,var(--ai-bg));
+  --bg:var(--ai-field,color-mix(in srgb,var(--ai-bg),var(--t1) 10%));
+  --line:var(--ai-edge,color-mix(in srgb,var(--ai-bg),var(--t1) 18%));
+  --s2:color-mix(in srgb,var(--ai-bg),var(--ai-text) 7%);--s3:color-mix(in srgb,var(--ai-bg),var(--ai-text) 12%)}
+.ai-src{display:none;margin-right:4px;color:var(--t3);font-size:11.5px;white-space:nowrap}
+.ai.g .ai-src{display:block}
+.ai:not(.g) .ai-g{display:none}
 .ai-chat{flex:1;min-height:0;display:flex;flex-direction:column;padding:0 10px}
-.ai.g .ai-chat{flex:0 1 auto;max-height:40%}
+.ai.g .ai-chat{flex:0 1 auto;max-height:45%;padding-top:4px}
 .ai-body{display:none}
-.ai.g .ai-body{display:block;box-shadow:0 0 0 1px var(--line)}
+.ai.g .ai-body{display:block}
 .ai-chat .hp{min-height:0}
 .ai.g .ai-chat .hp,.ai.g .ai-chat .hp-log{flex:0 1 auto}
 .ai.g .ai-chat .hello{display:none}
 .ai-chat .hp-log{overflow:auto;min-height:0;gap:14px;padding:4px 2px 10px}
-.ai.g .ai-chat .hp-log{padding:0 2px}
-.ai.g .ai-chat .hp-log>.hp-m{margin-top:8px}
+/* С Google на экране разговор в панели один — его. Переписки с помощником не видно:
+   от неё остаётся последний ответ — строка над полем («Готово — светлый режим», «Вернуть»,
+   ссылка на настройку), и та уходит со следующим вопросом Google (.folded). */
+.ai.g .ai-chat .hp-log{padding:0;overflow:hidden}
+.ai.g .ai-chat .hp-log>:not(:last-child),.ai.g .ai-chat .hp-log>.hp-m.me,.ai.g .ai-chat .hp.folded .hp-log{display:none}
+.ai.g .ai-chat .hp-log>.hp-m.bot{margin:2px 0 8px;padding:8px 12px 9px 42px;border-radius:16px;background:var(--s2)}
+.ai.g .ai-chat .hp-log>.hp-m.bot .hp-av{left:10px;top:7px}
+.ai.g .ai-chat .hp-card .card,.ai.g .ai-chat .hp-secs,.ai.g .ai-chat .hp-chips{display:none}
 .ai-chat .hp-log::-webkit-scrollbar{width:8px}
 .ai-chat .hp-log::-webkit-scrollbar-thumb{background:var(--s3);border-radius:4px;border:2px solid var(--s1)}
 /* Пустой экран: значок, вопрос, подсказки карточками. */
@@ -1611,8 +1629,8 @@ button.trp-row .i{width:15px;height:15px;color:var(--t2)}
 .hp-sug:hover{background:var(--s2);box-shadow:inset 0 0 0 1px color-mix(in oklab,var(--acc) 30%,transparent)}
 .hp-sug:active{transform:scale(.98)}
 .hp-hero>small{max-width:300px;margin-top:12px;color:var(--t3);font-size:11.5px;line-height:1.4}
-/* Разговор: свой текст — пузырь акцента справа, ответ помощника — текст со значком ИИ. */
-.ai-chat .hp-m.me .hp-b{max-width:85%;padding:8px 13px;border-radius:16px 16px 5px 16px}
+/* Разговор — как у Google: свой текст — пузырь справа, ответ помощника — текст со значком ИИ. */
+.ai-chat .hp-m.me .hp-b{max-width:85%;padding:9px 15px;border-radius:20px 4px 20px 20px;background:var(--s2);color:var(--t1)}
 .ai-chat .hp-m.bot{position:relative;padding-left:32px}
 .hp-av{position:absolute;left:0;top:0;display:grid;place-items:center;width:24px;height:24px;border-radius:8px;color:var(--acc);background:color-mix(in oklab,var(--acc) 15%,transparent)}
 .hp-av .i{width:14px;height:14px}
@@ -1631,16 +1649,6 @@ button.trp-row .i{width:15px;height:15px;color:var(--t2)}
   -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude;
   animation:hpShine calc(1.2s*var(--k)) linear infinite}
 @keyframes hpShine{from{background-position:100% 0}to{background-position:0 0}}
-/* Вопрос ушёл в Google — разговор с помощником свёрнут в кнопку над строкой. */
-.hp-more{display:none}
-.ai.g .ai-chat .hp.folded .hp-log{display:none}
-.ai.g .ai-chat .hp.folded.started .hp-more{display:flex;align-items:center;gap:6px;align-self:flex-start;height:26px;margin:8px 0 2px;padding:0 11px;border-radius:99px;color:var(--t2);font-size:12px;background:var(--s2);transition:background-color var(--d1),color var(--d1)}
-.hp-more:hover{color:var(--t1);background:var(--s3)}
-.hp-more .i{width:14px;height:14px}
-/* Над ответом Google — его подпись и «открыть во вкладке». */
-.ai-src{display:none;align-items:center;gap:6px;height:26px;padding:0 4px 0 14px;flex:none;color:var(--t3);font-size:11.5px}
-.ai-src span{flex:1}
-.ai.g .ai-src{display:flex}
 .ai-chat .card{padding:2px 14px}
 .ai-chat .srow{gap:12px;min-height:54px}
 .ai-chat .srow.col{gap:10px}

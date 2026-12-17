@@ -1918,8 +1918,8 @@
   }
 
   // ---------- панель ИИ ----------
-  // Одна панель на оба ИИ: сверху строка помощника (ui/helper.js), под ней Google AI Mode —
-  // нативная панель Rust на месте #aiBody. Просьбу к браузеру выполняет помощник, вопрос
+  // Одна панель на оба ИИ: сверху Google AI Mode — нативная панель Rust на месте #aiBody,
+  // под ним строка помощника (ui/helper.js). Просьбу к браузеру выполняет помощник, вопрос
   // уходит в Google (agentRoute в ui/agent.js). Кнопка «Помощник» открывает панель
   // без Google (chatOnly): он грузится, только когда ему есть вопрос. В окне инкогнито
   // панели нет, как и раньше: Rust отвечает на `ai` сообщением.
@@ -2011,6 +2011,11 @@
   $('#aiBtn').addEventListener('click', toggleAi);
   $('#aiClose').addEventListener('click', closeAi);
   $('#aiPop').addEventListener('click', () => send({ cmd: 'ai_pop_out' }));
+  // Новый разговор: Google забывает переписку, панель — снова «Чем помочь?».
+  $('#aiNew').addEventListener('click', () => {
+    chatView().reset();
+    send({ cmd: 'ai_new' });
+  });
 
   $('#aiResizer').addEventListener('pointerdown', (e) => {
     const bar = e.currentTarget;
@@ -2418,6 +2423,17 @@
       if (!sugNav) renderSug();
     },
     agent_reply(m) { panels.agentReply(m); },
+    // Цвета страницы Google: панель красится в них и выглядит с ответом одним целым.
+    ai_look(m) {
+      const rgb = (c) => (typeof c === 'string' && /^rgb\(\d{1,3}, \d{1,3}, \d{1,3}\)$/.test(c) ? c : '');
+      const ai = $('#ai');
+      if (!rgb(m.bg) || !rgb(m.text)) return;
+      for (const [name, value] of [['--ai-bg', m.bg], ['--ai-text', m.text], ['--ai-field', m.field], ['--ai-edge', m.edge]]) {
+        if (rgb(value)) ai.style.setProperty(name, value);
+        else ai.style.removeProperty(name);
+      }
+      ai.classList.add('tint');
+    },
     completions(m) {
       if (m.q !== sugQ || mode !== 'url' || document.activeElement !== sugSrc) return;
       sugRemote = { q: m.q, items: m.items || [] };

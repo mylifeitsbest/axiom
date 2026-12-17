@@ -609,7 +609,7 @@ function createHelper(ax, h) {
   };
 
   // ---------- чат ----------
-  // Чат живёт в двух местах: раздел «Помощник» в Настройках и строка над Google AI Mode
+  // Чат живёт в двух местах: раздел «Помощник» в Настройках и строка под Google AI Mode
   // в панели ИИ (✨, Ctrl+K, кнопка «Помощник»). Ответы в обоих — копии настоящих строк настроек.
   const targets = [];
   // Пары «настоящий элемент — его копия в ответе»: копии повторяют состояние настоящих.
@@ -643,8 +643,6 @@ function createHelper(ax, h) {
       const input = $('.hp-in', box);
       input.placeholder = toGoogle ? 'Спросите или скажите, что сделать' : 'Например: сделай тёмную тему';
       input.setAttribute('aria-label', toGoogle ? 'Вопрос или просьба' : 'Вопрос помощнику');
-      // Над ответом Google разговор с помощником свёрнут в кнопку — ответу Google достаётся место.
-      $('.hp-ask', box).insertAdjacentHTML('beforebegin', `<button class="hp-more" data-hp="more" title="Показать разговор с помощником">${icon('chat')}<span></span></button>`);
       inPanel = view($('.hp', box), { panel: true, toGoogle, scroller: () => $('.hp-log', box), reveal: (id) => h.open(id) });
     }
     return inPanel;
@@ -693,10 +691,12 @@ function createHelper(ax, h) {
     let busy = false;
     // Когда помощник последний раз что-то сделал: «и эту тоже» сразу после — ему же.
     let lastDo = 0;
+    // Номер разговора: «Новый разговор» (reset) его меняет.
+    let talk = 0;
     if (opt.panel) hero();
     else bot({ text: aiOn() ? HELLO_AI : HELLO, examples: true }, false);
     // Пустой экран панели: что умеет и с чего начать. Уходит, как только помощнику что-то написали;
-    // над ответом Google его нет (CSS, .hello).
+    // под ответом Google его нет (CSS, .hello).
     function hero() {
       const list = [...(aiOn() ? SUGGEST_AI : SUGGEST), ...(opt.toGoogle ? [SUGGEST_ASK] : [])];
       const sub = opt.toGoogle ? 'Скажите, что сделать в браузере, или задайте вопрос — на него ответит Google AI Mode.' : 'Скажите, что поменять, — найду настройку и покажу.';
@@ -721,12 +721,6 @@ function createHelper(ax, h) {
       const b = e.target.closest('button');
       if (!b || !root.contains(b)) return;
       if (b.dataset.hp === 'send') ask(input.value);
-      else if (b.dataset.hp === 'more') {
-        root.classList.remove('folded');
-        // Развернули — видно последнее.
-        const sc = opt.scroller();
-        if (sc) requestAnimationFrame(() => { sc.scrollTop = sc.scrollHeight; });
-      }
       else if (b.dataset.hpAsk) ask(b.dataset.hpAsk);
       else if (b.dataset.hpGo) go(targets[+b.dataset.hpGo]);
       else if (b.dataset.hpSec) opt.reveal(b.dataset.hpSec);
@@ -770,7 +764,9 @@ function createHelper(ax, h) {
         if (why) res = { ...res, text: `${why} ${res.text}` };
         return res;
       };
+      const now = talk;
       const done = (res) => {
+        if (now !== talk) return;
         wait.remove();
         bot(res, true, me);
         if (res.google) google(res.google);
@@ -787,11 +783,9 @@ function createHelper(ax, h) {
         .then((res) => { busy = false; root.classList.remove('busy'); done(res); });
     }
 
-    // Вопрос — Google: разговор с помощником сворачивается в «Ответы помощника · N».
+    // Вопрос — Google: в панели остаётся один разговор, его; строка с ответом помощника
+    // уходит (CSS, .folded).
     function google(text) {
-      const n = log.querySelectorAll('.hp-m.me').length;
-      const more = $('.hp-more span', root);
-      if (more) more.textContent = `Ответы помощника · ${n}`;
       root.classList.add('folded');
       opt.toGoogle(text);
     }
@@ -858,6 +852,19 @@ function createHelper(ax, h) {
         const sc = opt.scroller();
         if (sc) sc.scrollTop = sc.scrollHeight;
         requestAnimationFrame(() => input.focus({ preventScroll: true }));
+      },
+      // Новый разговор (панель ИИ): переписка с помощником уходит, снова «Чем помочь?».
+      // Ответ, который ещё думается, в новый разговор не попадёт.
+      reset() {
+        if (!opt.panel) return;
+        talk++;
+        log.textContent = '';
+        turns.length = 0;
+        lastBot = null;
+        lastDo = 0;
+        root.classList.remove('started', 'folded');
+        hero();
+        input.focus({ preventScroll: true });
       },
     };
   }

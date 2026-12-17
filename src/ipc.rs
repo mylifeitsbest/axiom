@@ -314,6 +314,8 @@ pub enum UiCmd {
     AiAsk {
         query: String,
     },
+    /// «Новый разговор» в шапке панели ИИ.
+    AiNew,
     AiPopOut,
     Overlay {
         open: bool,
@@ -1467,6 +1469,8 @@ pub enum ToUi<'a> {
         /// Открытое пространство: в полосе — только его вкладки.
         space: Option<u64>,
     },
+    /// Цвета страницы Google в панели ИИ: панель красится в них.
+    AiLook(&'a crate::ai_panel::composer::Look),
     /// Из меню вкладки создана группа: интерфейс открывает её меню, чтобы назвать её.
     GroupCreated {
         id: u64,
@@ -1778,6 +1782,7 @@ impl ToUi<'_> {
             | Self::Proxy(_)
             | Self::Translate(_)
             | Self::Permissions { .. }
+            | Self::AiLook(_)
             | Self::Answers { .. } => true,
             Self::PasswordState { global, .. } => *global,
             #[cfg(windows)]

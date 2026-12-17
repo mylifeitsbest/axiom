@@ -134,14 +134,16 @@ impl AiPanel {
                         move |url| pages::on_navigation(&url, &events)
                     })
                     // Ушла на другую страницу — её запросы разрешений больше не к месту.
+                    // Загрузилась — панель берёт её цвета (см. `composer::LOOK`).
                     .with_on_page_load_handler({
                         let events = events.clone();
                         move |event, _| {
-                            if matches!(event, wry::PageLoadEvent::Started) {
-                                let _ = events.send_event(UserEvent::PermissionPageLeft(
-                                    crate::tabs::permissions::AI,
-                                ));
-                            }
+                            let _ = events.send_event(match event {
+                                wry::PageLoadEvent::Started => {
+                                    UserEvent::PermissionPageLeft(crate::tabs::permissions::AI)
+                                }
+                                wry::PageLoadEvent::Finished => UserEvent::AiLookCheck,
+                            });
                         }
                     })
                     .with_new_window_req_handler({
@@ -218,6 +220,17 @@ impl AiPanel {
         crate::tabs::script::ask(webview, &composer::ask_js(text), move |raw| {
             reply(raw.trim() == composer::SENT)
         })
+    }
+
+    /// Цвета страницы панели (`composer::LOOK`): `reply` получает их, если они есть.
+    pub fn read_look(&self, reply: impl Fn(composer::Look) + Send + 'static) {
+        if let Some(webview) = &self.webview {
+            crate::tabs::script::ask(webview, composer::LOOK, move |raw| {
+                if let Some(look) = composer::look(&raw) {
+                    reply(look);
+                }
+            });
+        }
     }
 
     /// Новый разговор: панель забывает ответ и переписку. Спрятанная панель сразу

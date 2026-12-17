@@ -138,6 +138,8 @@ pub struct App {
     ai: AiPanel,
     /// Окно, в котором панель ИИ (она одна: открывают в другом окне — переезжает туда).
     ai_win: WinId,
+    /// Цвета страницы Google в панели ИИ: интерфейс нового окна получает их сразу.
+    ai_look: Option<crate::ai_panel::composer::Look>,
     /// Скрытый webview профиля вкладок: через него идут расширения, разрешения и
     /// история движка. Расширений нет — закрыт, чтобы не держать процесс движка
     /// (см. `App::drop_idle_extension_host`); понадобится — `App::extension_host`.
@@ -380,6 +382,7 @@ impl App {
             incognito_win: 0,
             ai,
             ai_win: FIRST_WIN,
+            ai_look: None,
             #[cfg(windows)]
             extension_host: Some(extension_host),
             #[cfg(windows)]
@@ -638,6 +641,18 @@ impl App {
                 self.ai_command(true, Some(&query))?;
                 self.push_state();
             }
+            UserEvent::AiLookCheck => {
+                let events = self.events.clone();
+                self.ai.read_look(move |look| {
+                    let _ = events.send_event(UserEvent::AiLook(look));
+                });
+            }
+            UserEvent::AiLook(look) => {
+                if self.ai_look.as_ref() != Some(&look) {
+                    self.send(&ToUi::AiLook(&look));
+                    self.ai_look = Some(look);
+                }
+            }
             UserEvent::Tick => self.on_tick(),
         }
         Ok(Flow::Continue)
@@ -664,6 +679,9 @@ impl App {
                 self.send(&ToUi::System {
                     status: system::status(),
                 });
+                if let Some(look) = &self.ai_look {
+                    self.send(&ToUi::AiLook(look));
+                }
                 self.push_state();
                 self.push_proxy();
                 // Интерфейс нового окна: идущую установку расширения не сбрасывает.
@@ -766,6 +784,10 @@ impl App {
                 self.ai_ask(query)?;
                 self.push_state();
                 self.show_permission_ask();
+            }
+            UiCmd::AiNew => {
+                self.ai.forget();
+                self.push_state();
             }
             UiCmd::AiPopOut => self.pop_out_ai(),
             UiCmd::Overlay { open } => self.set_overlay(open),
@@ -1035,6 +1057,14 @@ impl App {
                     if scheme_changed {
                         self.settings.colors.scheme = scheme;
                         self.apply_site_theme();
+                        // Страница Google в панели перекрашивается не сразу.
+                        if self.ai.webview.is_some() {
+                            let events = self.events.clone();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(std::time::Duration::from_millis(600));
+                                let _ = events.send_event(UserEvent::AiLookCheck);
+                            });
+                        }
                     }
                     // Ползунок цвета шлёт это каждый кадр: на диск — по таймеру и при выходе.
                     self.settings_dirty = true;

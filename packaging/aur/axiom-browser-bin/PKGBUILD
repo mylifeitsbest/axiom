@@ -4,7 +4,7 @@
 # После правки: makepkg --printsrcinfo > .SRCINFO (CI сверяет их).
 pkgname=axiom-browser-bin
 _pkgname=axiom-browser
-pkgver=0.8.2
+pkgver=0.8.3
 pkgrel=1
 pkgdesc='Lightweight Rust browser with DuckDuckGo and a Google AI Mode side panel (prebuilt binary)'
 arch=('x86_64')
@@ -20,7 +20,7 @@ conflicts=("$_pkgname")
 # Бинарник в архиве уже без отладочных символов.
 options=('!strip' '!debug')
 source=("$pkgname-$pkgver.tar.gz::$url/releases/download/v$pkgver/axiom-linux-x86_64.tar.gz")
-sha256sums=('233669315e21ebbd6b5c113f5ebe8fea7dffb9d8b4ea76d2f3cee22a0d9a94b3')
+sha256sums=('76f357032ffbf2a2598e38e67f959aa54fc63b59d52c155389318f0ba90e2eea')
 
 package() {
   cd axiom

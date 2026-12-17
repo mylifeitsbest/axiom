@@ -1343,7 +1343,8 @@
     sug: { input: (el) => updateSug(el), key: (e) => onOmniKey(e), hide: () => hideSug() },
     openSettings(section) { dl.close(); upd.close(); panels.open(section); },
     openHistory: () => openHistory(),
-    toggleHelper() { dl.close(); upd.close(); toggleHelper(); },
+    // Кнопка «Помощник»: панель ИИ со строкой помощника.
+    toggleHelper() { dl.close(); upd.close(); if (panelOpen()) closeAi(); else openChat(); },
     // «Часто посещаемые сайты» (Настройки → Раскладка): плитки из истории после закреплённых.
     frequent: () => B.newtab_frequent !== false,
     setFrequent(on) { B.newtab_frequent = !!on; saveSettings(true); panels.sync(); },
@@ -1844,11 +1845,11 @@
     hideSug();
     sugSrc.blur();
   }
-  function askAi(q) {
-    send({ cmd: 'ai', open: true, query: q });
-    if (sugSrc === inp) dropDraft();
+  function askAi(q, field = sugSrc) {
+    if (field === inp) dropDraft();
     hideSug();
-    sugSrc.blur();
+    field?.blur();
+    askChat(q);
   }
 
   function renderDs() {
@@ -1917,41 +1918,94 @@
   }
 
   // ---------- панель ИИ ----------
-  let aiTimer;
+  // Одна панель на оба ИИ: сверху строка помощника (ui/helper.js), под ней Google AI Mode —
+  // нативная панель Rust на месте #aiBody. Просьбу к браузеру выполняет помощник, вопрос
+  // уходит в Google (agentRoute в ui/agent.js). Кнопка «Помощник» открывает панель
+  // без Google (chatOnly): он грузится, только когда ему есть вопрос. В окне инкогнито
+  // панели нет, как и раньше: Rust отвечает на `ai` сообщением.
+  let aiTimer = 0;
   // Панель на экране: открыта или ещё уезжает после закрытия.
   let aiShown = false;
+  let chatOnly = false;
+  let chat = null;
+  const panelOpen = () => S.aiOpen || chatOnly;
+  // Вопрос Google AI Mode в этой же панели.
+  const askGoogle = (q) => send({ cmd: 'ai', open: true, query: q });
+  function chatView() {
+    if (!chat) chat = panels.helperPanel($('#aiChat'), { toGoogle: askGoogle });
+    return chat;
+  }
   function renderAi() {
-    $('#aiBtn').classList.toggle('on', S.aiOpen);
-    $('#aiBtn').title = S.aiOpen ? 'Закрыть AI Mode (Ctrl+K)' : 'AI Mode: спросить ИИ (Ctrl+K)';
-    if (S.aiOpen === aiShown) return;
-    aiShown = S.aiOpen;
+    if (S.aiOpen) chatOnly = false;
+    const open = panelOpen();
+    $('#aiBtn').classList.toggle('on', open);
+    $('#aiBtn').title = open ? 'Закрыть панель ИИ (Ctrl+K)' : 'ИИ: спросить или попросить сделать (Ctrl+K)';
+    const help = $('#ntHelp');
+    if (help) {
+      help.classList.toggle('on', open);
+      help.title = open ? 'Закрыть панель ИИ' : 'Помощник: скажите своими словами, что сделать';
+    }
+    // В Настройках Google спрятан (его прячет и Rust): вся панель — помощнику.
+    $('#ai').classList.toggle('g', S.aiOpen && !isSettings(activeTab()));
+    if (open === aiShown) { googleReady(); return; }
+    aiShown = open;
     clearTimeout(aiTimer);
+    aiTimer = 0;
     aiReady = false;
     $('#aiBody').classList.remove('ready');
     app.classList.remove('ai-closing');
-    if (!S.aiOpen && speed()) {
+    if (!open && speed()) {
       // Нативная панель уже спрятана (ai: null в layout); её место уезжает тем же
       // движением, что и выезжало, и только потом страница занимает освободившееся.
       app.classList.add('ai-closing');
       queueLayout();
-      aiTimer = setTimeout(() => { app.classList.remove('ai-open', 'ai-closing'); queueLayout(); }, ms(420));
+      aiTimer = setTimeout(() => { aiTimer = 0; app.classList.remove('ai-open', 'ai-closing'); queueLayout(); }, ms(420));
       return;
     }
-    app.classList.toggle('ai-open', S.aiOpen);
+    app.classList.toggle('ai-open', open);
+    if (open) chatView();
     queueLayout();
     // Нативная панель появляется, когда закончится анимация выезда.
-    // Скелетон под готовой панелью не виден: прячем, чтобы его анимация не перерисовывала окно каждый кадр.
-    if (S.aiOpen) aiTimer = setTimeout(() => { aiReady = true; $('#aiBody').classList.add('ready'); queueLayout(); }, ms(420));
+    if (open) aiTimer = setTimeout(() => { aiTimer = 0; googleReady(); }, ms(420));
+  }
+  // Google встаёт на место #aiBody, когда панель выехала и ему есть что показать.
+  // Скелетон под готовой панелью не виден: прячем, чтобы его анимация не перерисовывала окно каждый кадр.
+  function googleReady() {
+    const want = S.aiOpen && aiShown && !aiTimer && !isSettings(activeTab());
+    if (want === aiReady) return;
+    aiReady = want;
+    $('#aiBody').classList.toggle('ready', want);
+    queueLayout();
+  }
+  function closeAi() {
+    chatOnly = false;
+    if (S.aiOpen) send({ cmd: 'ai', open: false });
+    else renderAi();
+  }
+  // Панель со строкой помощника; Google в ней — как было.
+  function openChat() {
+    if (!panelOpen()) { chatOnly = true; renderAi(); }
+    chatView().opened();
+  }
+  // Просьба или вопрос из адресной строки, поиска новой вкладки или Ctrl+K.
+  function askChat(q) {
+    if (INCOGNITO) { askGoogle(q); return; }
+    const c = chatView();
+    if (!panelOpen()) { chatOnly = true; renderAi(); }
+    c.ask(q);
   }
   function toggleAi() {
-    if (S.aiOpen) { send({ cmd: 'ai', open: false }); return; }
+    if (panelOpen()) { closeAi(); return; }
     const field = document.activeElement;
-    let q = (field === inp && mode === 'url') || field === newtab.input ? field.value.trim() : '';
-    if (!q) { const u = parseUrl(activeTab()?.url || ''); if (isDdg(u)) q = searchQ(u) || ''; }
+    const typed = (field === inp && mode === 'url') || field === newtab.input ? field.value.trim() : '';
+    if (typed) { askAi(typed, field); return; }
+    // На странице поиска DuckDuckGo — её запрос.
+    const u = parseUrl(activeTab()?.url || '');
+    const q = isDdg(u) ? searchQ(u) || '' : '';
     send({ cmd: 'ai', open: true, query: q || null });
   }
   $('#aiBtn').addEventListener('click', toggleAi);
-  $('#aiClose').addEventListener('click', () => send({ cmd: 'ai', open: false }));
+  $('#aiClose').addEventListener('click', closeAi);
   $('#aiPop').addEventListener('click', () => send({ cmd: 'ai_pop_out' }));
 
   $('#aiResizer').addEventListener('pointerdown', (e) => {
@@ -2071,8 +2125,8 @@
     }
     if (e.key === 'Escape' && dl.isOpen()) { e.preventDefault(); dl.close(); return; }
     if (e.key === 'Escape' && upd.isOpen()) { e.preventDefault(); upd.close(); return; }
-    // Esc в панели помощника закрывает только её, а не открытые за ней Настройки.
-    if (e.key === 'Escape' && hpOpen && $('#hpp').contains(document.activeElement)) { e.preventDefault(); toggleHelper(false); return; }
+    // Esc в строке помощника закрывает панель ИИ, а не открытые рядом Настройки.
+    if (e.key === 'Escape' && panelOpen() && $('#aiChat').contains(document.activeElement)) { e.preventDefault(); closeAi(); return; }
     if (e.key === 'Escape' && panels.isOpen() && document.activeElement !== inp) { e.preventDefault(); panels.close(); }
   }, true);
   function hotkey(a) {
@@ -2098,32 +2152,6 @@
   }
   $('#extensionsBtn').addEventListener('click', () => openSettings('extensions'));
   $('#setBtn').addEventListener('click', () => { dl.close(); upd.close(); openSettings(); });
-
-  // ---------- помощник по настройкам: панель слева от страницы (ui/helper.js) ----------
-  // Как панель ИИ, только слева и без своего webview: чат — часть интерфейса,
-  // страница сужается (ResizeObserver на #content сообщит Rust новое место).
-  let hpOpen = false;
-  let hpTimer;
-  function toggleHelper(open = !hpOpen) {
-    if (open === hpOpen) return;
-    hpOpen = open;
-    clearTimeout(hpTimer);
-    app.classList.remove('hp-closing');
-    $('#ntHelp').classList.toggle('on', open);
-    $('#ntHelp').title = open ? 'Закрыть помощника' : 'Помощник: скажите своими словами, что сделать';
-    if (open) {
-      const chat = panels.helperPanel($('#hppBody'));
-      app.classList.add('hp-open');
-      chat.opened();
-      return;
-    }
-    if (document.activeElement && $('#hpp').contains(document.activeElement)) document.activeElement.blur();
-    if (!speed()) { app.classList.remove('hp-open'); return; }
-    app.classList.add('hp-closing');
-    hpTimer = setTimeout(() => app.classList.remove('hp-open', 'hp-closing'), ms(320));
-  }
-  $('#hppClose').addEventListener('click', () => toggleHelper(false));
-  $('#hppSet').addEventListener('click', () => openSettings());
 
   // ---------- настройки и приветствие (ui/settings.js) ----------
   const panels = createPanels({

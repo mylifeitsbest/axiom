@@ -507,8 +507,8 @@ function createNewtab(ax) {
   $('#newtab').append(histBtn);
 
   // ---------- помощник по настройкам ----------
-  // В левом углу, напротив «Истории»: его панель выезжает слева. Других кнопок у помощника
-  // нет — только эта и раздел в Настройках.
+  // В левом углу, напротив «Истории». Открывает панель ИИ со строкой помощника (её же
+  // открывают ✨ и Ctrl+K — уже вместе с Google AI Mode).
   const helpBtn = document.createElement('button');
   helpBtn.className = 'nt-help';
   helpBtn.id = 'ntHelp';

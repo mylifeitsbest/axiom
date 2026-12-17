@@ -1581,41 +1581,39 @@ button.trp-row .i{width:15px;height:15px;color:var(--t2)}
 .hp-flash{animation:hpFlash 2.4s var(--e)}
 @keyframes hpFlash{0%,40%{background:color-mix(in oklab,var(--acc) 16%,transparent);box-shadow:0 0 0 8px color-mix(in oklab,var(--acc) 16%,transparent);border-radius:8px}}
 
-/* Панель помощника слева от страницы: кнопка-«чат» на панели браузера. */
-.app{--hp-w:340px}
-.hpp{display:none;flex-direction:column;width:min(var(--hp-w),42vw);flex:none;margin-right:var(--gap);background:var(--s1);border-radius:var(--r);overflow:hidden;min-height:0}
-/* Без fill-mode: законченная анимация не должна висеть на панели — с ней круговой
-   переход смены темы и раскладки (view transition) иногда ронял процесс интерфейса. */
-.app.hp-open .hpp{display:flex;animation:slideL var(--d3) var(--e)}
-.app.hp-closing .hpp{animation:slideLOut var(--d2) var(--e) both;pointer-events:none}
-@keyframes slideL{from{opacity:0;transform:translateX(-18px)}}
-@keyframes slideLOut{to{opacity:0;transform:translateX(-18px)}}
-.hpp-head{display:flex;align-items:center;gap:7px;height:36px;padding:0 6px 0 12px;color:var(--t2);flex:none}
-.hpp-title{display:flex;align-items:center;gap:7px;color:var(--t1)}
-.hpp-title .i{color:var(--acc)}
-.hpp-body{flex:1;min-height:0;overflow:auto;padding:0 12px;display:flex;flex-direction:column}
-.hpp-body::-webkit-scrollbar{width:8px}
-.hpp-body::-webkit-scrollbar-thumb{background:var(--s3);border-radius:4px;border:2px solid var(--s1)}
-.hpp .hp{flex:1}
-.hpp .hp-log{gap:12px;padding-top:2px}
-.hpp .hp-b{max-width:92%;padding:9px 12px}
-.hpp .hp-ask{padding:8px 0 12px}
-.hpp .hp-ask input[type=text]{flex:1;min-width:0;height:40px;border:0;border-radius:20px;padding:0 16px;background:var(--bg);outline:0;box-shadow:inset 0 0 0 1px var(--line);user-select:text;transition:box-shadow var(--d1)}
-.hpp .hp-ask input[type=text]:focus{box-shadow:inset 0 0 0 2px var(--acc)}
-.hpp .hp-go{width:40px;height:40px}
-.hpp .card{padding:2px 14px}
-.hpp .srow{gap:12px;min-height:54px}
-.hpp .srow.col{gap:10px}
-.hpp .sl b{font-size:var(--fs)}
-.hpp select{height:34px;min-width:0;max-width:150px;background:var(--bg);border:0;border-radius:calc(var(--r)*.75);padding:0 8px;outline:0;box-shadow:inset 0 0 0 1px var(--line)}
-.hpp input[type=text]:not(.hp-in){height:34px;min-width:0;background:var(--bg);border:0;border-radius:calc(var(--r)*.75);padding:0 10px;outline:0;box-shadow:inset 0 0 0 1px var(--line)}
-.hpp .seg button{padding:0 10px}
-.hpp .lcards,.hpp .presets{grid-template-columns:repeat(2,1fr);gap:8px}
-.hpp .hp-secs{grid-template-columns:1fr}
-.hpp .krow{gap:10px}
-/* Лист настроек при открытой панели — справа от неё, а не поверх. */
-.app.hp-open:not(.hp-closing) .sheet{left:calc(var(--gap)*2 + min(var(--hp-w),42vw))}
-.app.hp-open:not(.hp-closing)[data-layout=side] .sheet{left:calc(var(--gap)*2 + var(--side-at) + var(--side-m) + min(var(--hp-w),42vw))}
+/* Строка помощника в панели ИИ: над Google AI Mode — разговор с помощником и поле,
+   не выше половины панели; без Google (кнопка «Помощник», окно инкогнито, Настройки) —
+   вся панель, как чат. Приветствие с примерами — только без Google. */
+.ai-chat{flex:1;min-height:0;display:flex;flex-direction:column;padding:0 10px}
+.ai.g .ai-chat{flex:0 1 auto;max-height:45%}
+.ai-body{display:none}
+.ai.g .ai-body{display:block}
+.ai-chat .hp{min-height:0}
+.ai.g .ai-chat .hp,.ai.g .ai-chat .hp-log{flex:0 1 auto}
+.ai.g .ai-chat .hp-m.hello{display:none}
+.ai-chat .hp-log{overflow:auto;min-height:0;gap:12px;padding:2px 2px 6px}
+.ai.g .ai-chat .hp-log{padding:0 2px}
+.ai.g .ai-chat .hp-log>.hp-m:not(.hello){margin-top:6px}
+.ai-chat .hp-log::-webkit-scrollbar{width:8px}
+.ai-chat .hp-log::-webkit-scrollbar-thumb{background:var(--s3);border-radius:4px;border:2px solid var(--s1)}
+.ai-chat .hp-b{max-width:92%;padding:9px 12px}
+.ai-chat .hp-ask{position:static;padding:6px 0 10px}
+.ai-chat .hp-ask input[type=text]{flex:1;min-width:0;height:40px;border:0;border-radius:20px;padding:0 16px;background:var(--bg);outline:0;box-shadow:inset 0 0 0 1px var(--line);user-select:text;transition:box-shadow var(--d1)}
+.ai-chat .hp-ask input[type=text]:focus{box-shadow:inset 0 0 0 2px var(--acc)}
+.ai-chat .hp-go{width:40px;height:40px}
+.ai-chat .card{padding:2px 14px}
+.ai-chat .srow{gap:12px;min-height:54px}
+.ai-chat .srow.col{gap:10px}
+.ai-chat .sl b{font-size:var(--fs)}
+.ai-chat select{height:34px;min-width:0;max-width:150px;background:var(--bg);border:0;border-radius:calc(var(--r)*.75);padding:0 8px;outline:0;box-shadow:inset 0 0 0 1px var(--line)}
+.ai-chat input[type=text]:not(.hp-in){height:34px;min-width:0;background:var(--bg);border:0;border-radius:calc(var(--r)*.75);padding:0 10px;outline:0;box-shadow:inset 0 0 0 1px var(--line)}
+.ai-chat .seg button{padding:0 10px}
+.ai-chat .lcards,.ai-chat .presets{grid-template-columns:repeat(2,1fr);gap:8px}
+.ai-chat .hp-secs{grid-template-columns:1fr}
+.ai-chat .krow{gap:10px}
+/* Лист настроек при открытой панели — слева от неё, а не поверх: ответ помощника
+   и строка, к которой он ведёт, видны рядом. */
+.app.ai-open:not(.ai-closing) .sheet{right:calc(var(--gap) + min(var(--ai-w),65vw) + max(var(--gap),6px))}
 
 /* ---------- разделённый вид (src/tabs/split.rs) ----------
    Две вкладки рядом: область страницы делится на две половины с промежутком 8 px

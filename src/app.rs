@@ -141,16 +141,10 @@ pub struct App {
     /// Цвета страницы Google в панели ИИ: интерфейс нового окна получает их сразу.
     ai_look: Option<crate::ai_panel::composer::Look>,
     /// Скрытый webview профиля вкладок: через него идут расширения, разрешения и
-    /// история движка. Расширений нет — закрыт, чтобы не держать процесс движка
-    /// (см. `App::drop_idle_extension_host`); понадобится — `App::extension_host`.
+    /// история движка. Живёт всё время работы: закрытие его через минуту без
+    /// расширений (0.8.2) совпало с падениями движка 0xc00000fd по кругу (#172).
     #[cfg(windows)]
     extension_host: Option<WebView>,
-    /// Последний прочитанный список расширений пуст.
-    #[cfg(windows)]
-    extensions_none: bool,
-    /// Когда служебный webview расширений был нужен последний раз.
-    #[cfg(windows)]
-    extension_host_used: Instant,
     #[cfg(windows)]
     extensions_busy: bool,
     #[cfg(windows)]
@@ -385,10 +379,6 @@ impl App {
             ai_look: None,
             #[cfg(windows)]
             extension_host: Some(extension_host),
-            #[cfg(windows)]
-            extensions_none: false,
-            #[cfg(windows)]
-            extension_host_used: Instant::now(),
             #[cfg(windows)]
             extensions_busy: false,
             #[cfg(windows)]
@@ -3002,8 +2992,6 @@ impl App {
         self.limit_live_tabs();
         self.prune_permission_asks();
         self.passwords_tick();
-        #[cfg(windows)]
-        self.drop_idle_extension_host();
         // Скачивание из панели ИИ прервалось бы вместе с её webview.
         if !self.downloads.busy_untracked() {
             self.ai.sleep_if_idle(idle);

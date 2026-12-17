@@ -35,7 +35,13 @@
 //! «идёт», насчитал столько, сколько успел, и отменить его нельзя
 //! (`0x8007139F`) — а файл тем временем докачивается. Поэтому, пока идут загрузки,
 //! раз в [`POLL_EVERY`] сверяем их с файлами (`poll`): WebView2 пишет прямо
-//! в итоговый файл и держит его открытым, пока качает.
+//! в файл, который ему назначили, и держит его открытым, пока качает.
+//!
+//! Назначаем ему, как Chrome, временное имя `имя.crdownload` ([`in_progress`]):
+//! WebView2 сам временного файла не заводит и пишет сразу под настоящим именем,
+//! и недокачанный файл лежал в «Загрузках» как готовый — с иконкой, его можно было
+//! запустить, а Axiom тем временем честно писал «скачивается». Настоящее имя файл
+//! получает, когда скачан целиком (`settle`).
 
 use std::{
     cell::{Cell, RefCell},
@@ -119,7 +125,13 @@ struct Tracked {
     /// если отпустить их раньше, WebView2 перестаёт сообщать о её завершении.
     operations: Vec<ICoreWebView2DownloadOperation>,
     url: String,
+    /// Где файл окажется, когда скачается.
     path: PathBuf,
+    /// Куда движок пишет, пока качает (`имя.crdownload`); `None` — прямо в `path`.
+    partial: Option<PathBuf>,
+    /// Файл скачан, но переименовать его не дали (держит антивирус): с какого
+    /// момента пробуем снова (см. [`settle`]).
+    finishing: Option<Instant>,
     /// Проверка типа файла ждёт решения пользователя.
     pending: Option<Pending>,
     /// Пользователь разрешил сохранить: повторные попытки уже не спрашиваем.
@@ -132,6 +144,49 @@ impl Tracked {
     fn current(&self) -> Option<&ICoreWebView2DownloadOperation> {
         self.operations.last()
     }
+
+    /// Файл, в который сейчас пишет движок.
+    fn file(&self) -> &Path {
+        self.partial.as_deref().unwrap_or(&self.path)
+    }
+}
+
+/// Расширение недокачанного файла — как у Chrome: его знают и проводник, и люди.
+const PARTIAL: &str = "crdownload";
+
+/// `setup.exe` → `setup.exe.crdownload`: под этим именем файл лежит, пока качается.
+pub fn in_progress(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".");
+    name.push(PARTIAL);
+    PathBuf::from(name)
+}
+
+/// Временное имя для файла `path`, если с ним путь не станет слишком длинным
+/// (имя файла — не длиннее 255 знаков, весь путь — короче 260): иначе движок
+/// не создал бы файл, и пусть лучше качает под настоящим именем.
+fn partial_for(path: &Path) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStrExt;
+    let partial = in_progress(path);
+    let len = |s: &std::ffi::OsStr| s.encode_wide().count();
+    let fits = partial.file_name().is_some_and(|n| len(n) <= 255) && len(partial.as_os_str()) < 260;
+    fits.then_some(partial)
+}
+
+/// Имя занято: есть такой файл, его недокачанная копия или его уже качает
+/// другая загрузка.
+fn taken(path: &Path) -> bool {
+    path.exists()
+        || in_progress(path).exists()
+        || TRACKED.with(|t| t.borrow().values().any(|d| same_file(&d.path, path)))
+}
+
+/// Скачанный файл получает настоящее имя. Занял его за это время кто-то
+/// другой — с номером: `rename` молча заменил бы чужой файл.
+fn finish_file(partial: &Path, path: &Path) -> std::io::Result<PathBuf> {
+    let path = super::unique_by(path, |p| p.exists());
+    std::fs::rename(partial, &path)?;
+    Ok(path)
 }
 
 thread_local! {
@@ -292,27 +347,37 @@ unsafe fn on_starting(
         // Путь предлагает движок: файл кладём только в «Загрузки», от пути — имя.
         if let Some(inside) = into_downloads(&path) {
             path = inside;
-            args.SetResultFilePath(&HSTRING::from(path.as_os_str()))?;
         }
+        // Новая попытка той же загрузки пишет туда же, куда прежняя. Тот же файл,
+        // скачанный ещё раз, пока идёт первый, движок назовёт настоящим именем
+        // первого — оно на диске ещё свободно, — и это отдельная загрузка.
         let resumed = TRACKED.with(|t| {
             t.borrow()
                 .iter()
-                .find(|(_, d)| d.url == url && d.path == path)
-                .map(|(&id, _)| id)
+                .find(|(_, d)| d.url == url && d.file() == path)
+                .map(|(&id, d)| (id, d.path.clone(), d.partial.clone()))
         });
-        // WebView2 перезаписал бы файл с тем же именем — добавляем номер.
-        if resumed.is_none() && path.exists() {
-            path = unique_path(&path);
-            args.SetResultFilePath(&HSTRING::from(path.as_os_str()))?;
-        }
-        // Окно загрузок Edge не показываем: у нас своя панель. Без события проверки
-        // спросить о файле опасного типа нечем — пусть спросит Edge.
-        if can_ask || !(is_risky(&path) || is_quiet(&path)) {
+        // Без события проверки о файле опасного типа спросит Edge (см. ниже), а он
+        // судит по расширению — такой файл качается под настоящим именем.
+        let edge_asks = !can_ask && (is_risky(&path) || is_quiet(&path));
+        let fresh = resumed.is_none();
+        let (id, path, partial) = match resumed {
+            Some(attempt) => attempt,
+            None => {
+                // WebView2 перезаписал бы файл с тем же именем — добавляем номер.
+                let path = super::unique_by(&path, taken);
+                let partial = if edge_asks { None } else { partial_for(&path) };
+                (next_id(), path, partial)
+            }
+        };
+        let file = partial.as_deref().unwrap_or(&path);
+        args.SetResultFilePath(&HSTRING::from(file.as_os_str()))?;
+        // Окно загрузок Edge не показываем: у нас своя панель.
+        if !edge_asks {
             args.SetHandled(true)?;
         }
 
-        let id = resumed.unwrap_or_else(next_id);
-        if resumed.is_none() {
+        if fresh {
             let (_, total) = bytes(&operation)?;
             let _ = events.send_event(UserEvent::Download(DownloadEvent::Started {
                 id,
@@ -370,6 +435,8 @@ unsafe fn on_starting(
                     operations: Vec::new(),
                     url,
                     path,
+                    partial,
+                    finishing: None,
                     pending: None,
                     kept: false,
                     discarded: false,
@@ -394,11 +461,53 @@ fn ended(
     unsafe { operation.ResultFilePath(&mut raw)? };
     let path = PathBuf::from(take_pwstr(raw));
     let (received, _) = bytes(operation)?;
-    Ok(Some(settle(id, outcome, path, received)))
+    Ok(settle(id, outcome, path, received))
 }
 
-/// Загрузка кончилась: больше не следим за ней и сообщаем, чем.
-fn settle(id: DownloadId, mut outcome: Outcome, path: PathBuf, received: u64) -> DownloadEvent {
+/// Сколько пробовать дать скачанному файлу настоящее имя (см. [`settle`]).
+const FINISH_WAIT: Duration = Duration::from_secs(10);
+
+/// Загрузка кончилась: скачанный файл получает настоящее имя, за загрузкой
+/// больше не следим и сообщаем, чем она кончилась. `file` — куда писал движок.
+/// `None` — файл скачан, но переименовать его пока не дают (только что закрытый
+/// файл проверяет антивирус): попробуем снова на следующей сверке (`poll`).
+fn settle(
+    id: DownloadId,
+    mut outcome: Outcome,
+    file: PathBuf,
+    received: u64,
+) -> Option<DownloadEvent> {
+    let mut path = file;
+    let names = TRACKED.with(|t| {
+        let tracked = t.borrow();
+        let d = tracked.get(&id)?;
+        Some((d.path.clone(), d.partial.clone()?))
+    });
+    if let Some((target, partial)) = names
+        && same_file(&path, &partial)
+    {
+        if outcome != Outcome::Done {
+            // В списке — настоящее имя; недокачанный файл, если остался, так и
+            // лежит под временным, как у Chrome.
+            path = target;
+        } else {
+            match finish_file(&partial, &target) {
+                Ok(done) => path = done,
+                Err(err) => {
+                    let since = TRACKED.with(|t| {
+                        let mut tracked = t.borrow_mut();
+                        let d = tracked.get_mut(&id)?;
+                        Some(*d.finishing.get_or_insert_with(Instant::now))
+                    });
+                    if since.is_some_and(|s| s.elapsed() < FINISH_WAIT) {
+                        return None;
+                    }
+                    // Файл скачан целиком: готов, пусть и под временным именем.
+                    eprintln!("загрузка {}: не переименовать: {err}", partial.display());
+                }
+            }
+        }
+    }
     let tracked = TRACKED.with(|t| t.borrow_mut().remove(&id));
     let kept = tracked.as_ref().is_some_and(|d| d.kept);
     if tracked.is_some_and(|d| d.discarded) && outcome != Outcome::Done {
@@ -406,21 +515,23 @@ fn settle(id: DownloadId, mut outcome: Outcome, path: PathBuf, received: u64) ->
     }
     // Безобидное имя, а внутри программа: спрашиваем, как о `.exe`.
     // О файлах опасного типа уже спросили (или спросил Edge).
-    if outcome == Outcome::Done && !kept && !is_risky(&path) && super::program_inside(&path) {
-        DownloadEvent::Disguised {
-            id,
-            path,
-            received,
-            program: true,
-        }
-    } else {
-        DownloadEvent::Finished {
-            id,
-            outcome,
-            path: Some(path),
-            received: Some(received),
-        }
-    }
+    Some(
+        if outcome == Outcome::Done && !kept && !is_risky(&path) && super::program_inside(&path) {
+            DownloadEvent::Disguised {
+                id,
+                path,
+                received,
+                program: true,
+            }
+        } else {
+            DownloadEvent::Finished {
+                id,
+                outcome,
+                path: Some(path),
+                received: Some(received),
+            }
+        },
+    )
 }
 
 /// Как часто сверять идущие загрузки с их файлами (см. [`poll`]).
@@ -459,7 +570,7 @@ pub fn poll() -> Vec<DownloadEvent> {
             .iter()
             // Файл опасного типа ждёт решения человека: тут сверять нечего.
             .filter(|(_, d)| d.pending.is_none())
-            .filter_map(|(&id, d)| Some((id, d.current()?.clone(), d.path.clone())))
+            .filter_map(|(&id, d)| Some((id, d.current()?.clone(), d.file().to_path_buf())))
             .collect()
     });
     let mut events = Vec::new();
@@ -481,7 +592,7 @@ pub fn poll() -> Vec<DownloadEvent> {
                 received: disk,
                 total,
             }),
-            Orphan::Done(disk) => events.push(settle(id, Outcome::Done, path, disk)),
+            Orphan::Done(disk) => events.extend(settle(id, Outcome::Done, path, disk)),
         }
     }
     if TRACKED.with(|t| t.borrow().is_empty()) {
@@ -546,26 +657,30 @@ unsafe fn on_check(
         let mut raw = PWSTR::null();
         args.FilePath(&mut raw)?;
         let path = PathBuf::from(take_pwstr(raw));
-        // Данные из списка Chromium: Edge без жеста придержал бы их, а спрашивать незачем.
-        if is_quiet(&path) {
-            return args.SetSuppressDefaultPolicy(true);
-        }
-        // Остальные типы Edge пропускает сам, не задерживая загрузку.
-        if !is_risky(&path) {
-            return Ok(());
-        }
-        // Загрузку узнаём только по пути: адреса самой загрузки в этом событии нет,
-        // а `DocumentOriginUri` — адрес страницы, с адресом загрузки он не совпадёт.
+        // Загрузку узнаём только по пути, куда пишет движок: адреса самой загрузки
+        // в этом событии нет, а `DocumentOriginUri` — адрес страницы, с адресом
+        // загрузки он не совпадёт.
         let found = TRACKED.with(|t| {
             let tracked = t.borrow();
             tracked
                 .iter()
-                .find(|(_, d)| d.path == path)
-                .or_else(|| tracked.iter().find(|(_, d)| same_file(&d.path, &path)))
-                .map(|(&id, d)| (id, d.kept))
+                .find(|(_, d)| d.file() == path)
+                .or_else(|| tracked.iter().find(|(_, d)| same_file(d.file(), &path)))
+                .map(|(&id, d)| (id, d.kept, d.path.clone()))
         });
+        // Тип — по настоящему имени: пока файл качается, он `….crdownload`, и Edge
+        // по такому имени ничего не заподозрит — спрашиваем сами.
+        let real = found.as_ref().map_or(&path, |(_, _, real)| real);
+        // Данные из списка Chromium: Edge без жеста придержал бы их, а спрашивать незачем.
+        if is_quiet(real) {
+            return args.SetSuppressDefaultPolicy(true);
+        }
+        // Остальные типы Edge пропускает сам, не задерживая загрузку.
+        if !is_risky(real) {
+            return Ok(());
+        }
         // Не загрузка из нашего списка — решает Edge.
-        let Some((id, kept)) = found else {
+        let Some((id, kept, _)) = found else {
             return Ok(());
         };
         if kept {
@@ -805,6 +920,38 @@ mod tests {
         assert!(!released(&path));
         drop(writer);
         assert!(released(&path));
+        std::fs::remove_dir_all(&dir)
+    }
+
+    #[test]
+    fn partial_names() {
+        let file = Path::new(r"C:\Users\me\Downloads\setup.exe");
+        let partial = Path::new(r"C:\Users\me\Downloads\setup.exe.crdownload");
+        assert_eq!(in_progress(file), partial);
+        assert_eq!(partial_for(file).as_deref(), Some(partial));
+        // С «.crdownload» имя вышло бы за 255 знаков или путь — за 260:
+        // такой файл качается под настоящим именем.
+        let long = format!(r"C:\dl\{}.zip", "я".repeat(245));
+        assert_eq!(partial_for(Path::new(&long)), None);
+        let deep = format!(r"C:\{}\file.zip", "d".repeat(240));
+        assert_eq!(partial_for(Path::new(&deep)), None);
+    }
+
+    #[test]
+    fn finished_file_gets_its_name() -> std::io::Result<()> {
+        let dir = std::env::temp_dir().join(format!("axiom-dl-finish-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let target = dir.join("setup.exe");
+        let partial = in_progress(&target);
+        std::fs::write(&partial, b"first")?;
+        // Недокачанная копия занимает имя: вторая загрузка того же файла — с номером.
+        assert!(taken(&target));
+        assert_eq!(finish_file(&partial, &target)?, target);
+        assert!(!partial.exists());
+        // Имя заняли, пока файл качался: чужой файл не заменяем.
+        std::fs::write(&partial, b"second")?;
+        assert_eq!(finish_file(&partial, &target)?, dir.join("setup (1).exe"));
+        assert_eq!(std::fs::read(&target)?, b"first");
         std::fs::remove_dir_all(&dir)
     }
 

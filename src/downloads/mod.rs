@@ -684,7 +684,12 @@ pub fn confirmed(path: &Path) -> Option<PathBuf> {
 
 /// `файл.zip` → `файл (1).zip`, если такой файл уже есть.
 pub fn unique_path(path: &Path) -> PathBuf {
-    if !path.exists() {
+    unique_by(path, Path::exists)
+}
+
+/// `файл.zip` → `файл (1).zip`, если имя занято (`taken`).
+pub fn unique_by(path: &Path, taken: impl Fn(&Path) -> bool) -> PathBuf {
+    if !taken(path) {
         return path.to_path_buf();
     }
     let dir = path.parent().unwrap_or_else(|| Path::new(""));
@@ -698,7 +703,7 @@ pub fn unique_path(path: &Path) -> PathBuf {
         .unwrap_or_default();
     (1..10_000)
         .map(|n| dir.join(format!("{stem} ({n}){ext}")))
-        .find(|p| !p.exists())
+        .find(|p| !taken(p))
         .unwrap_or_else(|| path.to_path_buf())
 }
 
@@ -753,6 +758,13 @@ pub fn reveal(path: &Path) -> Result<()> {
     let command = {
         use std::os::windows::process::CommandExt;
         let mut c = Command::new("explorer.exe");
+        // Файл ещё качается и лежит под временным именем.
+        let partial = self::webview2::in_progress(path);
+        let path = if !path.exists() && partial.exists() {
+            &partial
+        } else {
+            path
+        };
         if path.exists() {
             // Explorer ждёт кавычки после запятой; в путях Windows кавычек не бывает.
             let mut arg = OsString::from("/select,\"");
@@ -1256,5 +1268,11 @@ mod tests {
         let _ = std::fs::write(&file, b"x");
         assert_eq!(unique_path(&file), dir.join("report (1).pdf"));
         let _ = std::fs::remove_dir_all(&dir);
+        // Занятым имя считает вызывающий: например, его уже качает другая загрузка.
+        let first = dir.join("report (1).pdf");
+        assert_eq!(
+            unique_by(&file, |p| p == file || p == first),
+            dir.join("report (2).pdf")
+        );
     }
 }

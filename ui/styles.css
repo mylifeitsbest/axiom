@@ -1581,26 +1581,66 @@ button.trp-row .i{width:15px;height:15px;color:var(--t2)}
 .hp-flash{animation:hpFlash 2.4s var(--e)}
 @keyframes hpFlash{0%,40%{background:color-mix(in oklab,var(--acc) 16%,transparent);box-shadow:0 0 0 8px color-mix(in oklab,var(--acc) 16%,transparent);border-radius:8px}}
 
-/* Строка помощника в панели ИИ: над Google AI Mode — разговор с помощником и поле,
-   не выше половины панели; без Google (кнопка «Помощник», окно инкогнито, Настройки) —
-   вся панель, как чат. Приветствие с примерами — только без Google. */
+/* Строка помощника в панели ИИ: над Google AI Mode — разговор с помощником и строка,
+   не выше половины панели; без Google (кнопка «Помощник», Настройки) — вся панель, как чат.
+   Пустой экран с подсказками — только без Google. */
 .ai-chat{flex:1;min-height:0;display:flex;flex-direction:column;padding:0 10px}
-.ai.g .ai-chat{flex:0 1 auto;max-height:45%}
+.ai.g .ai-chat{flex:0 1 auto;max-height:40%}
 .ai-body{display:none}
-.ai.g .ai-body{display:block}
+.ai.g .ai-body{display:block;box-shadow:0 0 0 1px var(--line)}
 .ai-chat .hp{min-height:0}
 .ai.g .ai-chat .hp,.ai.g .ai-chat .hp-log{flex:0 1 auto}
-.ai.g .ai-chat .hp-m.hello{display:none}
-.ai-chat .hp-log{overflow:auto;min-height:0;gap:12px;padding:2px 2px 6px}
+.ai.g .ai-chat .hello{display:none}
+.ai-chat .hp-log{overflow:auto;min-height:0;gap:14px;padding:4px 2px 10px}
 .ai.g .ai-chat .hp-log{padding:0 2px}
-.ai.g .ai-chat .hp-log>.hp-m:not(.hello){margin-top:6px}
+.ai.g .ai-chat .hp-log>.hp-m{margin-top:8px}
 .ai-chat .hp-log::-webkit-scrollbar{width:8px}
 .ai-chat .hp-log::-webkit-scrollbar-thumb{background:var(--s3);border-radius:4px;border:2px solid var(--s1)}
-.ai-chat .hp-b{max-width:92%;padding:9px 12px}
-.ai-chat .hp-ask{position:static;padding:6px 0 10px}
-.ai-chat .hp-ask input[type=text]{flex:1;min-width:0;height:40px;border:0;border-radius:20px;padding:0 16px;background:var(--bg);outline:0;box-shadow:inset 0 0 0 1px var(--line);user-select:text;transition:box-shadow var(--d1)}
-.ai-chat .hp-ask input[type=text]:focus{box-shadow:inset 0 0 0 2px var(--acc)}
-.ai-chat .hp-go{width:40px;height:40px}
+/* Пустой экран: значок, вопрос, подсказки карточками. */
+.hp-hero{display:flex;flex-direction:column;align-items:center;gap:6px;margin:auto 0;padding:16px 4px 8px;text-align:center}
+.hp.started .hp-hero{display:none}
+/* Разговор прижат к строке, как в мессенджере. */
+.ai-chat .hp.started .hp-hero+.hp-m{margin-top:auto}
+.hp-hero-ic{display:grid;place-items:center;width:46px;height:46px;margin-bottom:6px;border-radius:15px;color:var(--acc);background:color-mix(in oklab,var(--acc) 15%,transparent);box-shadow:inset 0 0 0 1px color-mix(in oklab,var(--acc) 24%,transparent)}
+.hp-hero-ic .i{width:22px;height:22px}
+.hp-hero>b{font-size:calc(var(--fs) + 5px);font-weight:600;letter-spacing:-.01em;color:var(--t1)}
+.hp-hero>p{max-width:300px;margin:0 0 12px;color:var(--t2);line-height:1.45}
+.hp-sugg{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;width:100%}
+.hp-sug{display:flex;align-items:center;gap:10px;min-height:44px;padding:8px 12px;border-radius:12px;text-align:left;line-height:1.3;color:var(--t1);background:color-mix(in oklab,var(--bg) 55%,var(--s1));box-shadow:inset 0 0 0 1px var(--line);transition:background-color var(--d1),box-shadow var(--d1),transform var(--d1) var(--e)}
+.hp-sug .i{flex:none;width:16px;height:16px;color:var(--acc)}
+.hp-sug:hover{background:var(--s2);box-shadow:inset 0 0 0 1px color-mix(in oklab,var(--acc) 30%,transparent)}
+.hp-sug:active{transform:scale(.98)}
+.hp-hero>small{max-width:300px;margin-top:12px;color:var(--t3);font-size:11.5px;line-height:1.4}
+/* Разговор: свой текст — пузырь акцента справа, ответ помощника — текст со значком ИИ. */
+.ai-chat .hp-m.me .hp-b{max-width:85%;padding:8px 13px;border-radius:16px 16px 5px 16px}
+.ai-chat .hp-m.bot{position:relative;padding-left:32px}
+.hp-av{position:absolute;left:0;top:0;display:grid;place-items:center;width:24px;height:24px;border-radius:8px;color:var(--acc);background:color-mix(in oklab,var(--acc) 15%,transparent)}
+.hp-av .i{width:14px;height:14px}
+.ai-chat .hp-m.bot .hp-b{max-width:100%;padding:3px 0 0;border-radius:0;background:none;color:var(--t1)}
+.ai-chat .hp-m.bot .hp-typing{padding:10px 0 0}
+.ai-chat .hp-undo{display:flex;width:max-content;align-items:center;gap:6px;margin-top:8px;height:28px!important;padding:0 12px!important;border-radius:99px;background:var(--s2);color:var(--t1);font-size:12px}
+.ai-chat .hp-undo .i{width:14px;height:14px}
+/* Строка: одна капсула, кнопка внутри; фокус — акцентом, пока помощник думает — свечение бежит по краю. */
+.ai-chat .hp-ask{position:relative;gap:6px;margin:2px 0 10px;padding:4px 4px 4px 16px;border-radius:24px;background:var(--bg);box-shadow:inset 0 0 0 1px var(--line);transition:box-shadow var(--d1)}
+.ai-chat .hp-ask:focus-within{box-shadow:inset 0 0 0 1.5px var(--acc),0 0 0 4px color-mix(in oklab,var(--acc) 15%,transparent)}
+.ai-chat .hp-ask input[type=text]{flex:1;min-width:0;height:36px;padding:0;border:0;border-radius:0;background:none;outline:0;box-shadow:none;user-select:text}
+.ai-chat .hp-go{width:36px;height:36px}
+.ai-chat .hp-go .i{width:16px;height:16px}
+.ai-chat .hp.busy .hp-ask::before{content:"";position:absolute;inset:0;padding:1.5px;border-radius:inherit;pointer-events:none;
+  background:linear-gradient(90deg,transparent 35%,var(--acc) 50%,transparent 65%) 0 0/300% 100%;
+  -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude;
+  animation:hpShine calc(1.2s*var(--k)) linear infinite}
+@keyframes hpShine{from{background-position:100% 0}to{background-position:0 0}}
+/* Вопрос ушёл в Google — разговор с помощником свёрнут в кнопку над строкой. */
+.hp-more{display:none}
+.ai.g .ai-chat .hp.folded .hp-log{display:none}
+.ai.g .ai-chat .hp.folded.started .hp-more{display:flex;align-items:center;gap:6px;align-self:flex-start;height:26px;margin:8px 0 2px;padding:0 11px;border-radius:99px;color:var(--t2);font-size:12px;background:var(--s2);transition:background-color var(--d1),color var(--d1)}
+.hp-more:hover{color:var(--t1);background:var(--s3)}
+.hp-more .i{width:14px;height:14px}
+/* Над ответом Google — его подпись и «открыть во вкладке». */
+.ai-src{display:none;align-items:center;gap:6px;height:26px;padding:0 4px 0 14px;flex:none;color:var(--t3);font-size:11.5px}
+.ai-src span{flex:1}
+.ai.g .ai-src{display:flex}
 .ai-chat .card{padding:2px 14px}
 .ai-chat .srow{gap:12px;min-height:54px}
 .ai-chat .srow.col{gap:10px}

@@ -179,7 +179,8 @@ function createAgent(ax, api) {
       case 'ai': {
         const q = String(a.q || '').trim().slice(0, 2000);
         if (!q || ax.incognito) return null;
-        ax.send({ cmd: 'ai', open: true, query: q });
+        if (ax.askGoogle) ax.askGoogle(q);
+        else ax.send({ cmd: 'ai', open: true, query: q });
         return { note: note('Спрашиваю Google AI Mode.') };
       }
       case 'find': {

@@ -44,6 +44,25 @@ impl App {
         self.ai_step(step)
     }
 
+    /// Вопрос из строки панели ИИ. В панели этого окна идёт разговор — вопрос
+    /// дописывается в него (поле Google спрятано, см. `ai_panel::composer`), и Google
+    /// помнит, о чём говорили. Разговора нет или поля на странице нет — новый разговор.
+    pub(super) fn ai_ask(&mut self, query: String) -> Result<()> {
+        if self.ai.open && self.ai_win == self.cur {
+            let events = self.events.clone();
+            let q = query.clone();
+            let sent = self.ai.ask(&query, move |ok| {
+                if !ok {
+                    let _ = events.send_event(UserEvent::AiAskNew(q.clone()));
+                }
+            });
+            if sent {
+                return Ok(());
+            }
+        }
+        self.ai_command(true, Some(&query))
+    }
+
     /// Панель не пустила к себе `url` — страницу не из AI Mode. Если человек сам
     /// по ней щёлкнул, она открывается во вкладке, как ссылка из панели в новом окне.
     /// Переадресация и скрипт страницы без клика, а также всё, что случилось

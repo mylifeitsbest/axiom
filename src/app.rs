@@ -634,6 +634,10 @@ impl App {
                 }
             }
             UserEvent::Agent(reply) => self.on_agent(reply),
+            UserEvent::AiAskNew(query) => {
+                self.ai_command(true, Some(&query))?;
+                self.push_state();
+            }
             UserEvent::Tick => self.on_tick(),
         }
         Ok(Flow::Continue)
@@ -756,6 +760,11 @@ impl App {
                 self.ai_command(open, query.as_deref())?;
                 self.push_state();
                 // Запрос панели ИИ виден, только пока она открыта.
+                self.show_permission_ask();
+            }
+            UiCmd::AiAsk { query } => {
+                self.ai_ask(query)?;
+                self.push_state();
                 self.show_permission_ask();
             }
             UiCmd::AiPopOut => self.pop_out_ai(),
@@ -3420,6 +3429,9 @@ impl App {
                     tabs,
                     active,
                     ai_open: self.ai.open && self.ai_win == win.id,
+                    ai_chat: self.ai.open
+                        && self.ai_win == win.id
+                        && self.ai.shown_query().is_some(),
                     can_restore: self.tabs.can_restore(win.private),
                     top_sites,
                     groups,

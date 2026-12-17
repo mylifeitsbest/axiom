@@ -310,6 +310,10 @@ pub enum UiCmd {
         #[serde(default)]
         query: Option<String>,
     },
+    /// Вопрос из строки панели ИИ: в идущий разговор, а нет его — новый.
+    AiAsk {
+        query: String,
+    },
     AiPopOut,
     Overlay {
         open: bool,
@@ -977,7 +981,9 @@ fn validate(cmd: &UiCmd) -> Result<(), IpcError> {
         }
         UiCmd::Navigate { input } => short(input, MAX_INPUT, "input")?,
         UiCmd::NewTab { input: Some(input) } => short(input, MAX_INPUT, "input")?,
-        UiCmd::Ai { query: Some(q), .. } => short(q, MAX_INPUT, "query")?,
+        UiCmd::Ai { query: Some(q), .. } | UiCmd::AiAsk { query: q } => {
+            short(q, MAX_INPUT, "query")?
+        }
         UiCmd::Suggest { q } | UiCmd::Find { q, .. } => short(q, 2048, "query")?,
         UiCmd::AgentAsk { body, .. } => short(body, crate::agent::MAX_BODY, "agent")?,
         UiCmd::HideSite { url, .. } | UiCmd::UnpinSite { url } => short(url, 2048, "site")?,
@@ -1447,6 +1453,8 @@ pub enum ToUi<'a> {
         tabs: Vec<TabView<'a>>,
         active: Option<u64>,
         ai_open: bool,
+        /// В панели ИИ идёт разговор (а не стартовая страница AI Mode).
+        ai_chat: bool,
         can_restore: bool,
         /// Плитки новой вкладки; `None`, пока активна обычная страница.
         top_sites: Option<Vec<Site>>,

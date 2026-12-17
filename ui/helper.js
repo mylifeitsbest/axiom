@@ -420,9 +420,6 @@ function createHelper(ax, h) {
 
   const HELLO = 'Спросите про настройки своими словами — найду нужную и покажу прямо здесь. А простое поменяю сразу: «включи…», «убери…», «сделай…».';
   const HELLO_AI = 'Напишите, что сделать, — открою сайт, переключу или закрою вкладки, найду и поменяю настройку. Отвечает ИИ: вопрос уходит на сервер помощника, выключить — в «Поиск и ИИ».';
-  // В панели ИИ рядом Google AI Mode: вопросы не про браузер уходят туда.
-  const HELLO_PANEL_AI = 'Напишите, что сделать, — открою сайт, переключу или закрою вкладки, найду и поменяю настройку. Просьбы разбирает ИИ помощника, а вопросы — «что такое…», «погода в…» — уходят в Google AI Mode.';
-  const HELLO_PANEL = `${HELLO} А вопросы не про браузер уходят в Google AI Mode.`;
   function lost(pre) {
     return { text: `${pre}Не получилось понять, о чём это. Попробуйте другими словами — например, «тёмная тема», «вкладки сбоку» или «убрать рекламу». Или загляните в раздел:`, all: true, lost: true };
   }
@@ -622,6 +619,10 @@ function createHelper(ax, h) {
   const twin = new WeakMap();
   const EXAMPLES = ['Сделай тёмную тему', 'Хочу вкладки сбоку', 'Убрать рекламу', 'Браузер тормозит', 'Перенести закладки из Chrome', 'Горячие клавиши'];
   const EXAMPLES_AI = ['Открой YouTube', 'Закрой все вкладки, кроме этой', 'Верни закрытую вкладку', 'Сделай тёмную тему', 'Вкладки сбоку', 'Убери рекламу'];
+  // Пустой экран панели ИИ: подсказки карточками со значками; последняя — вопрос, на него ответит Google.
+  const SUGGEST_AI = [['Открой YouTube', 'play'], ['Верни закрытую вкладку', 'undo'], ['Сделай тёмную тему', 'moon'], ['Вкладки сбоку', 'panel'], ['Убери рекламу', 'shield']];
+  const SUGGEST = [['Сделай тёмную тему', 'moon'], ['Хочу вкладки сбоку', 'panel'], ['Убрать рекламу', 'shield'], ['Браузер тормозит', 'cpu'], ['Горячие клавиши', 'keyboard']];
+  const SUGGEST_ASK = ['Что такое Rust?', 'sparkles'];
   const chatHtml = (id) => `<div class="hp">
       <div class="hp-log" role="log" aria-live="polite"></div>
       <div class="hp-ask"><input type="text" class="hp-in"${id ? ` id="${id}"` : ''} maxlength="300" spellcheck="false" autocomplete="off" placeholder="Например: сделай тёмную тему" aria-label="Вопрос помощнику">
@@ -642,6 +643,8 @@ function createHelper(ax, h) {
       const input = $('.hp-in', box);
       input.placeholder = toGoogle ? 'Спросите или скажите, что сделать' : 'Например: сделай тёмную тему';
       input.setAttribute('aria-label', toGoogle ? 'Вопрос или просьба' : 'Вопрос помощнику');
+      // Над ответом Google разговор с помощником свёрнут в кнопку — ответу Google достаётся место.
+      $('.hp-ask', box).insertAdjacentHTML('beforebegin', `<button class="hp-more" data-hp="more" title="Показать разговор с помощником">${icon('chat')}<span></span></button>`);
       inPanel = view($('.hp', box), { panel: true, toGoogle, scroller: () => $('.hp-log', box), reveal: (id) => h.open(id) });
     }
     return inPanel;
@@ -690,8 +693,23 @@ function createHelper(ax, h) {
     let busy = false;
     // Когда помощник последний раз что-то сделал: «и эту тоже» сразу после — ему же.
     let lastDo = 0;
-    const hello = opt.toGoogle ? (aiOn() ? HELLO_PANEL_AI : HELLO_PANEL) : aiOn() ? HELLO_AI : HELLO;
-    bot({ text: hello, examples: true, hello: true }, false);
+    if (opt.panel) hero();
+    else bot({ text: aiOn() ? HELLO_AI : HELLO, examples: true }, false);
+    // Пустой экран панели: что умеет и с чего начать. Уходит, как только помощнику что-то написали;
+    // над ответом Google его нет (CSS, .hello).
+    function hero() {
+      const list = [...(aiOn() ? SUGGEST_AI : SUGGEST), ...(opt.toGoogle ? [SUGGEST_ASK] : [])];
+      const sub = opt.toGoogle ? 'Скажите, что сделать в браузере, или задайте вопрос — на него ответит Google AI Mode.' : 'Скажите, что поменять, — найду настройку и покажу.';
+      const note = aiOn() ? 'Просьбы разбирает ИИ помощника на своём сервере. Выключить — «Настройки → Поиск и ИИ».' : 'Помощник отвечает сам, без сети, и только про настройки.';
+      const el = document.createElement('div');
+      el.className = 'hp-hero hello';
+      el.innerHTML = `<span class="hp-hero-ic">${icon('sparkles')}</span><b>Чем помочь?</b><p>${esc(sub)}</p>
+        <div class="hp-sugg">${list.map(([t, ic]) => `<button class="hp-sug" data-hp-ask="${esc(t)}">${icon(ic)}<span>${esc(t)}</span></button>`).join('')}</div>
+        <small>${esc(note)}</small>`;
+      log.append(el);
+    }
+    // Значок ИИ слева от ответа помощника (только в панели).
+    const avatar = () => { const a = document.createElement('span'); a.className = 'hp-av'; a.innerHTML = icon('sparkles'); return a; };
     // Просьба к браузеру — помощнику, вопрос — Google (без сети, см. agentRoute в ui/agent.js).
     function route(text) {
       if (!opt.toGoogle) return 'do';
@@ -703,6 +721,12 @@ function createHelper(ax, h) {
       const b = e.target.closest('button');
       if (!b || !root.contains(b)) return;
       if (b.dataset.hp === 'send') ask(input.value);
+      else if (b.dataset.hp === 'more') {
+        root.classList.remove('folded');
+        // Развернули — видно последнее.
+        const sc = opt.scroller();
+        if (sc) requestAnimationFrame(() => { sc.scrollTop = sc.scrollHeight; });
+      }
       else if (b.dataset.hpAsk) ask(b.dataset.hpAsk);
       else if (b.dataset.hpGo) go(targets[+b.dataset.hpGo]);
       else if (b.dataset.hpSec) opt.reveal(b.dataset.hpSec);
@@ -724,8 +748,10 @@ function createHelper(ax, h) {
       // Пока ИИ думает над прошлым вопросом, новый не отправляем: набранное остаётся в поле.
       if (busy) return;
       if (input.value.trim() === text) input.value = '';
-      if (route(text) === 'ask') { opt.toGoogle(text); return; }
+      if (route(text) === 'ask') { google(text); return; }
       lastDo = Date.now();
+      root.classList.add('started');
+      root.classList.remove('folded');
       const me = document.createElement('div');
       me.className = 'hp-m me';
       me.innerHTML = `<div class="hp-b">${esc(text)}</div>`;
@@ -733,6 +759,7 @@ function createHelper(ax, h) {
       const wait = document.createElement('div');
       wait.className = 'hp-m bot';
       wait.innerHTML = '<div class="hp-b hp-typing" aria-label="Помощник думает"><i></i><i></i><i></i></div>';
+      if (opt.panel) wait.prepend(avatar());
       log.append(wait);
       reveal(me);
       const offline = (why) => {
@@ -746,7 +773,7 @@ function createHelper(ax, h) {
       const done = (res) => {
         wait.remove();
         bot(res, true, me);
-        if (res.google) opt.toGoogle(res.google);
+        if (res.google) google(res.google);
         if (res.reveal) opt.reveal(res.reveal);
         turns.push({ q: text, a: String(res.text || '').slice(0, 600) || '…' });
         if (turns.length > 4) turns.shift();
@@ -760,13 +787,23 @@ function createHelper(ax, h) {
         .then((res) => { busy = false; root.classList.remove('busy'); done(res); });
     }
 
+    // Вопрос — Google: разговор с помощником сворачивается в «Ответы помощника · N».
+    function google(text) {
+      const n = log.querySelectorAll('.hp-m.me').length;
+      const more = $('.hp-more span', root);
+      if (more) more.textContent = `Ответы помощника · ${n}`;
+      root.classList.add('folded');
+      opt.toGoogle(text);
+    }
+
     function bot(res, scroll, me) {
       const m = document.createElement('div');
-      m.className = res.hello ? 'hp-m bot hello' : 'hp-m bot';
+      m.className = 'hp-m bot';
       const b = document.createElement('div');
       b.className = 'hp-b';
       b.textContent = res.text;
       m.append(b);
+      if (opt.panel) m.prepend(avatar());
       log.append(m);
       lastBot = b;
       if (res.undo) {

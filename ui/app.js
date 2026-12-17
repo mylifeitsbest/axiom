@@ -80,7 +80,7 @@
   const FAV_COLORS = ['#7F77DD', '#1D9E75', '#D85A30', '#378ADD', '#D4537E', '#BA7517', '#639922', '#534AB7'];
 
   // ---------- состояние ----------
-  const S = { tabs: [], groups: [], spaces: [], space: null, active: null, aiOpen: false, canRestore: false, topSites: null, maximized: false, split: null };
+  const S = { tabs: [], groups: [], spaces: [], space: null, active: null, aiOpen: false, aiChat: false, canRestore: false, topSites: null, maximized: false, split: null };
   let A = { ...DEFAULTS };
   // no_sleep_sites: null — настройки ещё не пришли, Rust список не трогает.
   let B = { double_search: true, proxy_mode: 'warp', proxy_custom: '', proxy_bypass: [], warp_ipv6: false, ai_new_chat: true, ai_google_header: false, newtab_frequent: true, newtab_single: true, restore_tabs: true, start_maximized: false, download_dir: '', sleep_minutes: 5, live_tabs: 3, no_sleep_sites: null, onboarded: true, check_updates: true, strip_tracking: true, crash_reports: true, usage_stats: true, adblock: true, adblock_updates: true, search_suggest: true, helper_ai: true, search_engine: 'duckduckgo', search_custom: '', user_agent: 'default', user_agent_custom: '', referer: 'default', referer_custom: '' };
@@ -1929,8 +1929,12 @@
   let chatOnly = false;
   let chat = null;
   const panelOpen = () => S.aiOpen || chatOnly;
-  // Вопрос Google AI Mode в этой же панели.
-  const askGoogle = (q) => send({ cmd: 'ai', open: true, query: q });
+  // Вопрос Google AI Mode в этой же панели. Идёт разговор — вопрос дописывается в него
+  // (поле Google спрятано, в панели одна строка), нет — Google начинает новый.
+  const askGoogle = (q) => send(S.aiOpen && S.aiChat ? { cmd: 'ai_ask', query: q } : { cmd: 'ai', open: true, query: q });
+  // Google на экране: панель открыта, в ней разговор (стартовая страница AI Mode без
+  // своего поля пуста — вместо неё «Чем помочь?»), и это не Настройки.
+  const googleShown = () => S.aiOpen && S.aiChat && !isSettings(activeTab());
   function chatView() {
     if (!chat) chat = panels.helperPanel($('#aiChat'), { toGoogle: askGoogle });
     return chat;
@@ -1946,7 +1950,7 @@
       help.title = open ? 'Закрыть панель ИИ' : 'Помощник: скажите своими словами, что сделать';
     }
     // В Настройках Google спрятан (его прячет и Rust): вся панель — помощнику.
-    $('#ai').classList.toggle('g', S.aiOpen && !isSettings(activeTab()));
+    $('#ai').classList.toggle('g', googleShown());
     if (open === aiShown) { googleReady(); return; }
     aiShown = open;
     clearTimeout(aiTimer);
@@ -1971,7 +1975,7 @@
   // Google встаёт на место #aiBody, когда панель выехала и ему есть что показать.
   // Скелетон под готовой панелью не виден: прячем, чтобы его анимация не перерисовывала окно каждый кадр.
   function googleReady() {
-    const want = S.aiOpen && aiShown && !aiTimer && !isSettings(activeTab());
+    const want = googleShown() && aiShown && !aiTimer;
     if (want === aiReady) return;
     aiReady = want;
     $('#aiBody').classList.toggle('ready', want);
@@ -2163,6 +2167,8 @@
     esc, send, toast, swap, ms, speed, setOverlay, copyText, setA, mergeAppearance, keepNetBtn,
     // Для ИИ-помощника (ui/agent.js): вкладки этого окна и поиск на странице.
     incognito: INCOGNITO,
+    // Вопрос ИИ помощника, который не про браузер, — в Google, в ту же панель.
+    askGoogle: (q) => askGoogle(q),
     tabs: () => S.tabs,
     activeId: () => S.active,
     findOnPage(q) { startFind(); inp.value = q; find(false); },
@@ -2397,6 +2403,7 @@
         space: m.space ?? null,
         active: m.active,
         aiOpen: !!m.ai_open,
+        aiChat: !!m.ai_chat,
         canRestore: !!m.can_restore,
         // Плитки приходят только для новой вкладки (null — открыта страница).
         topSites: Array.isArray(m.top_sites) ? m.top_sites : S.topSites,

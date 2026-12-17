@@ -14,6 +14,7 @@
 //! Общее со вкладками — только прокси (кнопка WARP на панели, см. `net`),
 //! запрет на локальную сеть и разрешения сайтов, которые спрашивает Axiom.
 
+pub mod composer;
 pub mod follow;
 pub mod header;
 pub mod pages;
@@ -125,6 +126,8 @@ impl AiPanel {
                     .with_visible(bounds.is_some())
                     // Когда был клик — для переходов, которые панель отдаёт во вкладки.
                     .with_initialization_script(crate::tabs::links::TRACKER)
+                    // Поле ввода Google спрятано: в панели одна строка — своя (см. `composer`).
+                    .with_initialization_script(composer::HIDE)
                     // В панели — только AI Mode, остальное во вкладках (см. `pages`).
                     .with_navigation_handler({
                         let events = events.clone();
@@ -199,6 +202,22 @@ impl AiPanel {
             }
         }
         Ok(())
+    }
+
+    /// Вопрос из строки панели — в идущий разговор: вписывается в спрятанное поле
+    /// Google и отправляется. `reply(true)` — вписан; `false` — поля на странице нет.
+    /// Вернула `false` — разговора в панели нет, ответа не будет.
+    pub fn ask(&self, text: &str, reply: impl Fn(bool) + Send + 'static) -> bool {
+        let Some(webview) = self
+            .webview
+            .as_ref()
+            .filter(|_| self.open && self.query.is_some())
+        else {
+            return false;
+        };
+        crate::tabs::script::ask(webview, &composer::ask_js(text), move |raw| {
+            reply(raw.trim() == composer::SENT)
+        })
     }
 
     /// Новый разговор: панель забывает ответ и переписку. Спрятанная панель сразу

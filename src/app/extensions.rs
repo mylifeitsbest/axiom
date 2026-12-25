@@ -380,7 +380,7 @@ impl super::App {
         }
     }
 
-    /// Служебный webview профиля вкладок; закрытый (`drop_idle_extension_host`)
+    /// Служебный webview профиля вкладок; закрытый (`host_deadline`)
     /// создаётся заново в окне `host_win`.
     pub(super) fn extension_host(&mut self) -> Result<&WebView> {
         self.extension_host_used = std::time::Instant::now();
@@ -399,19 +399,16 @@ impl super::App {
             .context("служебный webview расширений не создан")
     }
 
-    /// Расширений нет — служебный webview профиля вкладок закрываем: его пустая
-    /// страница держит целый процесс движка (~8 МБ). Только когда он минуту не нужен
-    /// и ничего не устанавливается и не открыто.
-    pub(super) fn drop_idle_extension_host(&mut self) {
-        const IDLE: std::time::Duration = std::time::Duration::from_secs(60);
-        if self.extensions_none
+    /// Пустой служебный webview держит отдельный процесс. После успешного
+    /// чтения пустого списка оставляем четыре секунды на следующую команду.
+    /// При установке, открытой панели или ошибке чтения ничего не закрываем.
+    pub(super) fn host_deadline(&self) -> Option<std::time::Instant> {
+        (self.extension_host.is_some()
+            && self.extensions_none
             && !self.extensions_busy
             && self.extension_install.is_none()
-            && self.extension_popup.is_none()
-            && self.extension_host_used.elapsed() >= IDLE
-        {
-            self.extension_host = None;
-        }
+            && self.extension_popup.is_none())
+        .then(|| self.extension_host_used + std::time::Duration::from_secs(4))
     }
 
     fn start_extension_action(&mut self, action: Action) -> Result<()> {

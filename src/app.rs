@@ -142,7 +142,7 @@ pub struct App {
     ai_look: Option<crate::ai_panel::composer::Look>,
     /// Скрытый webview профиля вкладок: через него идут расширения, разрешения и
     /// история движка. Расширений нет — закрыт, чтобы не держать процесс движка
-    /// (см. `App::drop_idle_extension_host`); понадобится — `App::extension_host`.
+    /// (см. `App::host_deadline`); понадобится — `App::extension_host`.
     #[cfg(windows)]
     extension_host: Option<WebView>,
     /// Последний прочитанный список расширений пуст.
@@ -3049,8 +3049,6 @@ impl App {
         self.limit_live_tabs();
         self.prune_permission_asks();
         self.passwords_tick();
-        #[cfg(windows)]
-        self.drop_idle_extension_host();
         // Скачивание из панели ИИ прервалось бы вместе с её webview.
         if !self.downloads.busy_untracked() && self.ai.sleep_if_idle(idle) {
             self.permissions_tab_gone(crate::tabs::permissions::AI);
@@ -3136,16 +3134,19 @@ impl App {
     }
 
     pub fn next_deadline(&self) -> Option<Instant> {
-        self.memory
-            .deadline
-            .into_iter()
-            .chain(self.next_wake_check)
-            .min()
+        let deadlines = self.memory.deadline.into_iter().chain(self.next_wake_check);
+        #[cfg(windows)]
+        let deadlines = deadlines.chain(self.host_deadline());
+        deadlines.min()
     }
 
     /// Один отложенный замер через основной цикл, без потока и опроса в простое.
     pub fn run_due_checks(&mut self) {
         self.check_waking_tabs();
+        #[cfg(windows)]
+        if self.host_deadline().is_some_and(|at| at <= Instant::now()) {
+            self.extension_host = None;
+        }
         if self.memory.deadline.is_none_or(|at| at > Instant::now()) {
             return;
         }

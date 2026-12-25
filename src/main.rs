@@ -150,6 +150,10 @@ fn run() -> Result<()> {
                 window_id, event, ..
             } => app.on_window_event(window_id, &event),
             Event::UserEvent(user_event) => app.handle(user_event),
+            Event::MainEventsCleared => {
+                app.run_due_checks();
+                app::Flow::Continue
+            }
             // Выход из системы, перезагрузка, Restart Manager: tao присылает только
             // это событие и сразу завершает процесс — CloseRequested не будет.
             Event::LoopDestroyed => app::Flow::Exit,
@@ -158,6 +162,9 @@ fn run() -> Result<()> {
         // Новые окна (вкладку вытянули из полосы, Ctrl+N) создаются только здесь.
         if flow == app::Flow::Continue {
             app.open_windows(target);
+            if let Some(at) = app.next_deadline() {
+                *control_flow = ControlFlow::WaitUntil(at);
+            }
         }
         if flow == app::Flow::Exit {
             // Процессы движка, что умрут дальше, — часть закрытия, а не сбой.

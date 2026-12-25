@@ -167,6 +167,7 @@ pub struct SettingsIn {
     pub double_search: bool,
     pub sleep_minutes: u32,
     pub live_tabs: u32,
+    pub adaptive_memory: Option<bool>,
     /// Сайты «не усыплять»; чистят настройки. Нет поля или не список — не менять.
     #[serde(default, deserialize_with = "crate::tabs::identity::lenient")]
     pub no_sleep_sites: Option<Vec<String>>,

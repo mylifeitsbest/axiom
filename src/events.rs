@@ -109,7 +109,9 @@ pub enum UserEvent {
     /// Мышь ушла с чёлки и острова (или показ остановили).
     MiniEnded(TabId),
     /// Страница ответила перед усыплением: позиция прокрутки и нет ли недописанного текста.
-    SleepChecked(TabId, PageState),
+    SleepChecked(TabId, crate::tabs::sleep::Request, Option<PageState>),
+    #[cfg(windows)]
+    ScreenCapture(TabId),
     FindResult(bool),
     /// Страница развернула элемент на весь экран (видео) или свернула его.
     Fullscreen {

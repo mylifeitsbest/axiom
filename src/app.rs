@@ -236,6 +236,8 @@ pub struct App {
     net: crate::net::TabProxy,
     /// Диспетчер задач: замеры процессов и вкладки, усыплённые из него.
     tasks: task_manager::State,
+    memory: sleep::Policy,
+    next_wake_check: Option<Instant>,
     /// Страница загрузок: повторы загрузок, которые ещё не начались.
     dl_page: downloads_page::State,
 }
@@ -451,6 +453,8 @@ impl App {
             adblock,
             net,
             tasks: task_manager::State::default(),
+            memory: sleep::Policy::default(),
+            next_wake_check: None,
             dl_page: downloads_page::State::default(),
         };
         app.sync_tracking();
@@ -532,7 +536,13 @@ impl App {
             UserEvent::MiniShown { id, serial, ready } => self.mini_shown(id, serial, ready),
             UserEvent::MiniFrame { id, run } => self.mini_frame(id, run),
             UserEvent::MiniEnded(id) => self.mini_ended(id),
-            UserEvent::SleepChecked(id, page) => self.finish_sleep(id, page),
+            UserEvent::SleepChecked(id, request, page) => self.finish_sleep(id, request, page),
+            #[cfg(windows)]
+            UserEvent::ScreenCapture(id) => {
+                if let Some(tab) = self.tabs.get_mut(id) {
+                    tab.capture = true;
+                }
+            }
             UserEvent::FindResult(found) => self.send(&ToUi::Find { found }),
             UserEvent::Fullscreen { owner, on } => self.on_page_fullscreen(owner, on),
             UserEvent::Download(event) => self.on_download(event),
@@ -1535,6 +1545,9 @@ impl App {
         {
             self.mini_finish(side);
         }
+        if self.settings.adaptive_memory && self.tabs.get(id).is_some_and(|t| !t.is_internal()) {
+            self.memory.visit(id, Instant::now());
+        }
         self.tabs.set_active(id);
         self.close_app_link_unless(id);
         // Запросы уснувших страниц устарели: проснувшаяся спросит заново.
@@ -2020,6 +2033,11 @@ impl App {
         let Some(tab) = self.tabs.get_mut(id).filter(|t| t.webview.is_some()) else {
             return;
         };
+        if started {
+            tab.sleep_requested = None;
+            tab.keep_alive = false;
+            tab.capture = false;
+        }
         tab.loading = started;
         let prev = tab.url.clone();
         let blank = url == "about:blank";
@@ -2053,6 +2071,9 @@ impl App {
         } else {
             // Загрузилась просыпающаяся страница: не ждём следующей проверки.
             self.on_waking(id, crate::tabs::waking::Event::Check);
+            if !self.tabs.is_shown(id) {
+                self.limit_live_tabs();
+            }
         }
         self.push_state();
         if !source {
@@ -3046,6 +3067,7 @@ impl App {
             self.sync_fullscreen();
         }
         self.drop_unanswered();
+        self.memory.low = system::memory::is_low(self.memory.low);
         let idle = self.idle_limit();
         self.sleep_idle_tabs(idle);
         self.limit_live_tabs();
@@ -3054,8 +3076,8 @@ impl App {
         #[cfg(windows)]
         self.drop_idle_extension_host();
         // Скачивание из панели ИИ прервалось бы вместе с её webview.
-        if !self.downloads.busy_untracked() {
-            self.ai.sleep_if_idle(idle);
+        if !self.downloads.busy_untracked() && self.ai.sleep_if_idle(idle) {
+            self.permissions_tab_gone(crate::tabs::permissions::AI);
         }
         if self.session_dirty {
             self.save_session();
@@ -3081,7 +3103,7 @@ impl App {
             return None;
         }
         let limit = Duration::from_secs(u64::from(minutes) * 60);
-        Some(if system::memory::is_low() {
+        Some(if self.memory.low {
             limit.min(sleep::LOW_MEMORY_IDLE)
         } else {
             limit
@@ -3100,127 +3122,175 @@ impl App {
             .map(|(_, id)| id)
             .collect();
         for id in idle {
-            self.request_sleep(id);
+            self.request_sleep(id, false);
         }
     }
 
-    /// Держит загруженными не больше `live_tabs` фоновых вкладок:
-    /// лишние, которые открывали давнее всего, засыпают сразу.
-    fn limit_live_tabs(&mut self) {
-        let keep = self.settings.live_tabs as usize;
-        if keep == 0 {
-            return;
-        }
-        let candidates = self.sleep_candidates();
-        // Вкладки, которые усыплять нельзя (черновик, звук, загрузка, «не усыплять»), всё
-        // равно живые и занимают место в лимите: вместо них засыпают следующие по давности.
-        // Активные вкладки окон — на экране, они не в счёт.
-        let live = self
-            .tabs
-            .iter()
-            .filter(|t| {
-                !self.tabs.is_shown(t.id) && t.webview.is_some() && t.sleep_requested.is_none()
-            })
-            .count();
-        let keep = sleep::room(keep, live, candidates.len());
-        for id in sleep::excess(candidates, keep) {
-            self.request_sleep(id);
-        }
-    }
-
-    /// Загруженные фоновые вкладки, которые можно усыпить: без звука, без недописанного
-    /// текста, без идущих загрузок, без «не усыплять» (у вкладки или её сайта)
-    /// и без уже отправленного запроса.
-    fn sleep_candidates(&self) -> Vec<(Instant, TabId)> {
-        let sites = &self.settings.no_sleep_sites;
+    fn live_background(&self) -> usize {
         self.tabs
             .iter()
-            // На экране — активные вкладки окон и вторые половины их пар.
-            .filter(|t| !self.tabs.is_shown(t.id) && t.may_sleep(sites))
-            .filter(|t| !self.downloads.is_busy(t.id))
             .filter(|t| {
-                t.webview
-                    .as_ref()
-                    .is_some_and(|w| !tab_webview::is_playing_audio(w))
-                    // Движок «молчит» и в паузе между фразами: вкладку, у которой горит
-                    // значок звука, тоже не усыпляем (см. `tabs::sound`).
-                    && !(tab_webview::AUDIO_KEEPS_AWAKE && t.sound.on())
+                t.webview.is_some()
+                    && !t.loading
+                    && t.sleep_requested.is_none()
+                    && !self.tabs.is_shown(t.id)
             })
+            .count()
+    }
+
+    /// Сразу соблюдаем установленный максимум. Дополнительную экономию
+    /// откладываем до паузы, чтобы быстрое переключение не перезагружало страницы.
+    fn limit_live_tabs(&mut self) {
+        let cap = self.settings.live_tabs as usize;
+        self.memory.deadline = None;
+        if cap == 0 {
+            return;
+        }
+        let live = self.live_background();
+        if live > cap {
+            let candidates = self.sleep_candidates();
+            let keep = sleep::room(cap, live, candidates.len());
+            for id in sleep::excess(candidates, keep) {
+                self.request_sleep(id, false);
+            }
+        }
+        if self.settings.adaptive_memory && live.min(cap) > 1 {
+            self.memory.deadline = Some(Instant::now() + Duration::from_secs(4));
+        }
+    }
+
+    pub fn next_deadline(&self) -> Option<Instant> {
+        self.memory
+            .deadline
+            .into_iter()
+            .chain(self.next_wake_check)
+            .min()
+    }
+
+    /// Один отложенный замер через основной цикл, без потока и опроса в простое.
+    pub fn run_due_checks(&mut self) {
+        self.check_waking_tabs();
+        if self.memory.deadline.is_none_or(|at| at > Instant::now()) {
+            return;
+        }
+        self.memory.deadline = None;
+        let candidates = self.sleep_candidates();
+        if candidates.len() < 2 {
+            return;
+        }
+        self.memory.low = system::memory::is_low(self.memory.low);
+        #[cfg(windows)]
+        if self.memory.needs_costs(&candidates, Instant::now()) {
+            self.measure_for_sleep();
+            return;
+        }
+        self.trim_candidates(candidates, &[]);
+    }
+
+    fn trim_background(&mut self, costs: &[crate::taskman::TabUse]) {
+        // Пока движок отвечал, могло начаться следующее переключение.
+        if self.memory.deadline.is_some()
+            || !self.settings.adaptive_memory
+            || self.settings.live_tabs == 0
+        {
+            return;
+        }
+        self.trim_candidates(self.sleep_candidates(), costs);
+    }
+
+    fn trim_candidates(
+        &mut self,
+        candidates: Vec<(Instant, TabId)>,
+        costs: &[crate::taskman::TabUse],
+    ) {
+        let room = sleep::room(
+            self.settings.live_tabs as usize,
+            self.live_background(),
+            candidates.len(),
+        );
+        for id in self.memory.trim(candidates, room, costs, Instant::now()) {
+            self.request_sleep(id, false);
+        }
+    }
+
+    fn can_sleep(&self, t: &crate::tabs::Tab) -> bool {
+        t.may_sleep(&self.settings.no_sleep_sites)
+            && !t.loading
+            && !t.sound.on()
+            && self.mini.as_ref().is_none_or(|mini| mini.id != t.id)
+            && !self.downloads.is_busy(t.id)
+            && t.webview
+                .as_ref()
+                .is_some_and(|w| !tab_webview::is_playing_audio(w))
+    }
+
+    fn sleep_candidates(&self) -> Vec<(Instant, TabId)> {
+        self.tabs
+            .iter()
+            .filter(|t| t.webview.is_some() && !self.tabs.is_shown(t.id) && self.can_sleep(t))
             .map(|t| (t.last_active, t.id))
             .collect()
     }
 
-    /// Спрашивает страницу о прокрутке и недописанном тексте; ответ придёт в `finish_sleep`.
-    fn request_sleep(&mut self, id: TabId) {
-        let events = self.events.clone();
+    fn request_sleep(&mut self, id: TabId, manual: bool) {
         let Some(tab) = self.tabs.get_mut(id) else {
             return;
         };
         let Some(webview) = &tab.webview else {
             return;
         };
-        let asked = script::ask(webview, sleep::PROBE, move |raw| {
-            let _ = events.send_event(UserEvent::SleepChecked(id, PageState::parse(&raw)));
-        });
-        if asked {
-            tab.sleep_requested = Some(Instant::now());
-        } else {
-            tab.webview = None;
-            self.push_state();
+        let request = sleep::Request {
+            at: Instant::now(),
+            manual,
+        };
+        let events = self.events.clone();
+        if script::ask(webview, sleep::PROBE, move |raw| {
+            let _ = events.send_event(UserEvent::SleepChecked(id, request, PageState::parse(&raw)));
+        }) {
+            tab.sleep_requested = Some(request);
         }
     }
 
-    /// Страница не ответила за целый тик (зависла) — усыпляем без позиции прокрутки.
+    /// Зависшая страница могла содержать черновик. Проверим её снова позже.
     fn drop_unanswered(&mut self) {
-        let mut changed = false;
-        let downloads = &self.downloads;
-        let sites = &self.settings.no_sleep_sites;
         for tab in self.tabs.iter_mut() {
-            if !tab.sleep_requested.is_some_and(|at| at.elapsed() >= TICK) {
-                continue;
+            if tab.sleep_requested.is_some_and(|r| r.at.elapsed() >= TICK) {
+                tab.sleep_requested = None;
             }
-            tab.sleep_requested = None;
-            // Пока ждали ответа, в странице началась загрузка или вкладка ушла на сайт
-            // из списка «не усыплять» — не усыпляем.
-            if !downloads.is_busy(tab.id) && !tab.kept_awake(sites) {
-                tab.webview = None;
-                changed = true;
-            }
-        }
-        if changed {
-            self.push_state();
         }
     }
 
-    fn finish_sleep(&mut self, id: TabId, page: PageState) {
-        // Усыпил человек (диспетчер задач): «не усыплять» его не держит.
-        let manual = self.tasks.manual_sleep.remove(&id);
-        let active = self.tabs.is_shown(id);
+    fn finish_sleep(&mut self, id: TabId, request: sleep::Request, page: Option<PageState>) {
         let Some(tab) = self.tabs.get_mut(id) else {
             return;
         };
-        if active || tab.sleep_requested.is_none() {
+        if tab.sleep_requested != Some(request) {
             return;
         }
         tab.sleep_requested = None;
-        // Пока страница отвечала, в ней началась загрузка или открылся сайт
-        // из списка «не усыплять».
-        if self.downloads.is_busy(id) || (!manual && tab.kept_awake(&self.settings.no_sleep_sites))
+        let Some(page) = page else {
+            return;
+        };
+        if self.tabs.is_shown(id)
+            || self.downloads.is_busy(id)
+            || (!request.manual && !self.tabs.get(id).is_some_and(|t| self.can_sleep(t)))
         {
             return;
         }
+        let Some(tab) = self.tabs.get_mut(id) else {
+            return;
+        };
         if page.keep {
             tab.keep_alive = true;
-            if manual {
+            if request.manual {
                 let text = format!(
-                    "Во вкладке «{}» недописанный текст — она не уснёт, чтобы он не пропал",
+                    "Во вкладке «{}» есть несохранённые данные — она не уснёт",
                     tab.title.chars().take(60).collect::<String>()
                 );
                 self.send(&ToUi::Toast { text: &text });
-                return;
+            } else {
+                self.limit_live_tabs();
             }
-            // Недописанный текст: вкладка остаётся, вместо неё усыпим следующую по давности.
-            self.limit_live_tabs();
             return;
         }
         tab.webview = None;

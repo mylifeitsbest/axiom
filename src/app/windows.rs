@@ -198,7 +198,7 @@ impl App {
             UserEvent::TabTitle(id, _)
             | UserEvent::PageFocused(id)
             | UserEvent::TabZoom(id, _)
-            | UserEvent::SleepChecked(id, _)
+            | UserEvent::SleepChecked(id, ..)
             | UserEvent::Waking(id, _)
             | UserEvent::MiniEnded(id)
             | UserEvent::PopupClosed(id)

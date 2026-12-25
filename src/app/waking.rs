@@ -4,7 +4,7 @@
 //! («Просыпается…»), а страница появляется, когда в ней есть что показать
 //! (см. `tabs::waking`).
 
-use std::{thread, time::Instant};
+use std::time::{Duration, Instant};
 
 use super::App;
 use crate::{
@@ -34,20 +34,24 @@ impl App {
         }
         // Под окном интерфейса страница «видима» и грузится как открытая.
         self.apply_layout();
-        let events = self.events.clone();
-        thread::spawn(move || {
-            let mut waited = STEP;
-            while waited <= LIMIT {
-                thread::sleep(STEP);
-                if events
-                    .send_event(UserEvent::Waking(id, Event::Check))
-                    .is_err()
-                {
-                    return;
-                }
-                waited += STEP;
-            }
-        });
+        let first = Instant::now() + Duration::from_millis(80);
+        self.next_wake_check = Some(self.next_wake_check.map_or(first, |at| at.min(first)));
+    }
+
+    /// Один таймер на все окна. После готовности страницы проверки прекращаются,
+    /// даже если прежний восьмисекундный предел ещё далеко.
+    pub(super) fn check_waking_tabs(&mut self) {
+        let now = Instant::now();
+        if self.next_wake_check.is_none_or(|at| at > now) {
+            return;
+        }
+        self.next_wake_check = None;
+        for tab in self.tabs.iter().filter(|t| t.is_waking()) {
+            self.next_wake_check = Some(now + STEP);
+            let _ = self
+                .events
+                .send_event(UserEvent::Waking(tab.id, Event::Check));
+        }
     }
 
     /// Страница нарисовалась, её сменили или ждать надоело: показываем webview

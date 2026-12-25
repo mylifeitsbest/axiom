@@ -6,9 +6,15 @@
 
 const GB: u64 = 1024 * 1024 * 1024;
 
-/// Памяти не хватает: свободно меньше 15% (порог не ниже 1 ГБ и не выше 3 ГБ).
-pub fn is_low() -> bool {
-    physical().is_some_and(|(available, total)| available < threshold(total))
+/// После выгрузки пары страниц не выходить из экономии при первом же
+/// колебании свободной памяти около порога.
+pub fn is_low(was_low: bool) -> bool {
+    physical().is_some_and(|(available, total)| low(available, total, was_low))
+}
+
+fn low(available: u64, total: u64, was_low: bool) -> bool {
+    let edge = threshold(total);
+    available < if was_low { edge + edge / 5 } else { edge }
 }
 
 /// Оперативная память компьютера: (доступно, всего) в байтах.
@@ -88,6 +94,16 @@ mod tests {
         assert_eq!(threshold(4 * GB), GB);
         assert_eq!(threshold(16 * GB), 16 * GB * 15 / 100);
         assert_eq!(threshold(64 * GB), 3 * GB);
+    }
+
+    #[test]
+    fn pressure_needs_headroom_to_clear() {
+        let total = 8 * GB;
+        let edge = threshold(total);
+        assert!(low(edge - 1, total, false));
+        assert!(!low(edge, total, false));
+        assert!(low(edge, total, true));
+        assert!(!low(edge + edge / 5, total, true));
     }
 
     #[test]

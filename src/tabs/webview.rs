@@ -1039,10 +1039,6 @@ pub fn set_low_memory(webview: &WebView) {
 #[cfg(not(windows))]
 pub fn set_low_memory(_webview: &WebView) {}
 
-/// Звук держит вкладку от усыпления только на Windows (см. [`is_playing_audio`]);
-/// в WebKitGTK усыпление на звук не смотрит (см. `volume::ZERO_IS_MUTE`).
-pub const AUDIO_KEEPS_AWAKE: bool = cfg!(windows);
-
 /// Вкладка ушла в фон (`true`) или снова на экране (`false`). Windows: фоновой
 /// WebView2 держит память в экономном режиме — сбрасывает кэши и отдаёт системе что
 /// может, а страница и звук работают дальше. Так советует сама Microsoft для
@@ -1091,7 +1087,18 @@ pub fn is_playing_audio(webview: &WebView) -> bool {
     unsafe { core.IsDocumentPlayingAudio(&mut playing) }.is_ok() && playing.as_bool()
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub fn is_playing_audio(webview: &WebView) -> bool {
+    use webkit2gtk::{MediaCaptureState, WebViewExt};
+    use wry::WebViewExtUnix;
+    let page = webview.webview();
+    page.is_playing_audio()
+        || page.microphone_capture_state() != MediaCaptureState::None
+        || page.camera_capture_state() != MediaCaptureState::None
+        || page.display_capture_state() != MediaCaptureState::None
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn is_playing_audio(_webview: &WebView) -> bool {
     false
 }

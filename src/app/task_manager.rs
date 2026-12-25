@@ -4,7 +4,7 @@
 //! вкладки). Здесь — замер и кнопки «Усыпить».
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     time::{Duration, Instant},
 };
 
@@ -25,11 +25,11 @@ pub(super) struct State {
     /// Номер последнего замера: ответы на прежние не считаются.
     serial: u64,
     waiting: Option<Waiting>,
-    /// Вкладки, которые человек усыпил сам: их не держат «не усыплять» и звук.
-    pub(super) manual_sleep: HashSet<TabId>,
 }
 
 struct Waiting {
+    display: bool,
+    trim: bool,
     at: Instant,
     /// Сколько окружений ещё не ответило.
     left: usize,
@@ -69,12 +69,20 @@ impl App {
     /// Сначала движок говорит, чьи процессы (асинхронно, по окружению на каждый
     /// главный процесс), потом — память и процессор у системы.
     pub(super) fn tasks_request(&mut self) {
-        if self
-            .tasks
-            .waiting
-            .as_ref()
-            .is_some_and(|w| w.at.elapsed() < ANSWER_LIMIT)
+        self.start_measurement(true);
+    }
+
+    #[cfg(windows)]
+    pub(super) fn measure_for_sleep(&mut self) {
+        self.start_measurement(false);
+    }
+
+    fn start_measurement(&mut self, display: bool) {
+        if let Some(waiting) = &mut self.tasks.waiting
+            && waiting.at.elapsed() < ANSWER_LIMIT
         {
+            waiting.display |= display;
+            waiting.trim |= !display;
             return;
         }
         self.tasks.serial += 1;
@@ -102,10 +110,12 @@ impl App {
         }
         if asked.is_empty() {
             self.tasks.waiting = None;
-            self.tasks_finish(Vec::new());
+            self.tasks_finish(Vec::new(), display, !display);
             return;
         }
         self.tasks.waiting = Some(Waiting {
+            display,
+            trim: !display,
             at: Instant::now(),
             left: asked.len(),
             got: Vec::new(),
@@ -132,11 +142,21 @@ impl App {
         if waiting.left > 0 {
             return;
         }
-        let got = self.tasks.waiting.take().map(|w| w.got).unwrap_or_default();
-        self.tasks_finish(got);
+        if let Some(done) = self.tasks.waiting.take() {
+            self.tasks_finish(done.got, done.display, done.trim);
+        }
     }
 
-    fn tasks_finish(&mut self, engine: Vec<(u32, Vec<engine::EngineProc>)>) {
+    fn tasks_finish(
+        &mut self,
+        engine: Vec<(u32, Vec<engine::EngineProc>)>,
+        display: bool,
+        trim: bool,
+    ) {
+        if !display && engine.is_empty() {
+            self.trim_background(&[]);
+            return;
+        }
         // Чья страница в каком главном фрейме: вкладки, интерфейс, панель ИИ.
         let mut owners: HashMap<(u32, u32), Owner> = HashMap::new();
         for (owner, webview) in self.live_webviews() {
@@ -158,7 +178,12 @@ impl App {
             view.ram_free = free;
             view.ram_total = total;
         }
-        self.send(&ToUi::Tasks(view));
+        if trim {
+            self.trim_background(&view.tabs);
+        }
+        if display {
+            self.send(&ToUi::Tasks(view));
+        }
     }
 
     /// Webview, у которых есть страница: интерфейс, панель ИИ и вкладки.
@@ -193,8 +218,7 @@ impl App {
             tab.sleep_requested = None;
             tab.keep_alive = false;
         }
-        self.tasks.manual_sleep.insert(id);
-        self.request_sleep(id);
+        self.request_sleep(id, true);
     }
 
     /// «Усыпить фоновые»: те же вкладки, что усыпил бы таймер (без звука,
@@ -212,8 +236,7 @@ impl App {
             return;
         }
         for &id in &ids {
-            self.tasks.manual_sleep.insert(id);
-            self.request_sleep(id);
+            self.request_sleep(id, false);
         }
     }
 }

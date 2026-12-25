@@ -114,8 +114,9 @@ pub struct Settings {
     /// Через сколько минут неактивности усыплять вкладку (0 — никогда).
     pub sleep_minutes: u32,
     /// Сколько фоновых вкладок держать загруженными (0 — без ограничения).
-    /// Лишние, самые давние, засыпают сразу.
     pub live_tabs: u32,
+    /// Держать в памяти недавние вкладки в пределах заданного лимита.
+    pub adaptive_memory: bool,
     /// Сайты, вкладки которых не засыпают, как с «не усыплять»: `youtube.com` —
     /// это и `www.youtube.com`, и `m.youtube.com` (см. `tabs::sleep::site`).
     #[serde(deserialize_with = "sleep::lenient_sites")]
@@ -194,6 +195,7 @@ impl Default for Settings {
             download_dir: String::new(),
             sleep_minutes: 5,
             live_tabs: 3,
+            adaptive_memory: true,
             no_sleep_sites: Vec::new(),
             colors: ThemeColors::default(),
             onboarded: false,
@@ -273,6 +275,9 @@ impl Settings {
         self.double_search = incoming.double_search;
         self.sleep_minutes = incoming.sleep_minutes.min(MAX_SLEEP_MINUTES);
         self.live_tabs = incoming.live_tabs.min(MAX_LIVE_TABS);
+        if let Some(on) = incoming.adaptive_memory {
+            self.adaptive_memory = on;
+        }
         // Интерфейс без списка сайтов поле не шлёт — тогда не трогаем.
         if let Some(sites) = incoming.no_sleep_sites {
             self.no_sleep_sites = sleep::clean_sites(&sites);
@@ -662,11 +667,16 @@ mod tests {
             "no_sleep_sites": [" https://www.YouTube.com/watch ", "junk", "youtube.com", "m.vk.com"],
         }))?);
         assert_eq!(s.live_tabs, 25);
+        s.apply(with(
+            serde_json::json!({"adaptive_memory": false, "sleep_minutes": 100_000}),
+        )?);
+        assert!(!s.adaptive_memory);
         assert_eq!(s.sleep_minutes, MAX_SLEEP_MINUTES);
         assert_eq!(s.no_sleep_sites, ["youtube.com", "m.vk.com"]);
         // Больше 30 — 30; 0 — без ограничения.
         s.apply(with(serde_json::json!({"live_tabs": 500}))?);
         assert_eq!(s.live_tabs, MAX_LIVE_TABS);
+        assert!(!s.adaptive_memory);
         s.apply(with(serde_json::json!({"live_tabs": 0}))?);
         assert_eq!(s.live_tabs, 0);
         // Без поля список не трогают, пустой — очищает.
@@ -689,6 +699,7 @@ mod tests {
         let old = serde_json::from_str::<Settings>(r#"{"live_tabs":0}"#)?.sanitized();
         assert!(old.no_sleep_sites.is_empty());
         assert_eq!(old.live_tabs, 0);
+        assert!(old.adaptive_memory);
         Ok(())
     }
 

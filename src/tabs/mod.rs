@@ -154,7 +154,10 @@ pub struct Tab {
     /// Позиция прокрутки, сохранённая при усыплении.
     pub scroll: Option<f64>,
     /// Когда запрошено усыпление: ждём от страницы позицию прокрутки.
-    pub sleep_requested: Option<Instant>,
+    pub sleep_requested: Option<sleep::Request>,
+    /// WebView2 сообщает о начале захвата, но не о его завершении.
+    /// До смены документа бережём звонок даже во время тишины.
+    pub capture: bool,
     /// В странице недописанный текст: не усыпляем, пока вкладку снова не откроют.
     pub keep_alive: bool,
     /// Человек попросил эту вкладку не усыплять (кнопка в адресной строке).
@@ -267,7 +270,10 @@ impl Tab {
     /// Флаги самой вкладки и список сайтов «не усыплять» не мешают её усыпить.
     /// Активность, звук и загрузки проверяет `App::sleep_candidates`: им нужен webview.
     pub fn may_sleep(&self, sites: &[String]) -> bool {
-        !self.kept_awake(sites) && !self.keep_alive && self.sleep_requested.is_none()
+        !self.capture
+            && !self.kept_awake(sites)
+            && !self.keep_alive
+            && self.sleep_requested.is_none()
     }
 }
 
@@ -523,6 +529,7 @@ impl TabStore {
             last_active: Instant::now(),
             scroll: None,
             sleep_requested: None,
+            capture: false,
             keep_alive: false,
             no_sleep: false,
             opener: None,

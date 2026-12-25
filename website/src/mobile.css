@@ -1,0 +1,336 @@
+@media (max-width: 1020px) {
+  .bar {
+    gap: 20px;
+  }
+  .actions {
+    gap: 15px;
+  }
+  nav {
+    gap: 14px;
+  }
+  .wrap {
+    width: 93%;
+  }
+  .center {
+    width: min(90%, 800px);
+  }
+  .showcase {
+    padding: 40px 5%;
+  }
+  .teaser {
+    padding: 46px 6%;
+  }
+}
+@media (max-width: 925px) {
+  #menu {
+    display: flex;
+    width: 34px;
+    height: 36px;
+  }
+  nav {
+    display: none;
+    position: absolute;
+    right: 3.5%;
+    top: 65px;
+    background: #1a1a1e;
+    border-radius: 16px;
+    padding: 12px;
+    box-shadow: 0 12px 35px #0007;
+    border: 1px solid var(--line);
+    align-items: flex-start;
+    gap: 6px;
+    min-width: 190px;
+  }
+  nav.open {
+    display: flex;
+    flex-direction: column;
+    animation: pop 0.25s;
+  }
+  nav a {
+    padding: 9px;
+  }
+  .tiles {
+    gap: 15px;
+  }
+  .tile h3 {
+    font-size: 16px;
+  }
+  .split p {
+    width: 40%;
+    font-size: 16px;
+  }
+  .foot {
+    flex-wrap: wrap;
+  }
+}
+@media (max-width: 700px) {
+  .bar {
+    height: 67px;
+    gap: 8px;
+  }
+  .actions {
+    gap: 12px;
+  }
+  .bar .pill {
+    height: 34px;
+    padding: 0 13px;
+    font-size: 13px;
+  }
+  .brand {
+    font-size: 24px;
+    gap: 5px;
+  }
+  .lang svg {
+    display: none;
+  }
+  .wrap,
+  .center {
+    width: calc(100% - 34px);
+  }
+  #home {
+    padding: 102px 0 40px;
+    min-height: auto;
+    align-items: flex-start;
+  }
+  #sky {
+    height: 550px;
+  }
+  h1 {
+    font-size: clamp(23px, 6.65vw, 40px);
+    gap: 0.22em;
+    white-space: nowrap;
+    min-height: 1.15em;
+  }
+  .lead {
+    max-width: 305px;
+    font-size: 14px;
+    margin: 12px auto 22px;
+    text-wrap: balance;
+  }
+  .composer {
+    padding: 12px 10px 10px;
+    border-radius: 17px;
+  }
+  textarea {
+    height: 58px;
+    font-size: 16px;
+  }
+  .tools {
+    gap: 0;
+    font-size: 13px;
+  }
+  .tools button {
+    padding: 0 6px;
+    gap: 5px;
+  }
+  #engines {
+    left: 10px;
+  }
+  .tiles {
+    grid-template-columns: 1fr;
+    gap: 28px;
+    margin-top: 18px;
+  }
+  .art {
+    aspect-ratio: 1.85;
+    border-radius: 16px;
+  }
+  .mark {
+    width: 20%;
+  }
+  .tile h3 {
+    font-size: 18px;
+    margin: 13px 0 5px;
+  }
+  .tile p {
+    max-width: none;
+  }
+  .below {
+    display: none;
+  }
+  .block {
+    padding: 46px 0;
+  }
+  h2 {
+    font-size: clamp(36px, 9vw, 54px);
+  }
+  .split,
+  .osInfo {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 20px;
+  }
+  .split {
+    margin-bottom: 26px;
+  }
+  .split p {
+    width: auto;
+  }
+  .showcase,
+  .installer {
+    padding: 8px;
+    border-radius: 20px;
+  }
+  .tabs {
+    padding: 8px;
+    gap: 1px;
+  }
+  .tabs button {
+    font-size: 13px;
+    padding: 0 8px;
+    gap: 5px;
+  }
+  .demo .tabs {
+    flex-wrap: wrap;
+  }
+  .demo .tabs button {
+    min-height: 29px;
+    font-size: 12px;
+  }
+  .address {
+    gap: 6px;
+    padding: 8px;
+  }
+  .address > svg {
+    display: none;
+  }
+  .preview {
+    grid-template-columns: 1fr;
+  }
+  article {
+    min-height: auto;
+    padding: 16px;
+  }
+  article p,
+  #caption,
+  details p {
+    font-size: 14px;
+  }
+  article h3 {
+    margin: 8px 0;
+  }
+  .lines {
+    display: none;
+  }
+  .teaser {
+    flex-direction: column-reverse;
+    gap: 20px;
+    padding: 28px 18px;
+    text-align: center;
+    border-radius: 21px;
+  }
+  .teaser img {
+    width: 160px;
+  }
+  .teaser p {
+    font-size: 16px;
+    margin: 14px auto 24px;
+  }
+  #instructions {
+    padding: 19px;
+    border-radius: 13px;
+  }
+  .installer .tabs {
+    padding-bottom: 8px;
+  }
+  .osInfo h3 {
+    font-size: 16px;
+  }
+  .faq {
+    grid-template-columns: 1fr;
+    gap: 24px;
+  }
+  summary {
+    font-size: 15px;
+    padding: 14px;
+    gap: 12px;
+  }
+  #wave {
+    height: 190px;
+  }
+  footer {
+    padding-top: 32px;
+  }
+  .foot {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    font-size: 13px;
+    gap: 28px 12px;
+  }
+  .foot .round {
+    grid-area: 1/2;
+    justify-self: end;
+  }
+  .foot > div:first-child {
+    grid-column: 1/3;
+    grid-row: 1;
+  }
+  #downloads {
+    padding: 22px;
+  }
+  #downloads h2 {
+    font-size: 27px;
+    padding-right: 24px;
+  }
+  #downloads a {
+    font-size: 13px;
+    gap: 9px;
+  }
+  .close {
+    width: 34px;
+    height: 34px;
+    right: 13px;
+    top: 15px;
+  }
+  .scene p {
+    font-size: 16px;
+  }
+  .history {
+    height: clamp(135px, 34dvh, 420px);
+  }
+  .chat small {
+    font-size: 12px;
+  }
+  .popup {
+    max-width: 95%;
+  }
+  .history p {
+    font-size: 14px;
+  }
+  .suggestions button {
+    font-size: 12px;
+  }
+  .lumiInner {
+    grid-template-columns: 100%;
+  }
+}
+@media (max-width: 385px) {
+  .actions {
+    gap: 8px;
+  }
+  .actions .pill svg,
+  #engine > svg:first-child,
+  #ask img {
+    display: none;
+  }
+  .brand {
+    font-size: 21px;
+  }
+  .installer .tabs button {
+    font-size: 12px;
+    padding: 0 6px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  :before,
+  :after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+  .reveal:not(.in) {
+    opacity: 1;
+    transform: none;
+  }
+}

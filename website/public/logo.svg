@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>Axiom</title>
+  <rect width="256" height="256" rx="58" fill="#0f0f13"/>
+  <path d="M78.1 183 L128 73 L177.9 183" fill="none" stroke="#f4f5fa" stroke-width="19" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="128" cy="154.9" r="12" fill="#8b9cff"/>
+</svg>

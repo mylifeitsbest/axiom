@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240">
+<defs>
+<radialGradient id="fur" cx=".35" cy=".29" r=".72">
+<stop stop-color="#fff"/><stop offset=".44" stop-color="#eeefff"/><stop offset=".74" stop-color="#c1c6ef"/><stop offset=".93" stop-color="#737ec9"/><stop offset="1" stop-color="#dae0ff"/>
+</radialGradient>
+<linearGradient id="ink" x2=".3" y2="1"><stop stop-color="#494b63"/><stop offset=".6" stop-color="#121320"/></linearGradient>
+<filter id="soft"><feGaussianBlur stdDeviation="4"/></filter>
+<filter id="dust"><feTurbulence baseFrequency=".7" numOctaves="3" stitchTiles="stitch"/><feComposite in2="SourceGraphic" operator="in"/><feBlend in2="SourceGraphic" mode="multiply"/></filter>
+<path id="star" d="M92 36Q120 -5 148 36L161 55Q167 66 187 68C245 73 247 113 209 141Q194 152 195 171C202 232 171 244 130 218Q120 211 110 218C69 244 38 232 45 171Q46 152 31 141C-7 113 -5 73 53 68Q73 66 79 55Z"/>
+</defs>
+<g transform="translate(-10 -8) rotate(10 120 125)"><use href="#star" fill="url(#fur)"/><use href="#star" fill="white" opacity=".14" filter="url(#dust)"/>
+<g fill="#898be7" filter="url(#soft)" opacity=".55"><ellipse cx="70" cy="147" rx="14" ry="7"/><ellipse cx="170" cy="147" rx="14" ry="7"/></g>
+<g fill="url(#ink)"><rect x="88" y="106" width="17" height="36" rx="9"/><rect x="135" y="106" width="17" height="36" rx="9"/></g>
+<g fill="white"><circle cx="94" cy="112" r="2.8"/><circle cx="141" cy="112" r="2.8"/></g></g></svg>

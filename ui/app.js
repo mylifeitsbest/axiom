@@ -804,6 +804,15 @@
   // тоже остаются в полосе, спрятанными (.wsx): места при перетаскивании считаются среди
   // всех вкладок окна.
   const tabEls = new Map();
+  // Состояние из Rust приходит сразу для всех вкладок, хотя часто меняется
+  // только одна. Запоминаем только то, что влияет на рисунок каждой плашки.
+  const stripPaint = new WeakMap();
+  function needsPaint(el, values) {
+    const old = stripPaint.get(el);
+    if (old && values.every((v, i) => v === old[i])) return false;
+    stripPaint.set(el, values);
+    return true;
+  }
   const grpEls = new Map();
   // Пока вкладку тащат, полоса не перестраивается: тащимая не должна прыгать назад.
   let tabsLater = false;
@@ -907,6 +916,7 @@
       el.addEventListener('animationend', () => el.classList.remove('in'), { once: true });
       grpEls.set(g.id, el);
     }
+    if (!needsPaint(el, [g.color, g.name, g.collapsed, count])) return el;
     el.dataset.gc = g.color;
     el.classList.toggle('gc', !!g.collapsed);
     el.classList.toggle('anon', !g.name);
@@ -957,8 +967,18 @@
         el.addEventListener('animationend', () => el.classList.remove('in'), { once: true });
         tabEls.set(t.id, el);
       }
-      el.classList.toggle('on', t.id === S.active);
-      el.classList.toggle('wsx', !inSpace(t));
+      const pair = t.split != null ? S.tabs[positions.get(t.split)] : null;
+      const left = !!pair && positions.get(t.id) < positions.get(pair.id);
+      const active = t.id === S.active;
+      const visible = inSpace(t);
+      if (!needsPaint(el, [active, visible, t.pinned, g?.id, g?.color, g?.collapsed, t.sleeping,
+        t.loading, t.no_sleep, t.site_no_sleep, pair?.id, left, pair?.title, pair?.url,
+        t.title, t.url, t.volume, t.audible, t.muted])) {
+        put(el);
+        continue;
+      }
+      el.classList.toggle('on', active);
+      el.classList.toggle('wsx', !visible);
       el.classList.toggle('pin', !!t.pinned);
       el.classList.toggle('grp', !!g);
       el.classList.toggle('gx', !!g?.collapsed);
@@ -968,8 +988,6 @@
       const awake = !!t.no_sleep || !!t.site_no_sleep;
       el.classList.toggle('nosleep', awake);
       // Пара разделённого вида — одной плашкой: левая (svl) и правая (svr) рядом.
-      const pair = t.split != null ? S.tabs[positions.get(t.split)] : null;
-      const left = !!pair && positions.get(t.id) < positions.get(pair.id);
       el.classList.toggle('svl', !!pair && left);
       el.classList.toggle('svr', !!pair && !left);
       const title = t.title || (t.url === NEWTAB ? 'Новая вкладка' : t.url);
@@ -978,7 +996,8 @@
       const pairTitle = pair ? pair.title || (pair.url === NEWTAB ? 'Новая вкладка' : pair.url) : '';
       el.title = (t.sleeping ? `${title} — спит` : awake ? `${title} — не засыпает` : title) + (pair ? `\nРядом с «${pairTitle}»` : '');
       renderTabSound(el, t);
-      const key = parseUrl(t.url)?.origin || t.url;
+      const origin = parseUrl(t.url)?.origin;
+      const key = origin && origin !== 'null' ? origin : t.url;
       const slot = el.querySelector('.favslot');
       if (slot.dataset.key !== key) { slot.dataset.key = key; slot.innerHTML = favHtml(t.url); }
       put(el);
@@ -1059,6 +1078,7 @@
     if (next !== vol) {
       // Сразу у себя: следующий щелчок считает от нового значения, не дожидаясь Rust.
       t.volume = next;
+      stripPaint.delete(el);
       renderTabSound(el, t);
       tm.sync();
       send({ cmd: 'set_volume', id: t.id, volume: next });
@@ -1145,6 +1165,7 @@
     // В какую группу встанет вкладка — видно сразу: она красится в её цвет.
     let group = el.dataset.g ? +el.dataset.g : null;
     const dragInto = (gid) => {
+      stripPaint.delete(el);
       const g = gid != null ? S.groups.find((x) => x.id === gid) : null;
       group = g ? g.id : null;
       el.classList.toggle('grp', !!g);

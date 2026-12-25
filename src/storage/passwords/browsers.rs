@@ -312,7 +312,7 @@ fn read_root(_root: &Path, _own: bool) -> Result<Read> {
 }
 
 #[cfg(windows)]
-mod windows {
+pub(super) mod windows {
     //! Ключ из `Local State` (DPAPI) и расшифровка паролей `v10`.
 
     use std::{ffi::c_void, path::Path, ptr};
@@ -352,7 +352,7 @@ mod windows {
     const CRYPTPROTECT_UI_FORBIDDEN: u32 = 0x1;
 
     /// Данные, защищённые DPAPI учётной записи Windows этого пользователя.
-    fn unprotect(data: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+    pub(in crate::storage::passwords) fn unprotect(data: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
         let input = Blob {
             len: u32::try_from(data.len()).ok()?,
             data: data.as_ptr().cast_mut(),
@@ -413,8 +413,7 @@ mod windows {
         Some(Zeroizing::new(text.to_owned()))
     }
 
-    #[cfg(test)]
-    pub(super) fn protect(data: &[u8]) -> Vec<u8> {
+    pub(in crate::storage::passwords) fn protect(data: &[u8]) -> Option<Vec<u8>> {
         #[link(name = "crypt32")]
         unsafe extern "system" {
             fn CryptProtectData(
@@ -428,7 +427,7 @@ mod windows {
             ) -> i32;
         }
         let input = Blob {
-            len: u32::try_from(data.len()).unwrap_or_default(),
+            len: u32::try_from(data.len()).ok()?,
             data: data.as_ptr().cast_mut(),
         };
         let mut output = Blob {
@@ -447,13 +446,15 @@ mod windows {
                 &mut output,
             )
         };
-        assert!(ok != 0 && !output.data.is_null());
+        if ok == 0 || output.data.is_null() {
+            return None;
+        }
         // SAFETY: как у CryptUnprotectData выше.
         let bytes =
             unsafe { std::slice::from_raw_parts(output.data, output.len as usize) }.to_vec();
         // SAFETY: буфер выделен DPAPI.
         unsafe { LocalFree(output.data.cast()) };
-        bytes
+        Some(bytes)
     }
 }
 
@@ -497,7 +498,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let key = [7_u8; 32];
         let mut wrapped = b"DPAPI".to_vec();
-        wrapped.extend(windows::protect(&key));
+        wrapped.extend(windows::protect(&key).unwrap());
         std::fs::write(
             root.path().join("Local State"),
             serde_json::json!({ "os_crypt": { "encrypted_key": STANDARD.encode(wrapped) } })
@@ -521,7 +522,7 @@ mod tests {
                 .encrypt(Nonce::from_slice(&nonce), "пароль-1".as_bytes())
                 .unwrap(),
         );
-        let old = windows::protect(b"old-secret");
+        let old = windows::protect(b"old-secret").unwrap();
         let rows: [(&str, &str, &[u8], i64); 5] = [
             ("https://a.example/login", "alice", &v10, 0),
             ("https://b.example/", "bob", &old, 0),

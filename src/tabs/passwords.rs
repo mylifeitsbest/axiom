@@ -22,12 +22,19 @@
 //! совпасть с адресом, который знает Rust.
 
 use serde::Deserialize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tao::event_loop::EventLoopProxy;
 use wry::WebView;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use super::TabId;
 use crate::{events::UserEvent, storage::passwords::normalize_origin};
+
+// Профиль один на процесс. Оба движка проверяют переключатель до чтения сообщения.
+static ENABLED: AtomicBool = AtomicBool::new(false);
+pub fn set_enabled(enabled: bool) {
+    ENABLED.store(enabled, Ordering::Relaxed);
+}
 
 pub const PAGE_SCRIPT: &str = include_str!("password.js");
 const FILL_SCRIPT: &str = include_str!("password_fill.js");
@@ -186,6 +193,44 @@ fn page_event(source: &str, body: &str, tab: TabId, private: bool) -> Option<Use
 }
 
 #[cfg(windows)]
+fn notify(core: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2, enabled: bool) {
+    let message = if enabled {
+        r#"{"axiomCapture":true}"#
+    } else {
+        r#"{"axiomCapture":false}"#
+    };
+    // SAFETY: живой webview, строка существует на протяжении вызова.
+    let _ = unsafe { core.PostWebMessageAsJson(&windows_core::HSTRING::from(message)) };
+}
+
+#[cfg(target_os = "linux")]
+#[allow(deprecated)] // WebKitGTK 2.38
+fn notify(view: &webkit2gtk::WebView, enabled: bool) {
+    use webkit2gtk::WebViewExt;
+    let js = if enabled {
+        "window.__axiomPasswordSet?.(true)"
+    } else {
+        "window.__axiomPasswordSet?.(false)"
+    };
+    view.run_javascript_in_world(js, WORLD, gtk::gio::Cancellable::NONE, |_| {});
+}
+
+pub fn sync(webview: &WebView, enabled: bool) {
+    #[cfg(windows)]
+    {
+        use wry::WebViewExtWindows;
+        notify(&webview.webview(), enabled);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use wry::WebViewExtUnix;
+        notify(&webview.webview(), enabled);
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let _ = (webview, enabled);
+}
+
+#[cfg(windows)]
 pub fn install(webview: &WebView, tab: TabId, private: bool, events: &EventLoopProxy<UserEvent>) {
     use webview2_com::{WebMessageReceivedEventHandler, take_pwstr};
     use windows_core::PWSTR;
@@ -194,7 +239,10 @@ pub fn install(webview: &WebView, tab: TabId, private: bool, events: &EventLoopP
     let events = events.clone();
     // Только документ главного фрейма: сообщения фреймов WebView2 сюда не отдаёт
     // (см. описание модуля), поэтому iframe рекламы не может выдать себя за сайт.
-    let handler = WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+    let handler = WebMessageReceivedEventHandler::create(Box::new(move |sender, args| {
+        if !ENABLED.load(Ordering::Relaxed) {
+            return Ok(());
+        }
         let Some(args) = args else {
             return Ok(());
         };
@@ -205,6 +253,12 @@ pub fn install(webview: &WebView, tab: TabId, private: bool, events: &EventLoopP
                 .and_then(|()| args.TryGetWebMessageAsString(&mut body))
         };
         let (source, mut body) = (take_pwstr(source), take_pwstr(body));
+        if read.is_ok() && body == "axiomCaptureReady" {
+            if let Some(core) = sender {
+                notify(&core, true);
+            }
+            return Ok(());
+        }
         let event = read
             .is_ok()
             .then(|| page_event(&source, &body, tab, private))
@@ -285,19 +339,31 @@ pub fn install(webview: &WebView, tab: TabId, private: bool, events: &EventLoopP
         }
     });
     let events = events.clone();
+    use gtk::prelude::ObjectExt;
+    let weak_view = view.downgrade();
     manager.connect_script_message_received(Some("axiomPassword"), move |_, result| {
-        let source = {
-            let page = page.borrow();
-            if page.pending {
-                return;
-            }
-            page.origin.clone()
-        };
-        let (Some(source), Some(value)) = (source, result.js_value()) else {
+        if !ENABLED.load(Ordering::Relaxed) {
+            return;
+        }
+        let Some(value) = result.js_value() else {
             return;
         };
         let mut body = value.to_str().to_string();
-        let event = page_event(&source, &body, tab, private);
+        if body == "axiomCaptureReady" {
+            if let Some(view) = weak_view.upgrade() {
+                notify(&view, true);
+            }
+            return;
+        }
+        // Начальная проверка переключателя возможна ещё до Committed.
+        // Для самих сообщений формы по-прежнему нужен подтверждённый адрес.
+        let event = {
+            let page = page.borrow();
+            page.origin
+                .as_deref()
+                .filter(|_| !page.pending)
+                .and_then(|source| page_event(source, &body, tab, private))
+        };
         body.zeroize();
         if let Some(event) = event {
             let _ = events.send_event(event);

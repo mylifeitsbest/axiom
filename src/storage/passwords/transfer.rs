@@ -204,8 +204,7 @@ struct Row {
 
 impl PasswordStore {
     /// Экспорт в новый CSV в формате Chrome: один контейнер или все (`None`).
-    /// Мастер-пароль спрашивается заново: открытое хранилище ещё не повод выгрузить
-    /// все пароли в файл.
+    /// Перед выгрузкой сверяем секрет системного хранилища с текущим ключом.
     pub fn export_csv(
         &mut self,
         container: Option<&str>,
@@ -227,7 +226,13 @@ impl PasswordStore {
             .context("Укажите папку экспорта")?
             .canonicalize()
             .context("Папка для экспорта не найдена")?;
-        if parent.starts_with(self.root.canonicalize()?) {
+        if parent.starts_with(self.root.canonicalize()?)
+            || self
+                .profile_root()
+                .join("passwords")
+                .canonicalize()
+                .is_ok_and(|legacy| parent.starts_with(legacy))
+        {
             bail!("Выберите папку вне хранилища паролей");
         }
         self.verify_master(master)

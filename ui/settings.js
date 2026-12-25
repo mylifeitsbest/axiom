@@ -136,7 +136,7 @@ function createPanels(ax) {
     { id: 'search', icon: 'sparkles', title: 'Поиск и ИИ', desc: 'Поисковая система и Google AI Mode.' },
     { id: 'translate', icon: 'translate', title: 'Перевод', desc: 'Страницы на других языках — в пару кликов.' },
     { id: 'memory', icon: 'cpu', title: 'Память', desc: 'Спящие вкладки не занимают ни мегабайта.' },
-    { id: 'passwords', icon: 'key', title: 'Пароли', desc: 'Локальные зашифрованные контейнеры, мастер-пароль и автозаполнение без сервера.' },
+    { id: 'passwords', icon: 'key', title: 'Пароли', desc: 'Локальное хранилище, автозаполнение и генератор паролей.' },
     { id: 'data', icon: 'database', title: 'Данные', desc: 'Закладки и история из Chrome, Edge, Firefox и других браузеров.' },
     { id: 'proxy', icon: 'net', title: 'WARP и прокси', desc: 'Вкладки и панель ИИ — через Cloudflare WARP или свой прокси. Включается здесь или щитом на панели.' },
     { id: 'extensions', icon: 'puzzle', title: 'Расширения', desc: 'Установка и управление расширениями Chrome и Firefox.' },
@@ -534,6 +534,7 @@ function createPanels(ax) {
     if (s.id === 'extensions') syncExtensions(true);
     if (s.id === 'proxy') syncProxy(sheet);
     if (s.id === 'helper') helper.opened();
+    if (s.id === 'passwords') ax.passwords.refresh();
   }
 
   // Поиск по настройкам: показываем подходящие строки из всех разделов.

@@ -1,7 +1,7 @@
 //! Локальный менеджер паролей с отдельными зашифрованными контейнерами.
 //!
-//! На диске нет открытых адресов, логинов и названий контейнеров. Мастер-пароль
-//! через Argon2id открывает случайный корневой ключ, тот — независимые ключи
+//! На диске нет открытых адресов, логинов и названий контейнеров. Случайный секрет
+//! из системного хранилища (в старом формате — мастер-пароль) через Argon2id открывает случайный корневой ключ, тот — независимые ключи
 //! контейнеров, а ключами контейнеров зашифрованы отдельные файлы записей.
 //! Ни один метод этого модуля не делает сетевых запросов.
 //!
@@ -30,6 +30,7 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 use super::{now_secs, private_dir, write_json};
 
 pub mod browsers;
+mod system_key;
 mod transfer;
 
 pub use transfer::{ImportReport, read_csv};
@@ -100,7 +101,7 @@ fn random_below(n: usize) -> usize {
     }
 }
 
-/// Секрет из интерфейса (мастер-пароль): в `Debug` не печатается, при сбросе затирается.
+/// Секрет из интерфейса для переноса или копирования: в `Debug` не печатается, при сбросе затирается.
 #[derive(Default, Deserialize, Zeroize, ZeroizeOnDrop)]
 #[serde(transparent)]
 pub struct Secret(String);
@@ -195,6 +196,7 @@ pub struct ContainerView {
 #[derive(Debug, Clone, Serialize)]
 pub struct Status {
     pub configured: bool,
+    pub legacy: bool,
     pub unlocked: bool,
     pub auto_lock_minutes: u64,
     /// Повреждённые контейнеры и записи, отложенные в `.bad` с разблокировки.
@@ -338,6 +340,8 @@ impl PasswordStore {
             configured: self.root.join(ROOT_FILE).is_file()
                 || self.root.join("vault.json.bad").is_file()
                 || self.root.join("containers").exists(),
+            legacy: self.profile_root().join("passwords/vault.json").is_file()
+                && !self.root.join("imported.json").is_file(),
             unlocked: self.root_key.is_some(),
             auto_lock_minutes: AUTO_LOCK.as_secs() / 60,
             damaged: self.set_aside,
@@ -468,11 +472,11 @@ impl PasswordStore {
         )
     }
 
-    /// Мастер-пароль ещё раз (перед экспортом): он должен открыть тот же
+    /// Сверка ключа ОС перед экспортом: он должен открыть тот же
     /// корневой ключ, которым открыто хранилище сейчас.
     pub fn verify_master(&mut self, master: &str) -> Result<()> {
         self.require_unlocked()?;
-        let wrong = || anyhow!("Неверный мастер-пароль");
+        let wrong = || anyhow!("Системный ключ не подходит к хранилищу");
         if master.is_empty() || master.len() > MAX_MASTER {
             return Err(wrong());
         }
@@ -531,12 +535,15 @@ impl PasswordStore {
     }
 
     pub fn create_container(&mut self, name: &str) -> Result<ContainerView> {
+        self.add_container(name, new_id())
+    }
+
+    fn add_container(&mut self, name: &str, id: String) -> Result<ContainerView> {
         self.require_unlocked()?;
         if self.containers.len() >= MAX_CONTAINERS {
             bail!("Достигнут предел: {MAX_CONTAINERS} контейнеров");
         }
         let name = validate_container_name(name)?;
-        let id = new_id();
         let parent = self.root.join("containers");
         // Контейнер собирается под именем, которое не похоже на номер, и только
         // готовым переименовывается: сбой посередине не оставит полуконтейнер.
@@ -1384,7 +1391,12 @@ mod tests {
         root
     }
 
-    fn draft(container: &str, origin: &str, username: &str, password: &str) -> EntryDraft {
+    pub(super) fn draft(
+        container: &str,
+        origin: &str,
+        username: &str,
+        password: &str,
+    ) -> EntryDraft {
         EntryDraft {
             id: None,
             container: container.to_owned(),

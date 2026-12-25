@@ -126,6 +126,8 @@ pub struct Settings {
     pub onboarded: bool,
     /// Принудительно затемнять сайты без своей тёмной темы (WebView2, после перезапуска).
     pub force_dark: bool,
+    /// Отдельная команда, чтобы старое окно не включило менеджер при смене темы.
+    pub password_manager: bool,
     /// Узнавать у GitHub о новых версиях (раз в несколько часов).
     pub check_updates: bool,
     /// Следить и за бета-версиями (каждый коммит в main, до выпуска версии).
@@ -196,6 +198,7 @@ impl Default for Settings {
             colors: ThemeColors::default(),
             onboarded: false,
             force_dark: false,
+            password_manager: true,
             check_updates: true,
             beta: None,
             gpu: crate::system::gpu::Gpu::Auto,
@@ -686,6 +689,16 @@ mod tests {
         let old = serde_json::from_str::<Settings>(r#"{"live_tabs":0}"#)?.sanitized();
         assert!(old.no_sleep_sites.is_empty());
         assert_eq!(old.live_tabs, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn password_manager_choice_survives_older_windows() -> serde_json::Result<()> {
+        assert!(serde_json::from_str::<Settings>("{}")?.password_manager);
+        let mut off =
+            serde_json::from_str::<Settings>(r#"{"password_manager":false}"#)?.sanitized();
+        off.apply(incoming("duckduckgo", "")?);
+        assert_eq!(serde_json::to_value(&off)?["password_manager"], false);
         Ok(())
     }
 

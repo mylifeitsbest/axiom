@@ -17,11 +17,23 @@
   const post = webkit ? body => webkit.postMessage(body)
     : webview?.postMessage ? webview.postMessage.bind(webview) : null;
   if (!post) return;
+  // Пока браузер не подтвердил включение, даже не читаем содержимое форм.
+  // При смене настройки тот же канал отключает уже загруженные страницы.
+  let enabled = false;
+  if (webkit) {
+    window.__axiomPasswordSet = on => { enabled = on === true; };
+  } else {
+    webview.addEventListener('message', e => {
+      if (typeof e.data?.axiomCapture === 'boolean') enabled = e.data.axiomCapture;
+    });
+  }
+  post('axiomCaptureReady');
   const stringify = JSON.stringify;
   // Сайт документа, прочитанный здесь: Rust сверяет его со своим адресом вкладки.
   const send = message => post(stringify({ ...message, origin: location.origin }));
 
   document.addEventListener('click', event => {
+    if (!enabled) return;
     const input = event.target;
     if (!event.isTrusted || !(input instanceof HTMLInputElement) ||
         input.disabled || input.readOnly || /(?:new-password|one-time-code)/.test(input.autocomplete)) return;
@@ -34,6 +46,7 @@
   }, true);
 
   document.addEventListener('submit', event => {
+    if (!enabled) return;
     try {
       const form = event.target;
       if (!(form instanceof HTMLFormElement)) return;

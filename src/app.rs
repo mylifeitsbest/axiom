@@ -287,6 +287,7 @@ impl App {
         );
         crate::stats::set_beta(updater.beta());
         let history = History::load(&paths);
+        crate::tabs::passwords::set_enabled(settings.password_manager);
         let passwords = passwords::Manager::new(&paths.root, events.clone());
         let pinned = Pinned::load(&paths);
         let bookmarks = Bookmarks::load(&paths);
@@ -678,6 +679,9 @@ impl App {
     }
 
     fn on_ui_inner(&mut self, cmd: UiCmd) -> Result<Flow> {
+        if !self.settings.password_manager && passwords::needs_manager(&cmd) {
+            return Ok(Flow::Continue);
+        }
         match cmd {
             UiCmd::Ready => {
                 self.send(&ToUi::Settings {
@@ -810,30 +814,22 @@ impl App {
                 container,
                 query: q,
             }),
-            UiCmd::PasswordUnlock {
-                request,
-                master,
-                confirmation,
-            } => self.passwords.command(passwords::Command::Unlock {
-                win: self.cur,
-                request,
-                master,
-                confirmation,
-            }),
-            UiCmd::PasswordLock { request } => self.passwords.command(passwords::Command::Lock {
-                win: self.cur,
-                request,
-            }),
+            UiCmd::PasswordEnabled { enabled } => self.password_enabled(enabled),
+            UiCmd::PasswordLegacy { request, master } => {
+                self.passwords.command(passwords::Command::Legacy {
+                    win: self.cur,
+                    request,
+                    master,
+                })
+            }
             UiCmd::PasswordImport {
                 request,
                 container,
                 source,
             } => self.password_import(request, container, &source),
             UiCmd::PasswordExport {
-                request,
-                container,
-                master,
-            } => self.password_export(request, container, master),
+                request, container, ..
+            } => self.password_export(request, container),
             UiCmd::PasswordExportShow => self.password_export_show(),
             UiCmd::PasswordImportDelete => self.password_import_delete(),
             UiCmd::PasswordSources { request } => {
@@ -899,30 +895,15 @@ impl App {
                 numbers,
                 symbols,
             } => self.password_generate(request, length, uppercase, numbers, symbols),
-            UiCmd::PasswordOfferSave {
-                id,
-                container,
-                master,
-                confirmation,
-            } => self.password_offer_save(
-                id,
-                container,
-                master.map(crate::storage::passwords::Secret::take),
-                confirmation.map(crate::storage::passwords::Secret::take),
-            ),
+            UiCmd::PasswordOfferSave { id, container } => self.password_offer_save(id, container),
             UiCmd::PasswordOfferDismiss { id } => self.password_offer_dismiss(id),
             UiCmd::PasswordFill { id } => self.password_fill_panel(id),
-            UiCmd::PasswordFillUnlock {
-                id,
-                master,
-                confirmation,
-            } => self.password_fill_unlock(id, master.take(), confirmation.take()),
             UiCmd::PasswordFillApply {
                 id,
                 container,
                 entry,
             } => self.password_fill_apply(id, container, entry),
-            UiCmd::PasswordCopy { text } => self.password_copy(text),
+            UiCmd::PasswordCopy { text } => self.password_copy(text.take()),
             #[cfg(windows)]
             UiCmd::ExtensionsList => self.run_extensions(extensions::Action::List),
             #[cfg(windows)]

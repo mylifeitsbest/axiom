@@ -342,15 +342,12 @@ pub enum UiCmd {
         #[serde(default)]
         q: String,
     },
-    /// Мастер-пароли — [`Secret`]: в `Debug` команды их не видно, после — затираются.
-    PasswordUnlock {
+    PasswordEnabled {
+        enabled: bool,
+    },
+    PasswordLegacy {
         request: u64,
         master: Secret,
-        #[serde(default)]
-        confirmation: Secret,
-    },
-    PasswordLock {
-        request: u64,
     },
     /// Импорт в контейнер: `source` — `csv` (файл, выбранный в системном окне),
     /// `axiom` (пароли прежних версий) или браузер (`chrome`, `edge`…).
@@ -365,9 +362,7 @@ pub enum UiCmd {
         request: u64,
         #[serde(default)]
         container: Option<String>,
-        /// Мастер-пароль ещё раз: без него экспорт не выполняется.
-        #[serde(default)]
-        master: Secret,
+        confirmed: bool,
     },
     /// Показать в папке файл последнего экспорта.
     PasswordExportShow,
@@ -418,23 +413,13 @@ pub enum UiCmd {
         id: u64,
         #[serde(default)]
         container: Option<String>,
-        #[serde(default)]
-        master: Option<Secret>,
-        #[serde(default)]
-        confirmation: Option<Secret>,
     },
     PasswordOfferDismiss {
         id: u64,
     },
-    /// Список для текущего сайта, разблокировка из панели и явная вставка выбранной записи.
+    /// Список для текущего сайта и явная вставка выбранной записи.
     PasswordFill {
         id: u64,
-    },
-    PasswordFillUnlock {
-        id: u64,
-        master: Secret,
-        #[serde(default)]
-        confirmation: Secret,
     },
     PasswordFillApply {
         id: u64,
@@ -443,7 +428,7 @@ pub enum UiCmd {
     },
     /// «Копировать пароль»: в буфер обмена кладёт Rust — мимо журнала буфера и на 30 с.
     PasswordCopy {
-        text: String,
+        text: Secret,
     },
     #[cfg(windows)]
     ExtensionsList,
@@ -1161,25 +1146,17 @@ fn validate(cmd: &UiCmd) -> Result<(), IpcError> {
             }
             short(q, 256, "query")?;
         }
-        UiCmd::PasswordUnlock {
-            request,
-            master,
-            confirmation,
-        }
-        | UiCmd::PasswordFillUnlock {
-            id: request,
-            master,
-            confirmation,
-        } => {
-            if *request == 0 {
+        UiCmd::PasswordLegacy { request, master } => {
+            if *request == 0 || master.expose().is_empty() {
                 return Err(IpcError::Invalid("password_request"));
             }
             short(master.expose(), 1024, "master")?;
-            short(confirmation.expose(), 1024, "master")?;
         }
-        UiCmd::PasswordLock { request }
+        UiCmd::PasswordExport {
+            confirmed: false, ..
+        } => return Err(IpcError::Invalid("password_confirmation")),
+        UiCmd::PasswordExport { request, .. }
         | UiCmd::PasswordImport { request, .. }
-        | UiCmd::PasswordExport { request, .. }
         | UiCmd::PasswordSources { request }
         | UiCmd::PasswordContainerDelete { request, .. }
         | UiCmd::PasswordContainerCreate { request, .. }
@@ -1205,13 +1182,9 @@ fn validate(cmd: &UiCmd) -> Result<(), IpcError> {
             short(source, 16, "password_source")?;
         }
         UiCmd::PasswordExport {
-            container, master, ..
-        } => {
-            if let Some(container) = container {
-                short(container, 32, "password_id")?;
-            }
-            short(master.expose(), 1024, "master")?;
-        }
+            container: Some(container),
+            ..
+        } => short(container, 32, "password_id")?,
         UiCmd::PasswordSave { draft, .. } => {
             short(&draft.container, 32, "password_id")?;
             short(&draft.origin, 2048, "site")?;
@@ -1231,28 +1204,16 @@ fn validate(cmd: &UiCmd) -> Result<(), IpcError> {
             return Err(IpcError::Invalid("password_length"));
         }
         UiCmd::PasswordOfferSave {
-            container,
-            master,
-            confirmation,
+            container: Some(container),
             ..
-        } => {
-            if let Some(container) = container {
-                short(container, 32, "password_id")?;
-            }
-            if let Some(master) = master {
-                short(master.expose(), 1024, "master")?;
-            }
-            if let Some(confirmation) = confirmation {
-                short(confirmation.expose(), 1024, "master")?;
-            }
-        }
+        } => short(container, 32, "password_id")?,
         UiCmd::PasswordFillApply {
             container, entry, ..
         } => {
             short(container, 32, "password_id")?;
             short(entry, 32, "password_id")?;
         }
-        UiCmd::PasswordCopy { text } => short(text, 4096, "password")?,
+        UiCmd::PasswordCopy { text } => short(text.expose(), 4096, "password")?,
         UiCmd::TranslatePrefs { prefs } if !prefs.is_valid() => {
             return Err(IpcError::Invalid("translate"));
         }
@@ -1824,12 +1785,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn password_export_needs_explicit_confirmation() {
+        assert!(parse(r#"{"cmd":"password_export","request":1}"#).is_err());
+        assert!(parse(r#"{"cmd":"password_export","request":1,"confirmed":false}"#).is_err());
+        assert!(parse(r#"{"cmd":"password_export","request":1,"confirmed":true}"#).is_ok());
+        assert!(parse(r#"{"cmd":"password_unlock","request":1,"master":"ignored"}"#).is_err());
+    }
+
+    #[test]
     fn master_passwords_never_reach_debug_output() {
         for raw in [
-            r#"{"cmd":"password_unlock","request":1,"master":"hunter2 master","confirmation":"hunter2 master"}"#,
-            r#"{"cmd":"password_fill_unlock","id":1,"master":"hunter2 master"}"#,
-            r#"{"cmd":"password_offer_save","id":1,"master":"hunter2 master","confirmation":"hunter2 master"}"#,
-            r#"{"cmd":"password_export","request":1,"container":"c","master":"hunter2 master"}"#,
+            r#"{"cmd":"password_legacy","request":1,"master":"hunter2 master"}"#,
+            r#"{"cmd":"password_copy","text":"hunter2 master"}"#,
             r#"{"cmd":"password_save","request":1,"draft":{"id":null,"container":"c","origin":"https://a.example","username":"u","password":"hunter2 master","note":"hunter2 master"}}"#,
         ] {
             let Ok(cmd) = parse(raw) else {

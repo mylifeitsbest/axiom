@@ -28,7 +28,7 @@ use zeroize::{Zeroize, Zeroizing};
 use super::App;
 use crate::{
     events::UserEvent,
-    ipc::ToUi,
+    ipc::{ToUi, UiCmd},
     storage::passwords::{
         ContainerView, Entry, EntryDraft, EntrySummary, ImportReport, PasswordStore, Secret,
         Status,
@@ -155,8 +155,6 @@ pub(super) enum Command {
         request: u64,
         container: Option<String>,
         path: PathBuf,
-        /// Экспорт без мастер-пароля не выполняется.
-        master: Secret,
     },
     Sources {
         win: WinId,
@@ -168,16 +166,12 @@ pub(super) enum Command {
         container: Option<String>,
         query: String,
     },
-    Unlock {
+    Legacy {
         win: WinId,
         request: u64,
         master: Secret,
-        confirmation: Secret,
     },
-    Lock {
-        win: WinId,
-        request: u64,
-    },
+    Lock,
     ContainerCreate {
         win: WinId,
         request: u64,
@@ -214,8 +208,6 @@ pub(super) enum Command {
     FillList {
         tab: TabId,
         origin: String,
-        master: Option<String>,
-        confirmation: Option<String>,
     },
     Fill {
         tab: TabId,
@@ -229,8 +221,6 @@ pub(super) enum Command {
     },
     OfferSave {
         offer: PendingOffer,
-        master: Option<String>,
-        confirmation: Option<String>,
     },
     Tick,
     Shutdown,
@@ -316,7 +306,7 @@ pub(super) struct Manager {
 
 impl Manager {
     pub fn new(root: &Path, events: EventLoopProxy<UserEvent>) -> Self {
-        let store = PasswordStore::new(root);
+        let store = PasswordStore::automatic(root);
         let status = store.status();
         let (tx, rx) = mpsc::channel();
         let worker = std::thread::Builder::new()
@@ -524,29 +514,53 @@ fn run(store: PasswordStore, rx: mpsc::Receiver<Command>, events: EventLoopProxy
                 container,
                 query,
             } => {
-                let result = snapshot(&mut store, container.as_deref(), &query);
-                emit(
-                    &events,
-                    Event::State {
-                        win,
-                        request,
-                        result,
-                    },
-                );
+                // Первое окно не создаёт пустое хранилище и не вызывает диалог связки
+                // ключей Linux. Оно откроется по действию человека.
+                let was_closed = !store.is_unlocked();
+                let result = (if request != 0 || (cfg!(windows) && store.status().configured) {
+                    store.open_automatic().map_err(error)
+                } else {
+                    Ok(())
+                })
+                .and_then(|_| snapshot(&mut store, container.as_deref(), &query));
+                if was_closed && request != 0 && container.is_none() && query.is_empty() {
+                    done(&events, win, request, result);
+                } else {
+                    emit(
+                        &events,
+                        Event::State {
+                            win,
+                            request,
+                            result,
+                        },
+                    );
+                }
             }
-            Command::Unlock {
+            Command::Legacy {
                 win,
                 request,
                 master,
-                confirmation,
             } => {
-                let result = open_vault(&mut store, master.expose(), confirmation.expose());
-                drop((master, confirmation));
-                changed(&events, &mut store, win, request, result);
+                let imported = store.import_legacy(master.expose()).map_err(error);
+                drop(master);
+                let result = imported.and_then(|notice| {
+                    snapshot(&mut store, None, "").map(|state| Snapshot {
+                        notice: Some(notice),
+                        ..state
+                    })
+                });
+                done(&events, win, request, result);
             }
-            Command::Lock { win, request } => {
+            Command::Lock => {
                 store.lock();
-                changed(&events, &mut store, win, request, Ok(()));
+                // Если в другом окне уже успели включить менеджер обратно,
+                // закроем и его устаревшие подсказки до нового открытия.
+                emit(
+                    &events,
+                    Event::AutoLock {
+                        result: snapshot(&mut store, None, ""),
+                    },
+                );
             }
             Command::Import {
                 win,
@@ -588,13 +602,11 @@ fn run(store: PasswordStore, rx: mpsc::Receiver<Command>, events: EventLoopProxy
                 request,
                 container,
                 path,
-                master,
             } => {
                 let result = store
-                    .export_csv(container.as_deref(), &path, master.expose())
+                    .export_automatic(container.as_deref(), &path)
                     .map(|count| (path, count))
                     .map_err(error);
-                drop(master);
                 let result = result.and_then(|(path, count)| {
                     snapshot(&mut store, None, "").map(|state| Snapshot {
                         notice: Some(format!(
@@ -682,12 +694,7 @@ fn run(store: PasswordStore, rx: mpsc::Receiver<Command>, events: EventLoopProxy
                     },
                 );
             }
-            Command::FillList {
-                tab,
-                origin,
-                master,
-                confirmation,
-            } => fill_list(&mut store, &events, tab, origin, master, confirmation),
+            Command::FillList { tab, origin } => fill_list(&mut store, &events, tab, origin),
             Command::Fill {
                 tab,
                 origin,
@@ -707,11 +714,7 @@ fn run(store: PasswordStore, rx: mpsc::Receiver<Command>, events: EventLoopProxy
                 let existing = store.without_touch(|store| find_existing(store, &offer.draft));
                 emit(&events, Event::OfferChecked { offer, existing });
             }
-            Command::OfferSave {
-                offer,
-                master,
-                confirmation,
-            } => save_offer(&mut store, &events, offer, master, confirmation),
+            Command::OfferSave { offer } => save_offer(&mut store, &events, offer),
             Command::Tick => {
                 if store.lock_if_idle() {
                     emit(
@@ -830,44 +833,26 @@ fn import_notice(report: &ImportReport) -> String {
     text
 }
 
-/// Создание и разблокировка используют один и тот же путь и для страницы, и для панели.
-fn open_vault(store: &mut PasswordStore, master: &str, confirmation: &str) -> Result<(), String> {
-    if store.status().configured {
-        store.unlock(master).map_err(error)
-    } else {
-        if master != confirmation {
-            return Err("Мастер-пароли не совпадают".into());
-        }
-        store.create(master).map_err(error)
-    }
-}
-
 fn fill_list(
     store: &mut PasswordStore,
     events: &EventLoopProxy<UserEvent>,
     tab: TabId,
     origin: String,
-    master: Option<String>,
-    confirmation: Option<String>,
 ) {
-    let mut error_text = None;
-    if let Some(mut master) = master {
-        let mut confirmation = confirmation.unwrap_or_default();
-        let result = open_vault(store, &master, &confirmation);
-        master.zeroize();
-        confirmation.zeroize();
-        if let Err(err) = result {
-            error_text = Some(err);
-        } else if let Ok(state) = snapshot(store, None, "") {
-            emit(
-                events,
-                Event::State {
-                    win: 0,
-                    request: 0,
-                    result: Ok(state),
-                },
-            );
-        }
+    let was_locked = !store.is_unlocked();
+    let mut error_text = store.open_automatic().err().map(error);
+    if was_locked
+        && error_text.is_none()
+        && let Ok(state) = snapshot(store, None, "")
+    {
+        emit(
+            events,
+            Event::State {
+                win: 0,
+                request: 0,
+                result: Ok(state),
+            },
+        );
     }
     let status = store.status();
     let entries = if error_text.is_none() && status.unlocked {
@@ -921,19 +906,9 @@ fn find_existing(store: &mut PasswordStore, draft: &EntryDraft) -> Existing {
     found
 }
 
-fn save_offer(
-    store: &mut PasswordStore,
-    events: &EventLoopProxy<UserEvent>,
-    offer: PendingOffer,
-    master: Option<String>,
-    confirmation: Option<String>,
-) {
+fn save_offer(store: &mut PasswordStore, events: &EventLoopProxy<UserEvent>, offer: PendingOffer) {
     let result = (|| {
-        if let Some(master) = master.as_deref() {
-            open_vault(store, master, confirmation.as_deref().unwrap_or_default())?;
-        } else if !store.is_unlocked() {
-            return Err("Введите мастер-пароль".into());
-        }
+        store.open_automatic().map_err(error)?;
         // Проверяем заново: хранилище могли только что открыть или поменять.
         let saved = match find_existing(store, &offer.draft) {
             Existing::Same => Saved::Same,
@@ -977,19 +952,66 @@ fn save_offer(
         };
         Ok((snapshot(store, None, "")?, saved))
     })();
-    if let Some(mut master) = master {
-        master.zeroize();
-    }
-    if let Some(mut confirmation) = confirmation {
-        confirmation.zeroize();
-    }
     emit(events, Event::Offer { offer, result });
 }
 
+/// Выключение охватывает и команды, уже отправленные из другого окна.
+/// Независимый генератор и его копирование не обращаются к хранилищу.
+pub(super) fn needs_manager(cmd: &UiCmd) -> bool {
+    matches!(
+        cmd,
+        UiCmd::PasswordList { .. }
+            | UiCmd::PasswordLegacy { .. }
+            | UiCmd::PasswordImport { .. }
+            | UiCmd::PasswordExport { .. }
+            | UiCmd::PasswordExportShow
+            | UiCmd::PasswordImportDelete
+            | UiCmd::PasswordSources { .. }
+            | UiCmd::PasswordEngineClear
+            | UiCmd::PasswordContainerCreate { .. }
+            | UiCmd::PasswordContainerRename { .. }
+            | UiCmd::PasswordContainerDelete { .. }
+            | UiCmd::PasswordSave { .. }
+            | UiCmd::PasswordDelete { .. }
+            | UiCmd::PasswordReveal { .. }
+            | UiCmd::PasswordOfferSave { .. }
+            | UiCmd::PasswordOfferDismiss { .. }
+            | UiCmd::PasswordFill { .. }
+            | UiCmd::PasswordFillApply { .. }
+    )
+}
+
 impl App {
+    pub(super) fn password_enabled(&mut self, enabled: bool) {
+        self.settings.password_manager = enabled;
+        crate::tabs::passwords::set_enabled(enabled);
+        for webview in self.tabs.iter().filter_map(|tab| tab.webview.as_ref()) {
+            crate::tabs::passwords::sync(webview, enabled);
+        }
+        if !enabled {
+            self.passwords.command(Command::Lock);
+            self.passwords.status.unlocked = false;
+            self.passwords.clear_offers();
+            self.passwords.last_import = None;
+            self.passwords.last_export = None;
+            self.passwords.muted.clear();
+            self.passwords.last_field.clear();
+            self.passwords.last_offer.clear();
+            crate::system::clipboard::clear_now();
+        }
+        if let Err(err) = self.settings.save(&self.paths) {
+            eprintln!("Не удалось сохранить настройку паролей: {err:#}");
+            self.send(&ToUi::Toast { text: "Настройка паролей применена только до перезапуска. Проверьте доступ к профилю" });
+        }
+        self.send(&ToUi::Settings {
+            settings: &self.settings,
+        });
+    }
+
     pub(super) fn password_submit(&mut self, submission: Submission) {
         // Инкогнито не сохраняет форм: на диске остался бы след такого входа.
-        if self.tabs.is_private(submission.tab)
+        if !self.settings.password_manager
+            || self.tabs.is_private(submission.tab)
             || !self.password_tab_open(submission.tab)
             || self.live_password_origin(submission.tab).ok().as_deref()
                 != Some(submission.origin.as_str())
@@ -1065,6 +1087,9 @@ impl App {
     /// «щелчок» и сам, поэтому — только для открытой вкладки окна, где человек сейчас,
     /// не чаще раза в секунду и не поверх предложения сохранить пароль.
     pub(super) fn password_field(&mut self, tab: TabId, origin: String, x: f64, y: f64) {
+        if !self.settings.password_manager {
+            return;
+        }
         let in_front = self
             .tabs
             .win_of(tab)
@@ -1108,6 +1133,9 @@ impl App {
     }
 
     pub(super) fn password_event(&mut self, event: Event) {
+        if !self.settings.password_manager {
+            return;
+        }
         match event {
             Event::State {
                 request, result, ..
@@ -1227,6 +1255,9 @@ impl App {
     }
 
     pub(super) fn passwords_refresh(&self) {
+        if !self.settings.password_manager {
+            return;
+        }
         self.passwords.command(Command::List {
             win: self.cur,
             request: 0,
@@ -1236,35 +1267,26 @@ impl App {
     }
 
     pub(super) fn passwords_tick(&mut self) {
-        self.passwords.command(Command::Tick);
+        if !self.settings.password_manager {
+            return;
+        }
+        if self.passwords.status.unlocked {
+            self.passwords.command(Command::Tick);
+        }
+        if self.passwords.offers.is_empty() {
+            return;
+        }
         let ids = self.passwords.prune_offers();
         if !ids.is_empty() {
             self.send(&ToUi::PasswordOffersClear { ids });
         }
     }
 
-    pub(super) fn password_offer_save(
-        &mut self,
-        id: u64,
-        container: Option<String>,
-        mut master: Option<String>,
-        mut confirmation: Option<String>,
-    ) {
+    pub(super) fn password_offer_save(&mut self, id: u64, container: Option<String>) {
         if let Some(offer) = self.passwords.offers.get(&id) {
             let mut offer = offer.copy();
             offer.draft.container = container.unwrap_or_default();
-            self.passwords.command(Command::OfferSave {
-                offer,
-                master: master.take(),
-                confirmation: confirmation.take(),
-            });
-        } else {
-            if let Some(master) = &mut master {
-                master.zeroize();
-            }
-            if let Some(confirmation) = &mut confirmation {
-                confirmation.zeroize();
-            }
+            self.passwords.command(Command::OfferSave { offer });
         }
     }
 
@@ -1274,36 +1296,8 @@ impl App {
 
     pub(super) fn password_fill_panel(&mut self, tab: TabId) {
         match self.live_password_origin(tab) {
-            Ok(origin) => self.passwords.command(Command::FillList {
-                tab,
-                origin,
-                master: None,
-                confirmation: None,
-            }),
+            Ok(origin) => self.passwords.command(Command::FillList { tab, origin }),
             Err(error) => self.send(&ToUi::Toast { text: &error }),
-        }
-    }
-
-    pub(super) fn password_fill_unlock(
-        &mut self,
-        tab: TabId,
-        master: String,
-        confirmation: String,
-    ) {
-        match self.live_password_origin(tab) {
-            Ok(origin) => self.passwords.command(Command::FillList {
-                tab,
-                origin,
-                master: Some(master),
-                confirmation: Some(confirmation),
-            }),
-            Err(error) => {
-                let mut master = master;
-                let mut confirmation = confirmation;
-                master.zeroize();
-                confirmation.zeroize();
-                self.send(&ToUi::Toast { text: &error });
-            }
         }
     }
 
@@ -1406,12 +1400,7 @@ impl App {
     }
 
     /// Выгрузка в CSV: куда — человек выбирает в системном окне «Сохранить».
-    pub(super) fn password_export(
-        &mut self,
-        request: u64,
-        container: Option<String>,
-        master: Secret,
-    ) {
+    pub(super) fn password_export(&mut self, request: u64, container: Option<String>) {
         let picked = crate::system::dialog::pick(
             &self.win().window,
             crate::system::dialog::Pick::SaveCsv,
@@ -1420,7 +1409,6 @@ impl App {
             Some("Пароли Axiom.csv"),
         );
         let Some(path) = picked else {
-            drop(master);
             self.password_cancelled(request);
             return;
         };
@@ -1429,7 +1417,6 @@ impl App {
             request,
             container,
             path,
-            master,
         });
     }
 
@@ -1570,6 +1557,7 @@ mod tests {
             worker: None,
             status: Status {
                 configured: true,
+                legacy: false,
                 unlocked: true,
                 auto_lock_minutes: 15,
                 damaged: 0,

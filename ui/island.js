@@ -430,6 +430,7 @@ function createIsland(ax) {
   function zone(video) {
     const tabs = $('#tabs');
     if (!enabled || ax.layout() === 'side' || !tabs || !tabs.offsetParent) return null;
+    if (!$('#tabsBack').hidden) return null;
     const b = tabs.getBoundingClientRect();
     const row = rowTabs(b);
     const at = (cx, iw) => ({ cx, l: cx - zoneOf(iw) / 2, r: cx + zoneOf(iw) / 2, iw });

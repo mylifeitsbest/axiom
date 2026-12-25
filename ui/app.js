@@ -790,13 +790,67 @@
   // Пока вкладку тащат, полоса не перестраивается: тащимая не должна прыгать назад.
   let tabsLater = false;
   const tabsWord = (n) => (n % 10 === 1 && n % 100 !== 11 ? 'вкладка' : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? 'вкладки' : 'вкладок');
+  const strip = $('#tablist');
+  const backStep = $('#tabsBack');
+  const nextStep = $('#tabsNext');
+  let stripFrame = 0;
+  let followActive = false;
+  let previousActive = null;
+  function stepState() {
+    if (backStep.hidden) return;
+    backStep.disabled = strip.scrollLeft < 1;
+    nextStep.disabled = strip.scrollLeft + strip.clientWidth >= strip.scrollWidth - 1;
+  }
+  // Меняются и окно, и ширина вкладок (в том числе в конце анимации).
+  // При обновлении заголовка или звука не отбираем прокрутку у пользователя.
+  function fitStrip(follow = false) {
+    followActive ||= follow;
+    if (stripFrame) return;
+    stripFrame = requestAnimationFrame(() => {
+      stripFrame = 0;
+      const side = app.dataset.layout === 'side';
+      const box = $('#tabs');
+      const room = box.clientWidth - $('#newTabBtn').offsetWidth - 2;
+      strip.classList.toggle('tight', !side && room < 126);
+      const scroll = !side && strip.scrollWidth > room + 1;
+      if (backStep.hidden === scroll) {
+        backStep.hidden = nextStep.hidden = !scroll;
+        isl.sync();
+      }
+      const active = tabEls.get(S.active);
+      if (followActive && active && !active.classList.contains('drag')) {
+        if (side) active.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        else {
+          const left = active.offsetLeft;
+          const right = left + active.offsetWidth;
+          if (left < strip.scrollLeft) strip.scrollLeft = left;
+          else if (right > strip.scrollLeft + strip.clientWidth) strip.scrollLeft = right - strip.clientWidth;
+        }
+      }
+      followActive = false;
+      stepState();
+    });
+  }
+  const stripSize = new ResizeObserver(() => fitStrip(true));
+  stripSize.observe($('#tabs'));
+  stripSize.observe(strip);
+  strip.addEventListener('scroll', stepState, { passive: true });
+  strip.addEventListener('transitionend', (e) => {
+    if (e.propertyName === 'max-width') fitStrip(e.target.classList.contains('on') || e.target.classList.contains('out'));
+  });
+  for (const [btn, dir] of [[backStep, -1], [nextStep, 1]]) {
+    btn.addEventListener('click', () => {
+      strip.scrollLeft += dir * Math.max(36, strip.clientWidth - 36);
+    });
+  }
   // Что стоит в полосе: метки групп и вкладки по порядку (ключи для сравнения).
   function stripKeys() {
     const keys = [];
+    const groups = new Set(S.groups.map((g) => g.id));
     let open = null;
     for (const t of S.tabs) {
       const g = t.group ?? null;
-      if (g !== null && g !== open && S.groups.some((x) => x.id === g)) keys.push('g' + g);
+      if (g !== null && g !== open && groups.has(g)) keys.push('g' + g);
       open = g;
       keys.push('t' + t.id);
     }
@@ -812,14 +866,18 @@
       tabEls.delete(id);
       el.classList.remove('in');
       el.classList.add('out');
-      setTimeout(() => el.remove(), ms(420) + 30);
+      setTimeout(() => { el.remove(); fitStrip(); }, ms(420) + 30);
     }
     // Rust переставил вкладки (закрепили, открепили, собрали в группу) — вкладки
     // и метки групп плавно едут на новые места.
     const was = $$('.tab:not(.out), .tgrp', list).map((x) => (x.classList.contains('tgrp') ? 'g' + x.dataset.g : 't' + x.dataset.id));
     const now = stripKeys().filter((k) => (k[0] === 'g' ? grpEls.has(+k.slice(1)) : tabEls.has(+k.slice(1))));
-    if (was.filter((k) => now.includes(k)).join() !== now.join()) flip(() => placeTabs(list));
+    const kept = new Set(now);
+    const changed = was.filter((k) => kept.has(k)).join() !== now.join();
+    if (changed) flip(() => placeTabs(list));
     else placeTabs(list);
+    fitStrip(changed || S.active !== previousActive);
+    previousActive = S.active;
   }
   function groupLabel(g, count) {
     let el = grpEls.get(g.id);
@@ -851,7 +909,12 @@
       grpEls.delete(gid);
       el.remove();
     }
-    const shownGroups = new Set(S.groups.filter(groupShown).map((g) => g.id));
+    const shownGroups = new Set();
+    const positions = new Map();
+    S.tabs.forEach((t, i) => {
+      positions.set(t.id, i);
+      if (t.group != null && inSpace(t)) shownGroups.add(t.group);
+    });
     let prev = null;
     const put = (node) => {
       let want = prev ? prev.nextElementSibling : list.firstElementChild;
@@ -887,12 +950,13 @@
       const awake = !!t.no_sleep || !!t.site_no_sleep;
       el.classList.toggle('nosleep', awake);
       // Пара разделённого вида — одной плашкой: левая (svl) и правая (svr) рядом.
-      const pair = t.split != null ? S.tabs.find((x) => x.id === t.split) : null;
-      const left = !!pair && S.tabs.indexOf(t) < S.tabs.indexOf(pair);
+      const pair = t.split != null ? S.tabs[positions.get(t.split)] : null;
+      const left = !!pair && positions.get(t.id) < positions.get(pair.id);
       el.classList.toggle('svl', !!pair && left);
       el.classList.toggle('svr', !!pair && !left);
       const title = t.title || (t.url === NEWTAB ? 'Новая вкладка' : t.url);
-      el.querySelector('.tt').textContent = title;
+      const label = el.querySelector('.tt');
+      if (label.textContent !== title) label.textContent = title;
       const pairTitle = pair ? pair.title || (pair.url === NEWTAB ? 'Новая вкладка' : pair.url) : '';
       el.title = (t.sleeping ? `${title} — спит` : awake ? `${title} — не засыпает` : title) + (pair ? `\nРядом с «${pairTitle}»` : '');
       renderTabSound(el, t);
@@ -952,6 +1016,11 @@
     volTipTimer = setTimeout(() => volTip.classList.remove('on'), 900);
   }
   $('#tablist').addEventListener('wheel', (e) => {
+    if (!backStep.hidden && !e.target.closest('.ta') && !e.ctrlKey && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+      e.preventDefault();
+      strip.scrollLeft += e.deltaY * (e.deltaMode === 1 ? 36 : e.deltaMode === 2 ? strip.clientWidth : 1);
+      return;
+    }
     // Linux: громкость вкладок пока выключена (см. src/tabs/volume.rs).
     if (SYS.platform === 'linux') return;
     const b = e.target.closest('.ta');
@@ -1016,7 +1085,7 @@
     let dragging = false;
     let torn = false;
     let last = e;
-    el.setPointerCapture(e.pointerId);
+    try { el.setPointerCapture(e.pointerId); } catch { return; }
     // Вкладку отпустили над другим пространством в переключателе — она уходит туда.
     let toSpace = null;
     const move = (ev) => {
@@ -1085,6 +1154,8 @@
         const order = $$('.tab:not(.out)', $('#tablist')).map((x) => +x.dataset.id);
         send({ cmd: 'move_tab', id, to: order.indexOf(id), group });
         isl.sync();
+      } else if (ev.type === 'pointercancel') {
+        return;
       } else if (onClose) {
         send({ cmd: 'close_tab', id });
       } else if (onSound) {
@@ -1127,6 +1198,10 @@
   }
   // Метка группы: щелчок сворачивает и разворачивает группу.
   $('#tablist').addEventListener('click', (e) => {
+    if (e.detail === 0 && e.target.closest('.tx')) {
+      send({ cmd: 'close_tab', id: +e.target.closest('.tab').dataset.id });
+      return;
+    }
     const lab = e.target.closest('.tgrp');
     if (!lab) return;
     const g = S.groups.find((x) => x.id === +lab.dataset.g);

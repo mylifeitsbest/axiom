@@ -85,6 +85,23 @@ input,textarea,select{font:inherit;color:inherit}
 /* ---------- вкладки ---------- */
 .tabs{display:flex;align-items:center;gap:2px;min-width:0;flex:1 1 auto;align-self:stretch}
 .tablist{display:flex;align-items:center;gap:2px;min-width:0;flex:0 1 auto}
+/* Полоса прокручивается независимо от кнопок окна и «+». Даже со звуком
+   крестик активной вкладки должен целиком помещаться в минимальную ширину. */
+.app:not([data-layout=side]) .tablist{position:relative;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;overscroll-behavior-x:contain;align-self:stretch}
+.tablist::-webkit-scrollbar{display:none}
+.ib.strip-step{flex:none;width:20px;height:26px}
+.app[data-layout=one] .tabs{min-width:132px}
+.strip-step:disabled{opacity:.35}
+[data-layout=side] .strip-step{display:none}
+.app:not([data-layout=side]) .tab.on:not(.pin),[data-layout=two] .tab:not(.pin){min-width:76px;padding:0 4px 0 7px;gap:4px}
+.app:not([data-layout=side]) .tablist.tight .tab.on:not(.pin){min-width:52px;padding:0 3px;gap:3px}
+.tablist.tight .tab.on.snd .fav,.tablist.tight .tab.on .tmem{display:none}
+.app:not([data-layout=side]) .tab:not(.pin) .tx{color:var(--t2)}
+.app:not([data-layout=side]) .tab:not(.pin) .tx:hover{color:var(--t1)}
+.app:not([data-layout=side]) .tab.mem:not(.pin) .tmem{flex:0 1 auto;min-width:0;overflow:hidden;padding:0}
+.app:not([data-layout=side]) .tablist.tight .tab.mem .tmem{display:none}
+.app:not([data-layout=side]) .tab.mem:not(.pin) .tt{flex:1 1 0}
+.app[data-layout=one] .tab:not(.on) .tmem{display:none}
 .tab{position:relative;display:flex;align-items:center;gap:7px;height:30px;padding:0 5px 0 9px;border-radius:calc(var(--r)*.8);color:var(--t2);flex:0 1 190px;width:190px;max-width:190px;min-width:34px;white-space:nowrap;overflow:hidden;transition:max-width var(--d3) var(--e),background-color var(--d2),color var(--d2),opacity var(--d2),transform var(--d2) var(--e)}
 .tab:hover{background:color-mix(in oklab,var(--s1) 55%,transparent);color:var(--t1)}
 .tab.on{background:var(--tab-on,var(--s1));color:var(--t1)}

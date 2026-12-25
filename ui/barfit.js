@@ -17,7 +17,7 @@ function createBarFit(ax) {
   const acts = $('#acts');
   const more = $('#moreBtn');
   const omni = $('#omni');
-  const TABS_MIN = 120;
+  const TABS_MIN = 158;
   const FIELD_MIN = 80;
   const EXT_MAX = 188;
 

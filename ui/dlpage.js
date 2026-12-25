@@ -196,7 +196,7 @@ function createDlPage(ax) {
       + `${selected.has(d.id) ? ' sel' : ''}${busy.has(d.id) ? ' busy' : ''}`;
   }
   // Строка — один элемент с data-id: на него же потом вешаются и другие жесты.
-  function rowHtml(d) {
+  function contents(d) {
     const { ext, color } = ax.dl.badge(d.name);
     const fill = d.ask ? 'var(--dl-warn)' : d.status === 'cancelled' || d.status === 'failed' || !d.exists ? 'var(--t3)' : color;
     const barHtml = ax.dl.progressBar(d);
@@ -204,14 +204,20 @@ function createDlPage(ax) {
     const ask = d.ask
       ? '<span class="dl-ask"><button class="btn" data-a="cancel">Удалить</button><button class="btn ghost" data-a="keep">Сохранить всё равно</button></span>'
       : '';
-    const drag = openable(d) && canDrag ? ` data-drag-file="${d.id}"` : '';
-    return `<div class="${rowClass(d)}" data-id="${d.id}"${drag} tabindex="0" role="listitem" title="${ax.esc(tip(d))}">`
-      + `<input type="checkbox" class="dpg-ck" tabindex="-1" aria-label="Выбрать «${ax.esc(d.name)}»"${selected.has(d.id) ? ' checked' : ''}>`
+    return `<input type="checkbox" class="dpg-ck" tabindex="-1" aria-label="Выбрать «${ax.esc(d.name)}»"${selected.has(d.id) ? ' checked' : ''}>`
       + `<span class="dl-ext" style="--f:${fill}">${ext ? ax.esc(ext) : icon('file')}</span>`
       + `<span class="dr-main"><span class="dr-top"><span class="dr-name">${marked(d.name)}</span>${pill(d)}</span>`
       + `<span class="dr-sub">${subHtml(d)}</span>${barHtml}${ask}</span>`
-      + `<span class="dr-end"><span class="dr-acts">${actsHtml(d)}</span><span class="dr-time">${timeOf(d.at)}</span></span></div>`;
+      + `<span class="dr-end"><span class="dr-acts">${actsHtml(d)}</span><span class="dr-time">${timeOf(d.at)}</span></span>`;
   }
+  function rowHtml(d, eager) {
+    const drag = openable(d) && canDrag ? ` data-drag-file="${d.id}"` : '';
+    return `<div class="${rowClass(d)}" data-id="${d.id}"${drag} tabindex="0" role="listitem" title="${ax.esc(tip(d))}">${eager ? contents(d) : ''}</div>`;
+  }
+  const viewport = ax.rowViewport(page, list, '.dr', (row) => {
+    const d = byId.get(+row.dataset.id);
+    if (d) row.innerHTML = contents(d);
+  });
   const rowEl = (id) => list.querySelector(`.dr[data-id="${id}"]`);
 
   // Строки рисуются частями по мере прокрутки: тысяча строк разом — треть секунды.
@@ -234,11 +240,17 @@ function createDlPage(ax) {
         out += `<section class="dpg-g" data-day="${key}"><h4 class="dpg-gt">${ax.esc(dayLabel(date))}</h4><div class="dpg-card">`;
         day = key;
       }
-      if (out) out += rowHtml(d); else cont += rowHtml(d);
+      // Строки с прогрессом или вопросом могут менять высоту во время загрузки.
+      const html = rowHtml(d, i < 32 || d.status === 'active' || d.ask);
+      if (out) out += html; else cont += html;
     }
     if (out) out += '</div></section>';
     if (cont) last.lastElementChild.insertAdjacentHTML('beforeend', cont);
     if (out) list.insertAdjacentHTML('beforeend', out);
+    const rows = list.getElementsByClassName('dr');
+    for (let i = drawn; i < to; i++) {
+      if (visible[i].status !== 'active' && !visible[i].ask) viewport.observe(rows[i]);
+    }
     drawn = to;
   }
   // Низ нарисованного подошёл к экрану — ещё часть.
@@ -267,7 +279,8 @@ function createDlPage(ax) {
     const focusAt = focusId == null ? -1 : was.findIndex((d) => d.id === focusId);
     const want = Math.max(STEP, drawn);
     const top = page.scrollTop;
-    list.textContent = '';
+    viewport.disconnect();
+    list.replaceChildren();
     drawn = 0;
     draw(want);
     page.scrollTop = top;
@@ -617,6 +630,7 @@ function createDlPage(ax) {
 
   // ---------- сообщения из Rust ----------
   function onList(m) {
+    if (tabId == null) return;
     items = Array.isArray(m.items) ? m.items : [];
     byId = new Map(items.map((d) => [d.id, d]));
     canDrag = !!m.can_drag;
@@ -653,6 +667,19 @@ function createDlPage(ax) {
     if (!on) {
       if (shown) { togglePrune(false); toggleConfirm(false); }
       shown = false;
+      if (tabId != null && !ax.exists(tabId)) {
+        clearTimeout(searchTimer);
+        tabId = anchor = null;
+        q = input.value = '';
+        items = [];
+        visible = [];
+        words = [];
+        selected.clear();
+        byId.clear();
+        drawn = 0;
+        viewport.disconnect();
+        list.replaceChildren();
+      }
       return;
     }
     if (shown && id === tabId) return;

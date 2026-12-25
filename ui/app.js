@@ -1462,13 +1462,39 @@
     frequent: () => B.newtab_frequent !== false,
     setFrequent(on) { B.newtab_frequent = !!on; saveSettings(true); panels.sync(); },
   });
+  // История и загрузки. Лёгкая строка сохраняет прокрутку, адрес и порядок
+  // фокуса. Значки, подсветку и кнопки строим только вблизи экрана.
+  function rowViewport(page, list, selector, paint) {
+    function fill(row) {
+      if (row && !row.firstChild) paint(row);
+    }
+    const observer = new IntersectionObserver((changes) => {
+      for (const { target, isIntersecting } of changes) {
+        if (!target.isConnected || target.classList.contains('out')) continue;
+        if (isIntersecting) fill(target);
+        else if (target.firstChild && !target.contains(document.activeElement)) target.replaceChildren();
+      }
+    }, { root: page, rootMargin: '1000px 0px' });
+    // Клавиатура и программный фокус могут опередить уведомление наблюдателя.
+    list.addEventListener('focusin', (e) => fill(e.target.closest(selector)));
+    return {
+      fill, observe: (el) => observer.observe(el), unobserve: (el) => observer.unobserve(el),
+      disconnect: () => observer.disconnect(),
+    };
+  }
   // ---------- вкладка истории (ui/history.js) ----------
-  const hist = createHistory({ esc, send, ms, speed, toast: (t) => toast(t), favHtml: (u) => favHtml(u) });
+  const hist = createHistory({
+    esc, send, ms, speed, rowViewport, exists: (id) => S.tabs.some((t) => t.id === id && isHistory(t)),
+    toast: (t) => toast(t), favHtml: (u) => favHtml(u),
+  });
   // ---------- диспетчер задач (ui/tasks.js) и память вкладки под курсором ----------
   const tk = createTasks({ esc, send, ms, speed, favHtml: (u) => favHtml(u), tabs: () => S.tabs, openSettings: (s) => openSettings(s) });
   const tmem = createTabMem({ send, tabs: () => S.tabs, last: () => tk.last() });
   // ---------- вкладка загрузок (ui/dlpage.js) ----------
-  const dp = createDlPage({ esc, send, toast: (t) => toast(t), copyText: (t) => copyText(t), dl });
+  const dp = createDlPage({
+    esc, send, rowViewport, exists: (id) => S.tabs.some((t) => t.id === id && isDownloads(t)),
+    toast: (t) => toast(t), copyText: (t) => copyText(t), dl,
+  });
   function renderContent() {
     const t = activeTab();
     // Новая вкладка на экране: активная или вторая половина пары рядом со страницей.

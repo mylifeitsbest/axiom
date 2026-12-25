@@ -51,7 +51,7 @@ function createHistory(ax) {
   let q = '';
   let words = [];
   let items = [];
-  let urls = new Set();
+  const urls = new Map();
   let next = 0;
   let hasMore = false;
   let found = 0;
@@ -75,7 +75,11 @@ function createHistory(ax) {
     const date = d.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' });
     return `${cap(weekday)}, ${date}${d.getFullYear() !== now.getFullYear() ? ` ${d.getFullYear()}` : ''}`;
   }
-  const timeOf = (d) => d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+  let clock;
+  function timeOf(d) {
+    clock ??= new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit' });
+    return clock.format(d);
+  }
 
   function plural(n, one, few, many) {
     const a = n % 10, b = n % 100;
@@ -112,6 +116,11 @@ function createHistory(ax) {
       + `<span class="hr-main"><span class="hr-title">${marked(title)}</span><span class="hr-host">${marked(hostOf(e.url))}</span></span>`
       + `<button class="ib sm hr-x" data-h="delete" title="Удалить из истории" aria-label="Удалить «${ax.esc(title)}» из истории">${icon('x')}</button>`;
   }
+  const viewport = ax.rowViewport(page, list, '.hr', (row) => {
+    const entry = urls.get(row.dataset.url);
+    if (entry) row.innerHTML = rowHtml(entry);
+  });
+
   function makeRow(e) {
     const el = document.createElement('div');
     el.className = 'hr';
@@ -119,7 +128,8 @@ function createHistory(ax) {
     el.setAttribute('role', 'listitem');
     el.dataset.url = e.url;
     el.title = e.title.trim() ? `${e.title.trim()}\n${e.url}` : e.url;
-    el.innerHTML = rowHtml(e);
+    if (items.length <= 40) viewport.fill(el);
+    viewport.observe(el);
     return el;
   }
   function makeGroup(d) {
@@ -137,7 +147,7 @@ function createHistory(ax) {
     const frag = document.createDocumentFragment();
     for (const e of batch) {
       if (typeof e?.url !== 'string' || urls.has(e.url)) continue;
-      urls.add(e.url);
+      urls.set(e.url, e);
       e.title = typeof e.title === 'string' ? e.title : '';
       e.last = +e.last || 0;
       items.push(e);
@@ -152,9 +162,10 @@ function createHistory(ax) {
     list.append(frag);
   }
   function resetList() {
-    list.textContent = '';
+    viewport.disconnect();
+    list.replaceChildren();
     items = [];
-    urls = new Set();
+    urls.clear();
     next = 0;
   }
 
@@ -254,6 +265,7 @@ function createHistory(ax) {
     if (focus) neighbor?.focus({ preventScroll: true });
     row.classList.add('out');
     ax.send({ cmd: 'history_delete', url });
+    viewport.unobserve(row);
     urls.delete(url);
     items = items.filter((e) => e.url !== url);
     next = Math.max(0, next - 1);
@@ -381,6 +393,17 @@ function createHistory(ax) {
     if (!on) {
       if (shown) toggleClear(false);
       shown = false;
+      // При переключении оставляем поиск и позицию. После закрытия вкладки
+      // освобождаем даже список, который уже был спрятан в фоне.
+      if (tabId != null && !ax.exists(tabId)) {
+        clearTimeout(searchTimer);
+        tabId = waiting = null;
+        hasMore = refresh = false;
+        q = input.value = '';
+        words = [];
+        resetList();
+        empty.replaceChildren();
+      }
       return;
     }
     if (shown && id === tabId) return;

@@ -428,12 +428,21 @@ function createTasks(ax) {
     if (on === shown) { if (on) sync(); return; }
     shown = on;
     clearInterval(poll);
-    if (!on) { tip.classList.remove('on'); return; }
+    if (!on) {
+      tip.classList.remove('on');
+      // Карточке вкладки нужен последний замер, но не сотни строк диспетчера.
+      rows.clear();
+      partRows.clear();
+      list.replaceChildren();
+      partsEl.replaceChildren();
+      hist = [];
+      return;
+    }
     hist = [];
     page.scrollTop = 0;
     ask();
     poll = setInterval(ask, 1000);
-    if (last) { renderTabs(last); }
+    if (last) { renderTabs(last); renderParts(last); }
   }
 
   return { render, onData, sync, isShown: () => shown, last: () => last };

@@ -314,6 +314,11 @@ pub enum UiCmd {
     AiAsk {
         query: String,
     },
+    /// Изображение из буфера обмена после подтверждения в панели.
+    ImageSearch {
+        query: String,
+        jpeg: String,
+    },
     /// «Новый разговор» в шапке панели ИИ.
     AiNew,
     AiPopOut,
@@ -987,6 +992,18 @@ fn validate(cmd: &UiCmd) -> Result<(), IpcError> {
             short(q, MAX_INPUT, "query")?
         }
         UiCmd::Suggest { q } | UiCmd::Find { q, .. } => short(q, 2048, "query")?,
+        UiCmd::ImageSearch { query, jpeg } => {
+            short(query, 1200, "query")?;
+            short(jpeg, 240 * 1024, "image")?;
+            if !jpeg.starts_with("/9j/")
+                || !jpeg.len().is_multiple_of(4)
+                || !jpeg
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+            {
+                return Err(IpcError::Invalid("image"));
+            }
+        }
         UiCmd::AgentAsk { body, .. } => short(body, crate::agent::MAX_BODY, "agent")?,
         UiCmd::HideSite { url, .. } | UiCmd::UnpinSite { url } => short(url, 2048, "site")?,
         UiCmd::PinSite {
@@ -1821,6 +1838,24 @@ mod tests {
             "x".repeat(17)
         );
         assert!(parse(&long).is_err());
+    }
+
+    #[test]
+    fn image_search_only_accepts_bounded_jpeg_data() {
+        let request = |jpeg: &str| {
+            serde_json::json!({"cmd":"image_search","query":"кот","jpeg":jpeg}).to_string()
+        };
+        assert!(parse(&request("/9j/2Q==")).is_ok());
+        for bad in [
+            "",
+            "http://example.org",
+            "/9j/<script>",
+            "/9j/!",
+            "data:image/jpeg;base64,/9j/",
+        ] {
+            assert!(parse(&request(bad)).is_err());
+        }
+        assert!(parse(&request(&format!("/9j/{}", "A".repeat(240 * 1024)))).is_err());
     }
 
     #[test]

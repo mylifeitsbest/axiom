@@ -63,6 +63,37 @@ impl App {
         self.ai_command(true, Some(&query))
     }
 
+    /// На отдельной пустой странице, чтобы не передать фото скриптам открытого
+    /// сайта. В адресе, сеансе и истории вкладки самих байтов нет.
+    pub(super) fn image_search(&mut self, query: &str, jpeg: &str) -> Result<()> {
+        if self.win().private {
+            return Ok(());
+        }
+        let form = lens_form(query, jpeg)?;
+        let id = self.tabs.add(
+            self.cur,
+            "about:blank".into(),
+            "Google Lens".into(),
+            false,
+            None,
+        );
+        if let Some(tab) = self.tabs.get_mut(id) {
+            tab.lens_form = Some(form);
+        }
+        if self.wake(id).is_err() {
+            self.tabs.remove(id, false);
+            self.send(&ToUi::Toast {
+                text: "Не удалось открыть поиск по изображению",
+            });
+            return Ok(());
+        }
+        if self.ai.open && self.ai_win == self.cur {
+            self.ai_command(false, None)?;
+        }
+        self.activate(id);
+        Ok(())
+    }
+
     /// Панель не пустила к себе `url` — страницу не из AI Mode. Если человек сам
     /// по ней щёлкнул, она открывается во вкладке, как ссылка из панели в новом окне.
     /// Переадресация и скрипт страницы без клика, а также всё, что случилось
@@ -173,6 +204,59 @@ impl App {
                 }
             }
         }
+        Ok(())
+    }
+}
+
+/// Единичный POST в Google Lens. Текст попадает в URL только после кодирования,
+/// изображение — в тело формы. Имена и метаданные исходных файлов не копируются.
+fn lens_form(query: &str, jpeg: &str) -> Result<String> {
+    let mut url = url::Url::parse("https://lens.google.com/v3/upload?ep=cntpubb&re=df&s=4")?;
+    if !query.is_empty() {
+        url.query_pairs_mut().append_pair("q", query);
+    }
+    let body = serde_json::to_string(jpeg)?.replace('<', "\\u003c");
+    Ok(format!(
+        r#"(() => {{
+  if (location.href !== 'about:blank' || self !== top || window.opener) return;
+  const form = document.createElement('form');
+  form.method = 'post';
+  form.enctype = 'multipart/form-data';
+  form.action = "{url}";
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.name = 'encoded_image';
+  const bytes = Uint8Array.from(atob({body}), c => c.charCodeAt(0));
+  const files = new DataTransfer();
+  files.items.add(new File([bytes], 'image.jpg', {{type:'image/jpeg'}}));
+  input.files = files.files;
+  form.hidden = true;
+  form.append(input);
+  document.body.textContent = 'Открываем Google Lens…';
+  document.body.append(form);
+  form.submit();
+}})()"#
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lens_keeps_image_out_of_the_url() -> Result<()> {
+        let js = lens_form("кошка & \"</script>", "/9j/2Q==")?;
+        assert!(js.contains("https://lens.google.com/v3/upload?"));
+        assert!(js.contains("%26+%22%3C%2Fscript%3E"));
+        assert!(
+            !js.split("const input")
+                .next()
+                .unwrap_or_default()
+                .contains("/9j/")
+        );
+        assert!(js.contains("multipart/form-data"));
+        assert!(js.contains("encoded_image"));
+        assert!(!js.contains("</script>"));
         Ok(())
     }
 }

@@ -658,8 +658,92 @@ function createHelper(ax, h) {
       return { clientX: Math.round(r.left + 48), clientY: Math.round(r.top + Math.min(r.height, 60) / 2) };
     };
 
+    // Только явная отправка из строки может прикрепить снимок. Подсказка,
+    // команда из адресной строки и новый разговор никогда его не отправят.
+    let image = '';
+    let revision = 0;
+    let pending = false;
+    const goButton = $('.hp-go', root);
+    const preview = document.createElement('div');
+    preview.className = 'hp-photo';
+    preview.hidden = true;
+    function clearImage() {
+      revision++;
+      pending = false;
+      image = '';
+      preview.hidden = true;
+      preview.replaceChildren();
+      goButton.title = 'Спросить (Enter)';
+      goButton.setAttribute('aria-label', 'Спросить');
+    }
+    if (opt.toGoogle && !ax.incognito) {
+      input.title = 'Ctrl+V — вставить изображение для поиска в Google Lens';
+      $('.hp-ask', root).before(preview);
+      input.addEventListener('paste', async (e) => {
+        const file = Array.from(e.clipboardData?.files || []).find((f) => f.type.startsWith('image/'));
+        if (!file) return;
+        e.preventDefault();
+        clearImage();
+        const current = revision;
+        pending = true;
+        preview.hidden = false;
+        preview.textContent = 'Готовим изображение…';
+        const img = new Image();
+        const url = URL.createObjectURL(file);
+        try {
+          if (!/^image\/(png|jpeg|webp|gif|bmp|avif)$/i.test(file.type) || file.size > 25 * 1024 * 1024) throw Error();
+          img.src = url;
+          await img.decode();
+          if (current !== revision) return;
+          const canvas = document.createElement('canvas');
+          const ctx = canvas.getContext('2d');
+          // Перерисовка убирает метаданные. Оставляем запас для текста и JSON
+          // в пределах 256 КиБ одного сообщения (src/ipc.rs).
+          let scale = Math.min(1, 1800 / Math.max(img.naturalWidth, img.naturalHeight));
+          for (let i = 0; i < 7; i++, scale *= .78) {
+            canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+            canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+            ctx.fillStyle = '#fff';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', .88));
+            if (current !== revision) return;
+            if (!blob) throw Error();
+            if (blob.size > 180 * 1024) continue;
+            const data = await new Promise((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onerror = reject;
+              reader.onload = () => resolve(reader.result);
+              reader.readAsDataURL(blob);
+            });
+            if (current !== revision) return;
+            if (!data.startsWith('data:image/jpeg;base64,')) throw Error();
+            image = data.split(',')[1];
+            pending = false;
+            preview.innerHTML = '<img alt="Вставленное изображение"><span>Поиск в Google Lens<small>Откроется в новой вкладке</small></span><button class="ib" title="Убрать изображение" aria-label="Убрать изображение">' + icon('x') + '</button>';
+            $('img', preview).src = data;
+            $('button', preview).onclick = () => { clearImage(); input.focus(); };
+            goButton.title = 'Искать по изображению в Google Lens (Enter)';
+            goButton.setAttribute('aria-label', goButton.title);
+            return;
+          }
+          throw Error();
+        } catch {
+          if (current !== revision) return;
+          clearImage();
+          ax.toast('Не удалось вставить изображение. Попробуйте PNG или JPEG до 25 МБ.');
+        } finally { URL.revokeObjectURL(url); }
+      });
+    }
+    function submit() {
+      if (pending || busy) return;
+      if (!image) { ask(input.value); return; }
+      ax.send({ cmd: 'image_search', query: input.value.trim(), jpeg: image });
+      input.value = '';
+      clearImage();
+    }
     input.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); ask(input.value); }
+      if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); submit(); }
     });
     root.addEventListener('click', onClick);
     if (opt.panel) {
@@ -699,7 +783,7 @@ function createHelper(ax, h) {
     // под ответом Google его нет (CSS, .hello).
     function hero() {
       const list = [...(aiOn() ? SUGGEST_AI : SUGGEST), ...(opt.toGoogle ? [SUGGEST_ASK] : [])];
-      const sub = opt.toGoogle ? 'Скажите, что сделать в браузере, или задайте вопрос — на него ответит Google AI Mode.' : 'Скажите, что поменять, — найду настройку и покажу.';
+      const sub = opt.toGoogle ? 'Скажите, что сделать в браузере, или задайте вопрос — на него ответит Google AI Mode. Вставьте фото по Ctrl+V для поиска в Google Lens.' : 'Скажите, что поменять, — найду настройку и покажу.';
       const note = aiOn() ? 'Просьбы разбирает ИИ помощника на своём сервере. Выключить — «Настройки → Поиск и ИИ».' : 'Помощник отвечает сам, без сети, и только про настройки.';
       const el = document.createElement('div');
       el.className = 'hp-hero hello';
@@ -720,7 +804,7 @@ function createHelper(ax, h) {
     function onClick(e) {
       const b = e.target.closest('button');
       if (!b || !root.contains(b)) return;
-      if (b.dataset.hp === 'send') ask(input.value);
+      if (b.dataset.hp === 'send') submit();
       else if (b.dataset.hpAsk) ask(b.dataset.hpAsk);
       else if (b.dataset.hpGo) go(targets[+b.dataset.hpGo]);
       else if (b.dataset.hpSec) opt.reveal(b.dataset.hpSec);
@@ -846,6 +930,7 @@ function createHelper(ax, h) {
 
     return {
       ask,
+      clearImage,
       focus: () => input.focus({ preventScroll: true }),
       // Чат открыли: внизу последнее, курсор в поле.
       opened() {
@@ -857,6 +942,7 @@ function createHelper(ax, h) {
       // Ответ, который ещё думается, в новый разговор не попадёт.
       reset() {
         if (!opt.panel) return;
+        clearImage();
         talk++;
         log.textContent = '';
         turns.length = 0;

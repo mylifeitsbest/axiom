@@ -2003,6 +2003,7 @@
   let aiShown = false;
   let chatOnly = false;
   let chat = null;
+  let focusChat = false;
   const panelOpen = () => S.aiOpen || chatOnly;
   // Вопрос Google AI Mode в этой же панели. Идёт разговор — вопрос дописывается в него
   // (поле Google спрятано, в панели одна строка), нет — Google начинает новый.
@@ -2028,6 +2029,7 @@
     $('#ai').classList.toggle('g', googleShown());
     if (open === aiShown) { googleReady(); return; }
     aiShown = open;
+    if (!open) chat?.clearImage();
     clearTimeout(aiTimer);
     aiTimer = 0;
     aiReady = false;
@@ -2042,7 +2044,11 @@
       return;
     }
     app.classList.toggle('ai-open', open);
-    if (open) chatView();
+    if (open) {
+      const current = chatView();
+      if (focusChat) current.opened();
+      focusChat = false;
+    }
     queueLayout();
     // Нативная панель появляется, когда закончится анимация выезда.
     if (open) aiTimer = setTimeout(() => { aiTimer = 0; googleReady(); }, ms(420));
@@ -2078,6 +2084,7 @@
     const field = document.activeElement;
     const typed = (field === inp && mode === 'url') || field === newtab.input ? field.value.trim() : '';
     if (typed) { askAi(typed, field); return; }
+    focusChat = !INCOGNITO;
     // На странице поиска DuckDuckGo — её запрос.
     const u = parseUrl(activeTab()?.url || '');
     const q = isDdg(u) ? searchQ(u) || '' : '';

@@ -46,7 +46,7 @@ def color_at(x, y):
     return TILE
 
 
-def render(size, ss=4):
+def render(size, ss=4, sample=color_at):
     rows = []
     for j in range(size):
         row = bytearray()
@@ -54,7 +54,7 @@ def render(size, ss=4):
             r = g = b = hits = 0
             for sj in range(ss):
                 for si in range(ss):
-                    c = color_at((i + (si + 0.5) / ss) / size, (j + (sj + 0.5) / ss) / size)
+                    c = sample((i + (si + 0.5) / ss) / size, (j + (sj + 0.5) / ss) / size)
                     if c:
                         r, g, b, hits = r + c[0], g + c[1], b + c[2], hits + 1
             if hits:
@@ -72,7 +72,7 @@ def png(size, rows):
         body = kind + data
         return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF)
 
-    header = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
+    header = struct.pack(">IIBBBBB", size, len(rows), 8, 6, 0, 0, 0)
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b"")
 
 
@@ -88,7 +88,42 @@ def ico(images):
     return head + entries + blobs
 
 
+def window_icons():
+    # Порядок совпадает с ui/settings.js и src/app/window_icon.rs.
+    # Классика, Фарфор, Сияние, Закат, Полярная ночь.
+    def blend(a, b, t):
+        return tuple(round(i + (j - i) * t) for i, j in zip(a, b))
+
+    def variant(k, x, y):
+        layer = color_at(x, y)
+        if k == 0 or layer is None:
+            return layer
+        if k == 1:
+            return {TILE: (242, 245, 255), MARK: (23, 26, 48), DOT: (63, 98, 255)}[layer]
+        if k == 2:
+            if layer == TILE:
+                return blend((43, 232, 241), (96, 42, 226), (y * 2 + x) / 3)
+            return (255, 255, 255) if layer == MARK else (191, 255, 242)
+        if k == 3:
+            if math.hypot(x - 0.5, y - 0.5) > 0.5:
+                return None
+            if layer == TILE:
+                return blend((255, 192, 65), (224, 36, 107), y)
+            return (255, 252, 227) if layer == MARK else (76, 22, 75)
+        if layer == TILE:
+            return (6, 38, 45)
+        return blend((69, 249, 175), (77, 201, 255), x) if layer == MARK else (255, 237, 114)
+
+    images = [render(64, 4, lambda x, y: variant(k, x, y)) for k in range(5)]
+    # Отдельные RGBA для tao и одна полоска для интерфейса. Декодер PNG не нужен.
+    pixels = b"".join(row for rows in images for row in rows)
+    (HERE / "window-icons.rgba.z").write_bytes(zlib.compress(pixels, 9))
+    strip = [b"".join(row) for row in zip(*images)]
+    (HERE.parent / "ui" / "window-icons.png").write_bytes(png(64 * len(images), strip))
+
+
 def main():
+    window_icons()
     cache = {}
 
     def get(size):

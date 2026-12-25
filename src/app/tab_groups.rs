@@ -137,7 +137,7 @@ impl App {
         self.enter(win);
         let tab = self.tabs.add_in_group(
             win,
-            NEWTAB.into(),
+            self.settings.home_url(self.win().private),
             String::new(),
             false,
             Some(usize::MAX),

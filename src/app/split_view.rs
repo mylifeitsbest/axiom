@@ -12,7 +12,6 @@ use crate::{
     ipc::ToUi,
     tabs::{
         TabId,
-        omnibox::NEWTAB,
         split::{self, DEFAULT_RATIO},
         zoom::Area,
     },
@@ -81,9 +80,14 @@ impl App {
         let (win, group) = (tab.win, tab.group);
         let at = self.tabs.index_of(id).map(|i| i + 1);
         self.enter(win);
-        let new = self
-            .tabs
-            .add_in_group(win, NEWTAB.into(), String::new(), false, at, group);
+        let new = self.tabs.add_in_group(
+            win,
+            self.settings.home_url(self.win().private),
+            String::new(),
+            false,
+            at,
+            group,
+        );
         if !self.tabs.split(id, new, DEFAULT_RATIO) {
             self.close_tab_with(new, false);
             return;

@@ -4,7 +4,7 @@
 // Подсказки поиска общие с адресной строкой (app.js): тот же список и те же клавиши.
 //
 // Плитки собирает Rust (storage/pinned.rs): сначала закреплённые, на своих местах,
-// потом самые посещаемые сайты из истории, если их не выключили («Настройки → Раскладка»
+// потом самые посещаемые сайты из истории, если их не выключили («Настройки → Главная»
 // или меню плитки). Пока закреплены не все, последнее место — плитка «+» («Добавить сайт»).
 // Правый щелчок по плитке — её меню: закрепить, открепить, изменить, убрать.
 function createNewtab(ax) {
@@ -20,16 +20,17 @@ function createNewtab(ax) {
   let sites = [];
 
   // ---------- часы ----------
+  const clock = $('#clock');
+  const date = $('#date');
+  let minute;
   function tick() {
+    clearTimeout(minute);
+    if (!shown || (clock.hidden && date.hidden)) return;
     const now = new Date();
-    $('#clock').textContent = now.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
-    $('#date').textContent = now.toLocaleDateString('ru-RU', { weekday: 'long', day: 'numeric', month: 'long' });
+    if (!clock.hidden) clock.textContent = now.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+    if (!date.hidden) date.textContent = now.toLocaleDateString('ru-RU', { weekday: 'long', day: 'numeric', month: 'long' });
+    minute = setTimeout(tick, 60050 - (Date.now() % 60000));
   }
-  // Будим себя раз в минуту, ровно к её началу.
-  (function loop() {
-    if (shown) tick();
-    setTimeout(loop, 60050 - (Date.now() % 60000));
-  })();
 
   // ---------- поиск ----------
   input.addEventListener('input', () => ax.sug.input(input));
@@ -44,8 +45,13 @@ function createNewtab(ax) {
     const t = e.target;
     if (t.closest?.('input,textarea,select,[contenteditable]')) return;
     if (e.key === ' ' && t.closest?.('button')) return;
-    input.focus({ preventScroll: true });
+    focusSearch();
   });
+  function focusSearch() {
+    if (!shown) return;
+    if (field.hidden) ax.focusAddress();
+    else input.focus({ preventScroll: true });
+  }
 
   // ---------- плитки ----------
   // Есть ли у сайта значок: запоминаем, чтобы при следующем открытии
@@ -218,7 +224,7 @@ function createNewtab(ax) {
     showUndo(`${ax.esc(name)} ${pinned ? 'откреплён' : 'убран с новой вкладки'}`, () => ax.send(undoCmd));
   }
   // «Не показывать частые сайты»: все плитки из истории тают разом, остаются закреплённые и «+».
-  // Включить их снова — «Вернуть» или «Настройки → Раскладка → Часто посещаемые сайты».
+  // Включить их снова — «Вернуть» или «Настройки → Главная → Часто посещаемые сайты».
   function hideFrequent() {
     const gone = [...tileEls.values()].filter((el) => !siteOf(el)?.pinned);
     gone.forEach((el) => el.classList.add('out'));
@@ -521,6 +527,15 @@ function createNewtab(ax) {
   // Плиток в окне инкогнито нет (Rust их не присылает): вместо них — что здесь
   // не сохраняется, а перенос закладок и подсказки пустого профиля не нужны.
   const incognito = document.documentElement.hasAttribute('data-incognito');
+  if (!incognito) {
+    const edit = document.createElement('button');
+    edit.className = 'nt-customize';
+    edit.title = 'Настроить главную страницу';
+    edit.setAttribute('aria-label', edit.title);
+    edit.innerHTML = icon('pen');
+    edit.addEventListener('click', () => ax.openSettings('home'));
+    $('#newtab').append(edit);
+  }
   if (incognito) {
     const note = document.createElement('div');
     note.className = 'nt-incog';
@@ -533,7 +548,7 @@ function createNewtab(ax) {
   // ---------- пустой профиль ----------
   // Плиток нет, потому что пуста история. Если частые сайты выключили сами, профиль
   // не новый: перенос закладок и подсказки клавиш не предлагаем.
-  const looksEmpty = () => tileEls.size === 0 && ax.frequent();
+  const looksEmpty = () => !tilesEl.hidden && tileEls.size === 0 && ax.frequent();
   let importing = '';
   let importNote = '';
   let importedOk = false;
@@ -568,22 +583,41 @@ function createNewtab(ax) {
   });
 
   // ---------- снаружи ----------
+  function configure(a, list) {
+    if (clock.hidden !== (a.homeClock === false) || date.hidden !== (a.homeDate === false)) {
+      clock.hidden = a.homeClock === false;
+      date.hidden = a.homeDate === false;
+      tick();
+    }
+    if (a.homeSearch === false && document.activeElement === input) input.blur();
+    field.hidden = a.homeSearch === false;
+    const hideTiles = a.homeTiles === false || incognito;
+    if (tilesEl.hidden !== hideTiles) {
+      tilesEl.hidden = hideTiles;
+      if (hideTiles) { emptyEl.hidden = true; hideUndo(); closeMenu(); closeEditor(); }
+      // В другом окне сообщение со списком может прийти раньше настроек.
+      else if (shown) render(true, list);
+    }
+    tilesEl.dataset.size = a.homeSize;
+    histBtn.hidden = helpBtn.hidden = a.homeLinks === false;
+  }
+
   // `on` — активна новая вкладка; `list` — плитки от Rust.
   function render(on, list) {
     if (!on) {
-      if (shown) { hideUndo(); closeMenu(); closeEditor(); }
+      if (shown) { clearTimeout(minute); hideUndo(); closeMenu(); closeEditor(); }
       shown = false;
       return;
     }
     const was = shown;
+    shown = true;
     if (!was) {
       // Каждая новая вкладка начинается с чистого поля.
       input.value = '';
       tick();
     }
-    shown = true;
     // Плиток от Rust ещё не было (только запустились): не показываем и «пустой профиль».
-    if (!Array.isArray(list)) return;
+    if (tilesEl.hidden || !Array.isArray(list)) return;
     // Только что открытая вкладка проявляется целиком, плитки при этом не двигаются.
     renderTiles(list, was);
     renderEmpty(!incognito && looksEmpty());
@@ -611,11 +645,12 @@ function createNewtab(ax) {
   }
 
   return {
+    configure,
     render,
     onImported,
     onSystem,
     input,
     anchor: () => field,
-    focus() { input.focus({ preventScroll: true }); },
+    focus: focusSearch,
   };
 }

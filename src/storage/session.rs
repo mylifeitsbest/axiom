@@ -239,7 +239,7 @@ impl Session {
     /// Запуск без вкладок прошлого раза («Восстанавливать вкладки» выключено): первое
     /// окно на своём месте, его закреплённые вкладки и открытая новая вкладка — как в
     /// Chrome и Firefox.
-    pub fn pinned_only(self) -> Self {
+    pub fn pinned_only(self, home: String) -> Self {
         let Some((first, tabs)) = self.windows().next() else {
             return Self::default();
         };
@@ -254,7 +254,7 @@ impl Session {
             })
             .collect();
         tabs.push(SavedTab {
-            url: crate::tabs::omnibox::NEWTAB.into(),
+            url: home,
             title: String::new(),
             ai: false,
             no_sleep: false,
@@ -335,19 +335,24 @@ mod tests {
                 ..SavedGroup::default()
             }],
         };
-        let only = session.pinned_only();
+        let only = session.pinned_only("https://home.example".into());
         assert_eq!(only.tabs.len(), 2);
         assert_eq!(only.tabs[0].url, "https://mail.example/");
         assert_eq!(only.tabs[0].group, None);
         // Открыта — новая вкладка после закреплённых.
-        assert_eq!(only.tabs[1].url, crate::tabs::omnibox::NEWTAB);
+        assert_eq!(only.tabs[1].url, "https://home.example");
         assert_eq!((only.active, only.windows[0].active), (1, 1));
         assert_eq!(only.windows.len(), 1);
         assert_eq!(only.windows[0].tabs, 2);
         assert!(only.windows[0].maximized);
         assert!(only.groups.is_empty());
         // Сессии нет — нет и окна: запуск как самый первый.
-        assert!(Session::default().pinned_only().tabs.is_empty());
+        assert!(
+            Session::default()
+                .pinned_only(crate::tabs::omnibox::NEWTAB.into())
+                .tabs
+                .is_empty()
+        );
     }
 
     fn tab(url: &str) -> SavedTab {

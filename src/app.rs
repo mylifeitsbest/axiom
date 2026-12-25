@@ -20,6 +20,7 @@ mod tab_groups;
 mod task_manager;
 mod translation;
 mod waking;
+mod window_icon;
 mod windows;
 mod workspaces;
 mod zoom;
@@ -299,7 +300,13 @@ impl App {
             || updated_from.is_some()
             || relaunched
             || crate::reports::crashed_before();
-        let session = Session::load(&paths).map(|s| if restore { s } else { s.pinned_only() });
+        let session = Session::load(&paths).map(|s| {
+            if restore {
+                s
+            } else {
+                s.pinned_only(settings.home_url(false))
+            }
+        });
         let first = session
             .as_ref()
             .and_then(|s| s.windows().next().map(|(w, _)| w.clone()))
@@ -307,7 +314,7 @@ impl App {
         // Развёрнутым — если так было, если так просят настройки и в самый первый раз
         // (сессии ещё нет): окно 1280×820 на большом экране выглядит островком.
         let maximized = first.maximized || settings.start_maximized || session.is_none();
-        let window = build_window(event_loop, first.place, maximized, false)?;
+        let window = build_window(event_loop, first.place, maximized, false, &settings)?;
         // Окна, которые открывают сайты, создаются в этом окне, а потом переезжают
         // в окно своей вкладки.
         #[cfg(windows)]
@@ -1472,8 +1479,13 @@ impl App {
                 continue;
             }
             let id = self.active().unwrap_or_else(|| {
-                self.tabs
-                    .add(win, NEWTAB.into(), String::new(), false, None)
+                self.tabs.add(
+                    win,
+                    self.settings.home_url(false),
+                    String::new(),
+                    false,
+                    None,
+                )
             });
             // Остальные вкладки остаются спящими до первого клика.
             self.activate(id);
@@ -1746,7 +1758,7 @@ impl App {
         let url = input
             .and_then(omnibox::resolve_typed)
             .map(|t| self.untracked(t.into_url(self.settings.search())))
-            .unwrap_or_else(|| NEWTAB.to_string());
+            .unwrap_or_else(|| self.settings.home_url(self.win().private));
         let title = if url == NEWTAB {
             String::new()
         } else {
@@ -2455,7 +2467,20 @@ impl App {
         let sent_sites = incoming.no_sleep_sites.clone();
         let old_sites = self.settings.no_sleep_sites.clone();
         let old_frequent = self.settings.newtab_frequent;
+        let old_tiles = self.settings.show_tiles();
+        let home_requested = incoming
+            .home_page
+            .as_ref()
+            .is_some_and(|url| !url.is_empty());
+        let old_icon = window_icon::selected(&self.settings);
         self.settings.apply(incoming);
+        let new_icon = window_icon::selected(&self.settings);
+        if new_icon != old_icon {
+            let icon = window_icon::load(new_icon);
+            for win in &self.wins {
+                window_icon::apply(&win.window, icon.clone());
+            }
+        }
         crate::reports::set_auto(self.settings.crash_reports);
         crate::stats::set_enabled(self.settings.usage_stats && self.settings.onboarded);
         if !self.settings.search_suggest {
@@ -2469,6 +2494,11 @@ impl App {
         // Свой адрес поиска без %s или не http(s) настройки заменили на DuckDuckGo,
         // негодные свой User-Agent и Referer — на «как есть».
         let rejected = rejected
+            .or_else(|| {
+                (home_requested && self.settings.home_page.is_empty()).then(|| {
+                    "Адрес главной страницы не подошёл. Включена встроенная страница".to_string()
+                })
+            })
             .or_else(|| {
                 (self.settings.search_engine != engine)
                     .then(|| "Свой адрес поиска не подошёл: нужен http(s) и %s".to_string())
@@ -2501,7 +2531,8 @@ impl App {
         self.limit_live_tabs();
         self.sync_spaces_setting();
         // Частые сайты включили или выключили — открытая новая вкладка меняет плитки сразу.
-        if self.settings.newtab_frequent != old_frequent {
+        if self.settings.newtab_frequent != old_frequent || self.settings.show_tiles() != old_tiles
+        {
             self.push_state();
         }
         self.persist_settings();
@@ -3483,7 +3514,7 @@ impl App {
                     .is_some_and(|t| t.is_newtab());
             // На новой вкладке инкогнито плиток нет — там рассказ об инкогнито.
             let top_sites = on_newtab.then(|| {
-                if win.private {
+                if win.private || !self.settings.show_tiles() {
                     Vec::new()
                 } else {
                     tiles.get_or_insert_with(|| self.newtab_tiles()).clone()
@@ -3591,6 +3622,7 @@ fn build_window(
     place: Option<Place>,
     maximized: bool,
     private: bool,
+    settings: &Settings,
 ) -> Result<Window> {
     // Заголовок видят панель задач и Alt+Tab: окно инкогнито — и там.
     let title = if private {
@@ -3598,7 +3630,9 @@ fn build_window(
     } else {
         "Axiom"
     };
+    let icon = window_icon::load(window_icon::selected(settings));
     let builder = WindowBuilder::new()
+        .with_window_icon(icon.clone())
         .with_title(title)
         .with_inner_size(LogicalSize::new(1280.0, 820.0))
         .with_min_inner_size(LogicalSize::new(560.0, 380.0))
@@ -3614,15 +3648,12 @@ fn build_window(
     };
     #[cfg(windows)]
     let builder = {
-        use tao::platform::windows::{IconExtWindows, WindowBuilderExtWindows};
-        // Иконка встроена в exe как ресурс №1 (см. build.rs).
-        let icon = || tao::window::Icon::from_resource(1, None).ok();
+        use tao::platform::windows::WindowBuilderExtWindows;
         // with_window_icon задаёт только ICON_SMALL. Без ICON_BIG панель задач берёт
         // иконку exe из кэша значков Windows, и после обновления там остаётся старый логотип.
         builder
             .with_undecorated_shadow(true)
-            .with_window_icon(icon())
-            .with_taskbar_icon(icon())
+            .with_taskbar_icon(icon)
     };
     builder.build(target).context("не удалось создать окно")
 }

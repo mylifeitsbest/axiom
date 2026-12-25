@@ -71,6 +71,11 @@ struct Asset {
 
 const ASSETS: &[Asset] = &[
     Asset {
+        path: "/window-icons.png",
+        mime: "image/png",
+        bytes: include_bytes!("../../ui/window-icons.png"),
+    },
+    Asset {
         path: "/index.html",
         mime: "text/html; charset=utf-8",
         bytes: include_bytes!("../../ui/index.html"),

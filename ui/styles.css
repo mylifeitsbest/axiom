@@ -395,6 +395,16 @@ input,textarea,select{font:inherit;color:inherit}
 #ntInput::placeholder{color:var(--t3)}
 .tiles{display:flex;flex-wrap:wrap;justify-content:center;gap:6px 8px;width:min(100%,calc(4*var(--tw) + 3*8px));margin-top:clamp(14px,4.5cqh,34px);--tw:88px;--pw:60px}
 .tiles:empty{display:none}
+.tiles[data-size=small]{--tw:72px;--pw:46px}
+@container nt (min-height:431px) and (min-width:440px){
+  .tiles[data-size=large]{--tw:104px;--pw:76px}
+}
+.nt-customize{position:absolute;right:14px;bottom:14px;width:34px;height:34px;display:grid;place-items:center;border-radius:50%;color:var(--t3);background:var(--nt-field);box-shadow:var(--nt-field-sh);transition:color var(--d1),background var(--d1)}
+.nt-customize:hover,.nt-customize:focus-visible{color:var(--t1);background:var(--s2)}
+.nt-customize .i{width:15px;height:15px}
+@container nt (max-width:330px) or (max-height:300px){
+  .nt-customize,.nt-help span,.nt-hist span{display:none}
+}
 .tile{position:relative;width:var(--tw)}
 .tile.in{animation:pop var(--d3) var(--sp) both}
 .tile.out{opacity:0;transform:scale(.8);pointer-events:none;transition:opacity var(--d2),transform var(--d2) var(--e)}
@@ -690,9 +700,20 @@ kbd{display:inline-grid;place-items:center;min-width:24px;height:22px;padding:0 
 .sheet.on{display:block;animation:sheetIn var(--d3) var(--e) both}
 @keyframes sheetIn{from{opacity:0;transform:translateY(10px) scale(.985)}}
 .sheet-card{display:grid;grid-template-columns:232px minmax(0,1fr);height:100%;background:var(--s1);border-radius:calc(var(--r) + 4px);overflow:hidden;box-shadow:var(--shadow)}
-.snav{display:flex;flex-direction:column;gap:2px;padding:14px 10px;background:color-mix(in oklab,var(--s1) 55%,var(--bg));min-height:0}
+.snav{display:flex;flex-direction:column;gap:2px;padding:14px 10px;background:color-mix(in oklab,var(--s1) 55%,var(--bg));min-height:0;overflow-y:auto}
 .snav-head{display:flex;align-items:center;gap:10px;padding:2px 6px 12px}
-.snav-head svg{border-radius:8px;flex:none}
+.snav .snav-b{min-height:32px}
+.snav .sfind{min-height:36px}
+.ax-mark{display:block;width:30px;height:30px;background:transparent url("window-icons.png") var(--window-icon,0%) center/500% 100% no-repeat;flex:none}
+.fav.ax-mark{width:16px;height:16px;border-radius:0}
+.seg.ax-icons{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(116px,100%),1fr));gap:6px;padding:0;box-shadow:none;background:none}
+.seg.ax-icons button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;min-height:86px;height:auto;padding:8px 2px;background:var(--s1);font-size:12px;border-radius:var(--r)}
+.ax-icons .ax-mark{width:40px;height:40px;filter:drop-shadow(0 2px 3px #0002)}
+.seg.ax-icons button:hover{background:var(--s2)}
+.seg.ax-icons button.on{background:color-mix(in oklab,var(--acc) 13%,var(--s1));box-shadow:inset 0 0 0 1.5px var(--acc);color:var(--t1)}
+.home-url,.ssec[data-sec=home] .srow{flex-wrap:wrap}
+.home-url input[type=text]{flex:1 1 200px}
+.ssec[data-sec=home] .srow:not(.col) .sl{flex:1 1 114px}
 .snav-head span{display:flex;flex-direction:column;line-height:1.2}
 .snav-head b{font-weight:600;font-size:14px}
 .snav-head small{color:var(--t3)}

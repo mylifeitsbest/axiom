@@ -131,6 +131,7 @@ function createPanels(ax) {
   const SECTIONS = [
     { id: 'helper', icon: 'chat', title: 'Помощник', desc: 'Скажите своими словами — открою сайт, разберусь с вкладками, найду и поменяю настройку.' },
     { id: 'look', icon: 'palette', title: 'Внешний вид', desc: 'Тема, цвета и шрифт. Всё меняется сразу.' },
+    { id: 'home', icon: 'home', title: 'Главная', desc: 'Что открывается в новой вкладке или окне.' },
     { id: 'layout', icon: 'layout', title: 'Раскладка', desc: 'Где живут вкладки и сколько воздуха вокруг.' },
     { id: 'search', icon: 'sparkles', title: 'Поиск и ИИ', desc: 'Поисковая система и Google AI Mode.' },
     { id: 'translate', icon: 'translate', title: 'Перевод', desc: 'Страницы на других языках — в пару кликов.' },
@@ -242,6 +243,14 @@ function createPanels(ax) {
       look: `
         ${preview()}
         <h4>Темы</h4><div class="presets">${presetCards(false)}</div>
+        <div class="card">
+          <div class="srow col" data-kw="иконка логотип приложение панель задач окно значок axiom">
+            <span class="sl"><b>Значок Axiom</b><small>Для окон и новых вкладок. Значок ярлыка на рабочем столе останется прежним.</small></span>
+            <div class="seg ax-icons" data-key="windowIcon" role="group" aria-label="Значок Axiom">
+              ${Object.entries(ax.WINDOW_ICONS).map(([v, name], i) => `<button data-v="${v}"><i class="ax-mark" style="--window-icon:${i * 25}%"></i>${name}</button>`).join('')}
+            </div>
+          </div>
+        </div>
         <h4>Цвет</h4><div class="card">
           ${row('Режим', 'Авто — как в Windows', '<span class="seg" data-key="mode"><button data-v="dark">Тёмный</button><button data-v="light">Светлый</button><button data-v="system">Авто</button></span>')}
           ${row('Акцент', 'Кнопки, ссылки, выделение', `<span class="swatches">${swatches()}</span>`)}
@@ -320,7 +329,7 @@ function createPanels(ax) {
           ${row('Рабочие пространства', 'Наборы вкладок со своим названием и значком, как в Zen: в полосе — только вкладки открытого. Переключатель — внизу боковой панели, а при вкладках сверху — перед вкладками, когда пространств больше одного. Ctrl+Alt+← и → — соседнее. Вкладку переносят из её меню или бросают на значок пространства. Выключите — вкладки всех пространств снова в одном списке', toggle('data-key', 'spaces'), 'id="spacesRow" data-kw="рабочие пространства пространство workspaces workspace spaces zen zephium наборы вкладок переключатель спейсы контейнеры профили вкладок"')}
         </div>
         <h4>Новая вкладка</h4><div class="card">
-          ${row('Часто посещаемые сайты', 'Плитки сайтов из истории после закреплённых. Выключите — останутся только сайты, которые вы закрепили или добавили плиткой «+»', toggle('data-bkey', 'newtab_frequent'), 'data-kw="новая вкладка плитки частые посещаемые история закреплённые закрепить свои сайты экспресс-панель ярлыки speed dial"')}
+          ${row('Главная страница', 'Часы, поиск, плитки или свой адрес', '<button class="btn" data-sec="home">Настроить</button>')}
           ${row('Одна пустая вкладка', 'Новая пустая вкладка закрывает прежнюю пустую: сколько ни нажимай Ctrl+T, пустая вкладка одна. Закреплённые и вкладки в группах не закрываются', toggle('data-bkey', 'newtab_single'), 'data-kw="новая вкладка пустая пустые закрывать закрывает предыдущую дубли ctrl+t"')}
         </div>
         <h4>Порядок</h4><div class="card">
@@ -330,6 +339,27 @@ function createPanels(ax) {
         </div>
         <h4>Движение</h4><div class="card">
           ${row('Скорость анимаций', '0 — выключены', `${range('min="0" max="2" step="0.25" data-key="speed"')}<output data-out="speed"></output>`)}
+        </div>`,
+      home: `
+        <div class="card">
+          <div class="srow col" data-kw="главная домашняя стартовая новая вкладка свой сайт адрес запуск ctrl+t">
+            <span class="sl"><b>Свой сайт</b><small>Вместо страницы Axiom в новых вкладках и окнах. При запуске откроется, если вкладки не восстанавливаются. В инкогнито всегда открывается страница Axiom.</small></span>
+            <div class="inline home-url">
+              <input id="homeUrl" type="text" spellcheck="false" autocomplete="off" maxlength="2048" placeholder="https://example.com" aria-label="Адрес главной страницы">
+              <button class="btn primary" data-act="home-apply">Сохранить</button>
+              <button class="btn" data-act="home-clear" hidden>Вернуть Axiom</button>
+            </div>
+          </div>
+        </div>
+        <h4>Страница Axiom</h4><div class="card">
+          ${row('Часы', '', toggle('data-key', 'homeClock'))}
+          ${row('Дата', '', toggle('data-key', 'homeDate'))}
+          ${row('Строка поиска', 'Без неё текст сразу попадёт в адресную строку', toggle('data-key', 'homeSearch'))}
+          ${row('Помощник и история', 'Кнопки в верхних углах', toggle('data-key', 'homeLinks'))}
+          ${row('Плитки сайтов', 'Закреплённые сайты сохранятся, даже если скрыть плитки', toggle('data-key', 'homeTiles'))}
+          ${row('Размер плиток', '', '<select aria-label="Размер плиток" data-key="homeSize"><option value="small">Мелкие</option><option value="normal">Обычные</option><option value="large">Крупные</option></select>', 'data-show="homeTiles=true"')}
+          ${row('Часто посещаемые сайты', 'Показывать сайты из истории после закреплённых', toggle('data-bkey', 'newtab_frequent'), 'data-show="homeTiles=true" data-kw="новая вкладка плитки частые посещаемые история закреплённые закрепить свои сайты экспресс-панель ярлыки speed dial"')}
+          ${row('Фон страницы', 'Картинка с компьютера, цвет или градиент', '<button class="btn" data-sec="look">Внешний вид</button>')}
         </div>`,
       search: `
         <div class="card">
@@ -470,7 +500,7 @@ function createPanels(ax) {
 
     sheet.innerHTML = `<div class="sheet-card">
       <nav class="snav">
-        <div class="snav-head">${logoSvg(30, 'nav')}<span><b>Настройки</b><small>Axiom</small></span></div>
+        <div class="snav-head"><i class="ax-mark"></i><span><b>Настройки</b><small>Axiom</small></span></div>
         <label class="sfind">${icon('search')}<input id="setFind" type="text" placeholder="Найти настройку" spellcheck="false"></label>
         ${SECTIONS.map((s) => `<button class="snav-b" data-sec="${s.id}">${icon(s.icon)}<span>${s.title}</span></button>`).join('')}
         <span class="grow"></span>
@@ -620,7 +650,11 @@ function createPanels(ax) {
     const B = ax.B;
     $$('[data-key]', box).forEach((el) => {
       const v = A[el.dataset.key];
-      if (el.classList.contains('seg')) $$('button', el).forEach((b) => b.classList.toggle('on', b.dataset.v === String(v)));
+      if (el.classList.contains('seg')) $$('button', el).forEach((b) => {
+        const on = b.dataset.v === String(v);
+        b.classList.toggle('on', on);
+        b.setAttribute('aria-pressed', String(on));
+      });
       else if (el.type === 'checkbox') el.checked = !!v;
       else if (document.activeElement !== el) el.value = v ?? '';
     });
@@ -655,6 +689,10 @@ function createPanels(ax) {
         : +B.sleep_minutes ? 'Без ограничения: вкладки засыпают только по таймеру' : 'Без ограничения';
     }
     syncSleepSites(box);
+    const home = $('#homeUrl', box);
+    if (home && document.activeElement !== home && !home.classList.contains('bad')) home.value = B.home_page || '';
+    const clearHome = $('[data-act=home-clear]', box);
+    if (clearHome) clearHome.hidden = !B.home_page;
     syncSearch(box);
     syncIdentity(box);
     syncLook(box);
@@ -1033,6 +1071,31 @@ function createPanels(ax) {
     ax.saveSettings(true);
     ax.refresh();
   }
+  function applyHome(input, clear = false) {
+    if (!input) return;
+    const value = clear ? '' : input.value.trim();
+    let url = '';
+    if (value) {
+      try {
+        const parsed = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : 'https://' + value);
+        if (!/^https?:$/.test(parsed.protocol) || !parsed.hostname || parsed.username || parsed.password
+          || (!/^https?:\/\//i.test(value) && !parsed.hostname.includes('.') && !parsed.hostname.startsWith('[') && parsed.hostname !== 'localhost')
+          || /[\s\\]/.test(value) || parsed.href.length > 2048) throw new Error();
+        url = parsed.href;
+      } catch {
+        input.classList.add('bad');
+        input.focus();
+        ax.toast('Нужен адрес сайта без логина и пароля, например https://example.com');
+        return;
+      }
+    }
+    input.classList.remove('bad');
+    input.value = ax.B.home_page = url;
+    input.blur();
+    ax.saveSettings(true);
+    sync();
+    ax.toast(url ? 'Сайт откроется в новой вкладке' : 'Возвращена страница Axiom');
+  }
   function applyCustomSearch() {
     const input = $('#seCustomIn');
     const v = input.value.trim();
@@ -1087,7 +1150,7 @@ function createPanels(ax) {
       return;
     }
     if (el.id === 'setFind') { filter(el.value); return; }
-    if (['seCustomIn', 'uaCustomIn', 'refCustomIn', 'nsIn'].includes(el.id)) { el.classList.remove('bad'); return; }
+    if (['seCustomIn', 'uaCustomIn', 'refCustomIn', 'nsIn', 'homeUrl'].includes(el.id)) { el.classList.remove('bad'); return; }
     if (el.dataset.key && (el.type === 'color' || el.type === 'range')) applyLive(el);
     else if (el.dataset.key) ax.setA(el.dataset.key, readVal(el));
     else if (el.dataset.bkey) {
@@ -1130,6 +1193,8 @@ function createPanels(ax) {
     switch (b.dataset.act) {
       case 'close': close(); break;
       case 'search-custom': applyCustomSearch(); break;
+      case 'home-apply':
+      case 'home-clear': applyHome(b.closest('.home-url').querySelector('input'), b.dataset.act === 'home-clear'); break;
       case 'ua-custom': applyCustomAgent(); break;
       case 'ref-custom': applyCustomReferer(); break;
       case 'ns-add': addSleepSite(); break;
@@ -1633,6 +1698,7 @@ function createPanels(ax) {
     bindBugFiles();
     sheet.addEventListener('keydown', (e) => {
       if (e.target.id === 'seCustomIn' && e.key === 'Enter') applyCustomSearch();
+      if (e.target.id === 'homeUrl' && e.key === 'Enter' && !e.isComposing) applyHome(e.target);
       // Enter в «Найти настройку» — тот же вопрос помощнику.
       if (e.target.id === 'setFind' && e.key === 'Enter' && e.target.value.trim()) {
         const q = e.target.value;

@@ -1,5 +1,5 @@
-//! Настройки браузера. Внешний вид хранится как непрозрачный JSON:
-//! его схему знает только интерфейс, Rust лишь ограничивает размер.
+//! Настройки браузера. Внешний вид хранится как JSON. Из него Rust читает
+//! только настройки, нужные и вне интерфейса (значок окна и показ плиток).
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -99,6 +99,8 @@ pub struct Settings {
     /// Новая пустая вкладка закрывает прежние пустые вкладки окна (см. `App::new_tab`):
     /// сколько ни жми Ctrl+T, пустая вкладка одна.
     pub newtab_single: bool,
+    /// Главная для новых обычных вкладок и окон. Пусто — встроенная страница.
+    pub home_page: String,
     /// Открывать вкладки прошлого запуска. Выключено — Axiom, запущенный человеком,
     /// начинает с новой вкладки (закреплённые остаются). Перезапуск самим Axiom
     /// (обновление, WARP, сбой движка) и запуск после вылета вкладки возвращают всегда.
@@ -184,6 +186,7 @@ impl Default for Settings {
             ai_google_header: false,
             newtab_frequent: true,
             newtab_single: true,
+            home_page: String::new(),
             restore_tabs: true,
             start_maximized: false,
             download_dir: String::new(),
@@ -308,6 +311,9 @@ impl Settings {
         if let Some(on) = incoming.newtab_single {
             self.newtab_single = on;
         }
+        if let Some(input) = incoming.home_page {
+            self.home_page = storage::pinned::normalize(&input).unwrap_or_default();
+        }
         if let Some(on) = incoming.restore_tabs {
             self.restore_tabs = on;
         }
@@ -408,7 +414,24 @@ impl Settings {
         }
     }
 
+    pub fn home_url(&self, private: bool) -> String {
+        if private || self.home_page.is_empty() {
+            return omnibox::NEWTAB.to_owned();
+        }
+        if self.strip_tracking
+            && let Some(clean) = crate::tabs::tracking::clean(&self.home_page)
+        {
+            return clean;
+        }
+        self.home_page.clone()
+    }
+
+    pub fn show_tiles(&self) -> bool {
+        self.appearance.get("homeTiles").and_then(Value::as_bool) != Some(false)
+    }
+
     fn sanitized(mut self) -> Self {
+        self.home_page = storage::pinned::normalize(&self.home_page).unwrap_or_default();
         self.fix_search();
         self.sleep_minutes = self.sleep_minutes.min(MAX_SLEEP_MINUTES);
         self.live_tabs = self.live_tabs.min(MAX_LIVE_TABS);
@@ -491,6 +514,38 @@ mod tests {
             "search_engine": engine,
             "search_custom": custom,
         }))
+    }
+
+    #[test]
+    fn home_is_optional_and_never_used_for_private_tabs() -> serde_json::Result<()> {
+        let mut s = Settings::default();
+        assert_eq!(s.home_url(false), omnibox::NEWTAB);
+        assert!(s.show_tiles());
+        let mut change = incoming("duckduckgo", "")?;
+        change.home_page = Some("example.org/news?utm_source=abc&n=1".into());
+        change.appearance.insert("homeTiles".into(), false.into());
+        s.apply(change);
+        assert!(!s.show_tiles());
+        assert_eq!(s.home_url(false), "https://example.org/news?n=1");
+        assert_eq!(s.home_url(true), omnibox::NEWTAB);
+        s.apply(incoming("duckduckgo", "")?);
+        assert_eq!(s.home_url(false), "https://example.org/news?n=1");
+        for bad in [
+            "",
+            "file:///test",
+            "data:text/html,test",
+            "https://user:pw@a.test",
+            "word",
+        ] {
+            let mut change = incoming("duckduckgo", "")?;
+            change.home_page = Some(bad.into());
+            s.apply(change);
+            assert_eq!(s.home_url(false), omnibox::NEWTAB);
+            s.home_page = bad.into();
+            s = s.sanitized();
+            assert_eq!(s.home_url(false), omnibox::NEWTAB);
+        }
+        Ok(())
     }
 
     #[test]

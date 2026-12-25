@@ -208,6 +208,9 @@ pub struct SettingsIn {
     /// Одна пустая вкладка: новая закрывает прежние пустые. Нет поля или null — не менять.
     #[serde(default)]
     pub newtab_single: Option<bool>,
+    /// Свой адрес главной страницы. Пустая строка возвращает встроенную.
+    #[serde(default)]
+    pub home_page: Option<String>,
     /// Открывать вкладки прошлого запуска. Нет поля или null — не менять.
     #[serde(default)]
     pub restore_tabs: Option<bool>,

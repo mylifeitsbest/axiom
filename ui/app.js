@@ -55,6 +55,7 @@
     mono: '"JetBrains Mono","Cascadia Code","Cascadia Mono",ui-monospace,"SF Mono",Consolas,monospace',
     serif: '"Iowan Old Style","Charter","Georgia",ui-serif,serif',
   };
+  const WINDOW_ICONS = { classic: 'Классика', porcelain: 'Фарфор', aurora: 'Сияние', sunset: 'Закат', polar: 'Полярная ночь' };
   const DEFAULTS = {
     preset: 'graphite', mode: 'dark', hue: 265, tint: 0.012, oled: false, accent: '#8b9cff',
     layout: 'one', barPos: 'top', radius: 10, gap: 6, font: 'system', customFont: '', fontSize: 12.5, speed: 1,
@@ -63,6 +64,8 @@
     // версии файла wallpaper.jpg в профиле, 0 — картинки нет).
     bgKind: 'theme', bgColor: '#2b2140', bgFrom: '#5b3fd9', bgVia: '#c2477f', bgTo: '#f0a24f', bgAngle: 135, bgImage: 0,
     bgDim: 0.25, bgNewtab: true, glass: 0.5, glassBlur: 18, depth: 0,
+    windowIcon: 'classic', homeClock: true, homeDate: true, homeSearch: true,
+    homeTiles: true, homeSize: 'normal', homeLinks: true,
     // Свои цвета частей поверх темы; пусто — из темы.
     colTab: '', colOmni: '', colText: '', colIcons: '',
     barOrder: ['nav', 'tabs', 'omni', 'acts'], actsOrder: ['dl', 'ext', 'net', 'ai', 'set'],
@@ -334,7 +337,8 @@
     if (url === HISTORY) return `<span class="fav set">${icon('clock')}</span>`;
     if (url === TASKS) return `<span class="fav set">${icon('cpu')}</span>`;
     if (url === DOWNLOADS) return `<span class="fav set">${icon('download')}</span>`;
-    if (!u || url === NEWTAB) return `<span class="fav" style="--f:var(--s3)">${icon('spark')}</span>`;
+    if (url === NEWTAB) return '<span class="fav ax-mark"></span>';
+    if (!u) return `<span class="fav" style="--f:var(--s3)">${icon('spark')}</span>`;
     const host = u.hostname.replace(/^www\./, '');
     let h = 0;
     for (const ch of host) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
@@ -604,6 +608,9 @@
     const custom = String(A.customFont || '').replace(/["\\;{}<>]/g, '').trim();
     st.setProperty('--font', A.font === 'custom' && custom ? `"${custom}",${FONTS.system}` : (FONTS[A.font] || FONTS.system));
     applyLook(st);
+    const iconIndex = Object.keys(WINDOW_ICONS).indexOf(A.windowIcon);
+    st.setProperty('--window-icon', Math.max(0, iconIndex) * 25 + '%');
+    newtab.configure(A, S.topSites);
     if (INCOGNITO) incognitoLook(st);
     app.classList.toggle('no-nav', !A.showNav);
     app.classList.toggle('no-ai-btn', !A.showAiBtn);
@@ -722,6 +729,7 @@
         ai_google_header: !!B.ai_google_header,
         newtab_frequent: B.newtab_frequent !== false,
         newtab_single: B.newtab_single !== false,
+        home_page: B.home_page,
         restore_tabs: B.restore_tabs !== false,
         start_maximized: !!B.start_maximized,
         sleep_minutes: Math.round(clamp(B.sleep_minutes, 0, 1440, 5)),
@@ -1416,11 +1424,12 @@
     blocked: () => overlayReasons.size > 0,
     // Поиск новой вкладки работает через подсказки адресной строки.
     sug: { input: (el) => updateSug(el), key: (e) => onOmniKey(e), hide: () => hideSug() },
-    openSettings(section) { dl.close(); upd.close(); panels.open(section); },
+    openSettings(section) { dl.close(); upd.close(); openSettings(section); },
+    focusAddress() { revealSide(); inp.focus({ preventScroll: true }); },
     openHistory: () => openHistory(),
     // Кнопка «Помощник»: панель ИИ со строкой помощника.
     toggleHelper() { dl.close(); upd.close(); if (panelOpen()) closeAi(); else openChat(); },
-    // «Часто посещаемые сайты» (Настройки → Раскладка): плитки из истории после закреплённых.
+    // «Часто посещаемые сайты» (Настройки → Главная): плитки из истории после закреплённых.
     frequent: () => B.newtab_frequent !== false,
     setFrequent(on) { B.newtab_frequent = !!on; saveSettings(true); panels.sync(); },
   });
@@ -2248,7 +2257,7 @@
   const panels = createPanels({
     get A() { return A; },
     get B() { return B; },
-    PRESETS, ACCENTS, DEFAULTS, orderOf,
+    PRESETS, ACCENTS, DEFAULTS, WINDOW_ICONS, orderOf,
     // Цвет из CSS (переменная темы) — в #rrggbb для палитры.
     cssHex(css) { probe.style.color = css; return toHex(getComputedStyle(probe).color); },
     esc, send, toast, swap, ms, speed, setOverlay, copyText, setA, mergeAppearance, keepNetBtn,
@@ -2457,6 +2466,7 @@
       const s = m.settings || {};
       A = { ...DEFAULTS, ...(isObj(s.appearance) ? s.appearance : {}) };
       B = { double_search: s.double_search !== false, proxy_mode: s.proxy_mode === 'custom' ? 'custom' : 'warp', proxy_custom: s.proxy_custom || '', proxy_bypass: sitesIn(s.proxy_bypass), warp_ipv6: !!s.warp_ipv6, ai_new_chat: s.ai_new_chat !== false, ai_google_header: !!s.ai_google_header, newtab_frequent: s.newtab_frequent !== false, newtab_single: s.newtab_single !== false, restore_tabs: s.restore_tabs !== false, start_maximized: !!s.start_maximized, download_dir: typeof s.download_dir === 'string' ? s.download_dir : '', sleep_minutes: s.sleep_minutes ?? 5, live_tabs: s.live_tabs ?? 3, no_sleep_sites: sitesIn(s.no_sleep_sites), onboarded: !!s.onboarded, force_dark: !!s.force_dark, check_updates: s.check_updates !== false, strip_tracking: s.strip_tracking !== false, crash_reports: s.crash_reports !== false, usage_stats: s.usage_stats !== false, adblock: s.adblock !== false, adblock_updates: s.adblock_updates !== false, search_suggest: s.search_suggest !== false, helper_ai: s.helper_ai !== false, beta: typeof s.beta === 'boolean' ? s.beta : null, gpu: s.gpu || 'auto', ui_cpu: !!s.ui_cpu, search_engine: s.search_engine || 'duckduckgo', search_custom: s.search_custom || '', user_agent: s.user_agent || 'default', user_agent_custom: s.user_agent_custom || '', referer: s.referer || 'default', referer_custom: s.referer_custom || '' };
+      B.home_page = typeof s.home_page === 'string' ? s.home_page : '';
       tr.onSettings(s.translate);
       applyAppearance();
       wp.sync();

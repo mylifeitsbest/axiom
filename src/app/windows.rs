@@ -355,7 +355,7 @@ impl App {
         maximized: bool,
         private: bool,
     ) -> Result<WinId> {
-        let window = build_window(target, place, maximized, private)?;
+        let window = build_window(target, place, maximized, private, &self.settings)?;
         let id = self.next_win;
         self.next_win += 1;
         #[cfg(any(windows, target_os = "linux"))]
@@ -479,9 +479,13 @@ impl App {
             }
             self.enter(win);
             if self.tabs.count(win) == 0 {
-                let id = self
-                    .tabs
-                    .add(win, NEWTAB.into(), String::new(), false, None);
+                let id = self.tabs.add(
+                    win,
+                    self.settings.home_url(request.private),
+                    String::new(),
+                    false,
+                    None,
+                );
                 self.activate(id);
             }
         }

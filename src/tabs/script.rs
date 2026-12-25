@@ -198,10 +198,10 @@ mod tests {
         let state = ok(r#"{"result":{"type":"object","value":{"y":120.5,"keep":true}}}"#);
         assert_eq!(
             crate::tabs::sleep::PageState::parse(&state),
-            crate::tabs::sleep::PageState {
+            Some(crate::tabs::sleep::PageState {
                 y: 120.5,
                 keep: true
-            }
+            })
         );
         let batch = ok(
             r#"{"result":{"type":"object","value":{"b":[[[1,"Hello"],[2,"world"]]],"more":false}}}"#,
@@ -246,9 +246,6 @@ mod tests {
         // Вызывающие понимают пустой ответ как «не знаю».
         assert!(!crate::tabs::waking::parse(""));
         assert!(!crate::tabs::links::answer(""));
-        assert_eq!(
-            crate::tabs::sleep::PageState::parse(""),
-            crate::tabs::sleep::PageState::default()
-        );
+        assert_eq!(crate::tabs::sleep::PageState::parse(""), None);
     }
 }

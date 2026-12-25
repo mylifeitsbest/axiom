@@ -246,7 +246,13 @@ impl App {
                 // вместе с вкладкой своего поиска) откроется с чистого листа. Спрятанная
                 // при переходе на другую вкладку — нет: она ещё следует за поиском.
                 if step == Step::Close && used && self.settings.ai_new_chat {
-                    self.ai.forget();
+                    if self.downloads.busy_untracked() {
+                        self.ai.discard_after_download();
+                    } else {
+                        // Новая беседа нужна только при следующем открытии.
+                        self.ai.discard();
+                        self.permissions_tab_gone(crate::tabs::permissions::AI);
+                    }
                 }
             }
         }

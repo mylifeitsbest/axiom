@@ -123,6 +123,18 @@ pub fn install(webview: &WebView, tab: TabId, events: EventLoopProxy<UserEvent>)
     use windows_core::{Interface, PWSTR};
     use wry::WebViewExtWindows;
 
+    if tab != AI
+        && let Ok(core) = webview.webview().cast::<ICoreWebView2_27>()
+    {
+        let proxy = events.clone();
+        let watch =
+            webview2_com::ScreenCaptureStartingEventHandler::create(Box::new(move |_, _| {
+                let _ = proxy.send_event(UserEvent::ScreenCapture(tab));
+                Ok(())
+            }));
+        // SAFETY: только наблюдение за событием. Системный выбор экрана не меняется.
+        let _ = unsafe { core.add_ScreenCaptureStarting(&watch, &mut 0) };
+    }
     let handler = PermissionRequestedEventHandler::create(Box::new(move |_, args| {
         let Some(args) = args else { return Ok(()) };
         let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();

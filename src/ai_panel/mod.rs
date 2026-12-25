@@ -51,6 +51,8 @@ pub struct AiPanel {
     pub mode: follow::Mode,
     /// Запрос, загруженный в панель (`None` — стартовая страница AI Mode).
     query: Option<String>,
+    /// Закрытой панели пока нужен webview для загрузки файла.
+    pending_reset: bool,
     /// Показывать шапку Google над ответом (настройка `ai_google_header`).
     google_header: bool,
     /// Скрипт, который прячет шапку в новых страницах webview панели.
@@ -58,8 +60,7 @@ pub struct AiPanel {
     /// Linux: папка окружения панели.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     data: PathBuf,
-    /// Linux: окружение панели. Создаётся с первой панелью и живёт до выхода:
-    /// уснувшая панель просыпается в нём же.
+    /// Linux: отдельное окружение, пока существует страница панели.
     #[cfg(target_os = "linux")]
     context: Option<WebContext>,
 }
@@ -74,6 +75,7 @@ impl AiPanel {
             hidden_since: None,
             mode: follow::Mode::Closed,
             query: None,
+            pending_reset: false,
             google_header,
             header_script: None,
             data,
@@ -103,6 +105,7 @@ impl AiPanel {
     ) -> Result<()> {
         self.open = true;
         self.hidden_since = None;
+        let reset = std::mem::take(&mut self.pending_reset);
         let query = query.map(str::trim).filter(|q| !q.is_empty());
         match &self.webview {
             Some(webview) => {
@@ -111,6 +114,8 @@ impl AiPanel {
                 if let Some(q) = query.filter(|&q| self.query.as_deref() != Some(q)) {
                     webview.load_url(&omnibox::ai_url(q))?;
                     self.query = Some(q.to_string());
+                } else if reset {
+                    webview.load_url(omnibox::AI_HOME)?;
                 }
             }
             None => {
@@ -240,8 +245,25 @@ impl AiPanel {
         }
     }
 
-    /// Новый разговор: панель забывает ответ и переписку. Спрятанная панель сразу
-    /// грузит стартовую страницу AI Mode, чтобы при открытии не мелькнул старый разговор.
+    pub fn discard_after_download(&mut self) {
+        self.pending_reset = true;
+        self.query = None;
+    }
+
+    /// При явном закрытии с новой беседой не грузим Google в фоне.
+    pub fn discard(&mut self) {
+        self.pending_reset = false;
+        self.header_script = None;
+        self.webview = None;
+        self.query = None;
+        self.hidden_since = None;
+        #[cfg(target_os = "linux")]
+        {
+            self.context = None;
+        }
+    }
+
+    /// Кнопка нового разговора в открытой панели.
     pub fn forget(&mut self) {
         self.query = None;
         if let Some(webview) = &self.webview {
@@ -292,14 +314,12 @@ impl AiPanel {
     }
 
     /// Освобождает память, если панель скрыта дольше `limit` (`None` — никогда).
-    pub fn sleep_if_idle(&mut self, limit: Option<Duration>) {
-        if self.open {
-            return;
+    pub fn sleep_if_idle(&mut self, limit: Option<Duration>) -> bool {
+        if self.open || !(self.pending_reset || limit.is_some_and(|limit| self.hidden_for(limit))) {
+            return false;
         }
-        let idle = limit.is_some_and(|limit| self.hidden_for(limit));
-        if idle {
-            self.webview = None;
-        }
+        self.discard();
+        true
     }
 
     fn hidden_for(&self, limit: Duration) -> bool {

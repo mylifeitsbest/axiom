@@ -29,42 +29,55 @@ pub const MAX_SITES: usize = 200;
 /// Когда системе не хватает памяти, фоновые вкладки засыпают уже через минуту.
 pub const LOW_MEMORY_IDLE: Duration = Duration::from_secs(60);
 
-/// Скрипт в каждой странице вкладки: запоминает поле, в которое человек печатал.
-/// Флаг выставляют только настоящие нажатия (`isTrusted`), не скрипты сайта.
+mod policy;
+pub use policy::Policy;
+
+/// Метка конкретной проверки. Запоздалый ответ от прежней страницы игнорируем.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Request {
+    pub at: Instant,
+    pub manual: bool,
+}
+
+/// Следим за всеми изменёнными полями, включая файлы. Удалённые элементы
+/// не держим в памяти, содержимое полей никогда не передаём приложению.
 pub const DRAFT_TRACKER: &str = r"(() => {
-  let field = null;
-  const skip = /^(checkbox|radio|range|color|file|submit|button|reset|image|hidden|select-one|select-multiple)$/;
+  const fields = new Set();
+  const skip = /^(checkbox|radio|range|color|button|reset|image|hidden|select-one|select-multiple)$/;
   addEventListener('input', (e) => {
     const t = e.composedPath()[0];
-    if (e.isTrusted && t && !skip.test(t.type || '')) field = t;
+    if (!e.isTrusted || !t || skip.test(t.type)) return;
+    if (t.value == null && !t.isContentEditable) return;
+    for (const ref of fields) {
+      const field = ref.deref();
+      if (!field?.isConnected) fields.delete(ref);
+      else if (field === t) return;
+    }
+    if (String(t.value ?? t.textContent ?? '').trim()) fields.add(new WeakRef(t));
   }, true);
   Object.defineProperty(window, '__axiomDraft', {
     value: () => {
-      const f = field;
-      if (!f || !f.isConnected) return false;
-      const text = typeof f.value === 'string' ? f.value : f.textContent;
-      return (text || '').trim() !== '';
+      for (const ref of fields) {
+        const f = ref.deref();
+        if (f?.isConnected && String(f.value ?? f.textContent ?? '').trim()) return true;
+      }
+      return false;
     },
   });
 })();";
 
-/// Вопрос странице перед усыплением: место прокрутки и остался ли недописанный текст.
-pub const PROBE: &str = "(() => ({ y: window.scrollY, \
-    keep: typeof window.__axiomDraft === 'function' && window.__axiomDraft() }))()";
+pub const PROBE: &str = "(() => ({ y: window.scrollY, keep: window.__axiomDraft() }))()";
 
-/// Ответ страницы на [`PROBE`].
-#[derive(Debug, Default, Clone, Copy, PartialEq, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 pub struct PageState {
     pub y: f64,
-    /// В поле остался текст, который человек начал печатать.
     pub keep: bool,
 }
 
 impl PageState {
-    /// Ответ скрипта приходит в JSON. Невнятный ответ — усыпляем как обычно.
-    pub fn parse(raw: &str) -> Self {
-        serde_json::from_str(raw.trim()).unwrap_or_default()
+    /// Ошибка скрипта не доказывает, что черновика нет.
+    pub fn parse(raw: &str) -> Option<Self> {
+        serde_json::from_str(raw.trim()).ok()
     }
 }
 
@@ -301,9 +314,15 @@ mod tests {
 
     #[test]
     fn may_sleep_respects_every_flag() {
-        let flags: [fn(&mut crate::tabs::Tab); 3] = [
+        let flags: [fn(&mut crate::tabs::Tab); 4] = [
+            |t| t.capture = true,
             |t| t.keep_alive = true,
-            |t| t.sleep_requested = Some(Instant::now()),
+            |t| {
+                t.sleep_requested = Some(Request {
+                    at: Instant::now(),
+                    manual: false,
+                })
+            },
             |t| t.no_sleep = true,
         ];
         assert!(live_tabs(1).iter().all(|t| t.may_sleep(&[])));
@@ -492,13 +511,13 @@ mod tests {
     fn page_state_parsing() {
         assert_eq!(
             PageState::parse(r#"{"y":120.5,"keep":true}"#),
-            PageState {
+            Some(PageState {
                 y: 120.5,
                 keep: true
-            }
+            })
         );
-        assert_eq!(PageState::parse(r#"{"y":0}"#), PageState::default());
-        assert_eq!(PageState::parse("null"), PageState::default());
-        assert_eq!(PageState::parse("oops"), PageState::default());
+        assert_eq!(PageState::parse(r#"{"y":0}"#), None);
+        assert_eq!(PageState::parse("null"), None);
+        assert_eq!(PageState::parse("oops"), None);
     }
 }

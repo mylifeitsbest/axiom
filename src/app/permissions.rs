@@ -40,12 +40,27 @@ impl App {
     /// Запрос страницы: ответить по памяти или спросить.
     pub(super) fn on_permission(&mut self, request: Request) {
         match self.decide_permission(&request) {
-            Some(allow) => engine::resolve(request.id, allow),
+            Some(allow) => self.resolve_permission(&request, allow),
             None => {
                 self.permissions.asks.push(request);
                 self.show_permission_ask();
             }
         }
+    }
+
+    fn resolve_permission(&mut self, request: &Request, allow: bool) {
+        #[cfg(windows)]
+        if allow
+            && !request.device_info
+            && request
+                .kinds
+                .iter()
+                .any(|k| matches!(k, Perm::Camera | Perm::Microphone))
+            && let Some(tab) = self.tabs.get_mut(request.tab)
+        {
+            tab.capture = true;
+        }
+        engine::resolve(request.id, allow);
     }
 
     /// `Some` — решено без вопроса, `None` — спросить.
@@ -309,7 +324,7 @@ impl App {
                 self.permissions.asks.push(ask);
                 continue;
             }
-            engine::resolve(ask.id, allow);
+            self.resolve_permission(&ask, allow);
         }
         if changed {
             self.save_permissions();

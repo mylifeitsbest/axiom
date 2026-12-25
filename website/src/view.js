@@ -6,10 +6,15 @@ import {
   ArrowDown,
   Download,
   ChevronDown,
-  Check,
   X,
-  Search,
-  Globe,
+  Minus,
+  Square,
+  Shield,
+  Palette,
+  Clock3,
+  MousePointer2,
+  LockKeyhole,
+  Puzzle,
   Plus,
   Copy,
   LayoutGrid,
@@ -22,12 +27,12 @@ import {
   Languages,
   RotateCw,
   ArrowLeft,
-  Ellipsis,
+  SlidersHorizontal,
   Star,
   Play,
   CircleHelp,
 } from 'lucide'
-import { t, repo, release, en, features, answers, faq, systems, download, engines } from './content.js'
+import { t, repo, release, en, features, answers, faq, systems, download } from './content.js'
 export function icon(shape, size = 18) {
   const node = createElement(shape)
   node.setAttribute('width', size)
@@ -39,34 +44,73 @@ const logo =
   '<svg class="logo" aria-hidden="true" viewBox="0 0 42 39"><path d="M4 35 21 4l17 31" fill="none" stroke="currentColor" stroke-width="6.8" stroke-linecap="round" stroke-linejoin="round"/><circle fill="#a9b5ff" cx="21" cy="29" r="4.6"/></svg>'
 const brand = '<a class="brand" href="#home" aria-label="Axiom">' + logo + 'Axiom</a>'
 const mascot = '<img src="/lumi.svg" alt="" width="31" height="31">'
-const marks = [
-  '<path fill="none" stroke="currentColor" stroke-width="8" d="M43 18a22 22 0 1 0 12 19M49 49l16 16"/><path d="M55 0Q57 16 72 18Q57 20 55 36Q52 21 38 18Q52 16 55 0"/>',
-  '<path fill-rule="evenodd" d="M36 1Q50 9 65 11V31Q65 57 36 70Q7 57 7 31V11Q21 9 36 1ZM19 34 31 46 53 24 48 19 31 36 24 29Z"/>',
-  '<path d="M35 5A32 32 0 1 0 67 40 27 27 0 0 1 35 5"/><path d="M52 2Q54 15 67 17Q54 19 52 32Q50 19 37 17Q50 15 52 2"/>',
-]
 const close =
   '<button class="round close" aria-label="' + t('Закрыть', 'Close') + '">' + icon(X, 21) + '</button>'
 const get = t('Скачать', 'Download')
-const nav =
-  '<a href="#lumi" class="pill lumiLink">' +
-  mascot +
-  'Lumi</a><a href="#features">' +
-  t('Возможности', 'Features') +
-  '</a><a href="#install">' +
-  t('Установка', 'Install') +
-  '</a><a href="#faq">FAQ</a><a href="' +
-  repo +
-  '">GitHub ' +
-  icon(ArrowUpRight, 14) +
-  '</a>'
+const nav = `<a href="#features">${t('Возможности', 'Features')}</a>
+  <a href="#lumi" class="lumiLink">${mascot}Lumi</a>
+  <a href="#install">${t('Установка', 'Install')}</a>
+  <a href="#faq">FAQ</a>
+  <a href="${repo}">GitHub ${icon(ArrowUpRight, 14)}</a>`
 const osNav = systems.map(([name], i) => '<button data-os="' + i + '">' + name + '</button>').join('')
 const examples = answers
   .slice(0, 4)
   .map(([, q], i) => '<button data-question="' + i + '">' + q + '</button>')
   .join('')
-const search = t('Поиск', 'Search')
-export const engineLabel = (i) =>
-  icon(i === 3 ? Sparkles : Globe, 17) + engines[i][0] + icon(ChevronDown, 14)
+const win =
+  '<svg viewBox="0 0 20 20" width="17" height="17" fill="currentColor" aria-hidden="true"><path d="M0 2.5 8.3 1.4v8H0zm9.5-1.3L20 0v9.4H9.5zM0 10.6h8.3v8L0 17.5zm9.5 0H20V20L9.5 18.8z"/></svg>'
+const linux = navigator.userAgent.includes('Linux') && !navigator.userAgent.includes('Android')
+const primary = linux
+  ? `<button data-get>${icon(Terminal)}${t('Скачать для Linux', 'Download for Linux')}</button>`
+  : `<a href="${download + systems[0][2]}">${win}${t('Скачать для Windows', 'Download for Windows')}</a>`
+const names = [t('Новая вкладка', 'New tab'), features[0][0], t('Оформление', 'Appearance')]
+const tabs = names
+  .map(
+    (name, i) =>
+      `<button data-screen="${i}">${i ? icon([null, Sparkles, Palette][i], 15) : logo}<span>${name}</span>${icon(X, 12)}</button>`,
+  )
+  .join('')
+const looks = [t('Сирень', 'Lilac'), t('Океан', 'Ocean'), t('Закат', 'Dusk'), t('Графит', 'Graphite')]
+const tryIt = t('Попробовать', 'Try it')
+const shortcut = (i, label) => `<a href="#browser" data-goto="${i}">${label}${icon(ArrowRight, 16)}</a>`
+const stories = [
+  [
+    PanelRight,
+    features[0][0],
+    t(
+      'Откройте ссылки и ответ Google AI Mode рядом. Сверяйте факты, не переключая вкладки.',
+      'See sources and a Google AI Mode answer side by side. Check facts without changing tabs.',
+    ),
+    shortcut(1, tryIt),
+  ],
+  [
+    ShieldCheck,
+    features[1][0],
+    t(
+      'Встроенный блокировщик убирает баннеры с первой же страницы. На любимых сайтах его можно отключить.',
+      'The built-in blocker hides banners from your first visit. You can make exceptions for sites you love.',
+    ),
+    '<button data-story="1">' + tryIt + icon(ArrowRight, 16) + '</button>',
+  ],
+  [
+    Moon,
+    features[2][0],
+    t(
+      'Через пять минут без активности вкладка освобождает память. Вернитесь к ней и продолжайте читать с того же места.',
+      'After five minutes, idle tabs free up memory. Return to a tab and pick up where you left off.',
+    ),
+    '<button data-story="2">' + tryIt + icon(ArrowRight, 16) + '</button>',
+  ],
+  [
+    Palette,
+    names[2],
+    t(
+      'Выберите цвет акцента, тему и раскладку панелей. Решайте сами, что оставить на новой вкладке.',
+      'Choose an accent color, theme and toolbar layout. Decide what to keep on your new tab.',
+    ),
+    shortcut(2, t('Сменить тему', 'Try a theme')),
+  ],
+]
 export function osInfo(i) {
   const [, subtitle, file, instructions] = systems[i]
   return `<div class="osInfo"><div><h3>${subtitle}</h3>
@@ -81,46 +125,47 @@ export function render() {
     <button id="menu" aria-label="${t('Меню', 'Menu')}" aria-controls="nav" aria-expanded="false">${icon(LayoutGrid, 21)}</button></div>
   </div></header>
   <main>
-  <section id="home"><canvas id="sky" aria-hidden="true"></canvas>
-    <div class="center">
-      <h1>${logo}<span id="typed"></span></h1>
-      <p class="lead">${t('Axiom — браузер с двойным поиском и встроенным ИИ.', 'Axiom is a browser with dual search and built-in AI.')}</p>
-      <form class="composer" role="search">
-        <textarea id="query" rows="2" maxlength="1600" aria-label="${t('Поисковый запрос', 'Search query')}" placeholder="${t('Введите запрос или спросите Lumi', 'Search the web or ask Lumi')}"></textarea>
-        <div class="tools">
-          <button type="button" class="hint" id="plus" aria-expanded="false" aria-label="${t('Примеры вопросов', 'Sample questions')}">${icon(Plus, 21)}</button>
-          <div class="popup" id="samples" hidden>${examples}</div>
-          <button type="button" id="engine" aria-expanded="false">${engineLabel(0)}</button>
-          <div class="popup" id="engines" hidden>${engines.map(([name], i) => '<button data-engine="' + i + '">' + icon(i === 3 ? Sparkles : Globe, 17) + name + icon(Check, 16) + '</button>').join('')}</div>
-          <span class="divider"></span><button type="button" id="ask" aria-pressed="false">${mascot}Lumi</button>
-          <button type="submit" id="submit" aria-label="${search}" disabled>${icon(ArrowUp, 21)}</button>
-        </div>
-      </form>
-      <div class="tiles">${features
-        .map(
-          ([title, summary], i) => `
-        <a class="tile" href="#features" data-card="${i}"><div class="art"><canvas class="silk" aria-hidden="true"></canvas>
-          <svg class="mark" aria-hidden="true" viewBox="0 0 72 72" fill="currentColor" stroke-linecap="round">${marks[i]}</svg>
-        </div><h3>${title}${icon(ArrowUpRight, 17)}</h3><p>${summary}</p></a>`,
-        )
-        .join('')}
+  <section id="home">
+    <div class="intro">
+      <h1>${t('Браузер <span>Axiom</span>', '<span>Axiom</span> Browser')}</h1>
+      <p>${t('Поиск и ответы ИИ в одной вкладке.<br> Блокировка рекламы включена сразу.', 'Web results and AI answers in one tab.<br> Ad blocking is on from the start.')}</p>
+      <div class="call"><div class="primary">${primary}<button data-get aria-label="${t('Другие платформы', 'Other platforms')}">${icon(ChevronDown, 19)}</button></div>
+        <a class="explore" href="#features">${t('Возможности', 'Explore features')}${icon(ArrowDown, 17)}</a>
       </div>
     </div>
-    <a class="below" href="#features" aria-label="${t('Далее', 'Next')}">${icon(ArrowDown, 20)}</a>
+    <div id="browser" role="region" aria-label="${t('Демонстрация Axiom', 'Axiom preview')}">
+      <div class="chrome"><div class="tabrow">${tabs}<button class="new" data-goto="0" aria-label="${names[0]}">${icon(Plus, 17)}</button><div class="windowControls" aria-hidden="true">${icon(Minus, 14)}${icon(Square, 11)}${icon(X, 15)}</div></div>
+      <div class="toolbar"><div aria-hidden="true">${icon(ArrowLeft)}${icon(ArrowRight)}${icon(RotateCw, 15)}</div>
+      <div class="url"><span aria-hidden="true">${icon(LockKeyhole, 14)}</span><span id="location"></span><span aria-hidden="true">${icon(Shield, 15)}${icon(Star, 14)}${icon(Sparkles, 16)}</span></div>
+      <div><button data-get aria-label="${get}">${icon(Download, 16)}</button>${icon(Puzzle, 16)}<button data-goto="2" aria-label="${names[2]}">${icon(SlidersHorizontal, 16)}</button></div></div></div>
+      <div class="viewport">
+        <div class="wall"></div>
+        <div class="page start">
+          <div class="clock"><time></time><div id="date"></div></div>
+          <div class="dock"><a href="#lumi">${icon(Sparkles, 15)}${t('Помощник', 'Assistant')}</a><button data-goto="2">${icon(Palette, 15)}${t('Настроить', 'Customize')}</button></div>
+        </div>
+        <div class="page research" hidden>
+          <div class="reading"><small>${t('Астрономия', 'Astronomy')}</small><h3>${t('Фазы Луны', 'Moon phases')}</h3>
+          <div class="phases" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+          <p>${t('Луна движется вокруг Земли. Каждый вечер мы видим освещённую часть её поверхности под немного другим углом.', 'The Moon orbits Earth. Each evening we see the sunlit part of its surface from a slightly different angle.')}</p></div>
+          <div class="ai">${icon(Sparkles, 22)} Google AI Mode<h3>${t('Почему меняется форма Луны?', 'Why does the Moon change shape?')}</h3>
+          <p>${t('Солнце освещает половину Луны. С Земли мы видим то узкий серп, то полный диск. Сама Луна всё время остаётся шаром.', 'The Sun lights half of the Moon. From Earth we see anything from a thin crescent to a full disk. The Moon itself remains a sphere.')}</p></div>
+        </div>
+        <div class="page looks" hidden><div><h3>${t('Цвет и часы', 'Color and clock')}</h3><div class="swatches">${looks.map((n, i) => `<button aria-label="${n}" title="${n}" data-look="${i}"></button>`).join('')}</div>
+          <button id="timeToggle" role="switch" aria-checked="true">${icon(Clock3, 16)}${t('Часы', 'Clock')}<i></i></button>
+          <button class="done" data-goto="0">${t('Готово', 'Done')}</button></div></div>
+      </div>
+    </div>
+    <div class="tour">${icon(MousePointer2, 15)}${t('Переключайте вкладки в окне выше', 'Switch tabs in the preview above')}</div>
   </section>
   <div class="wrap">
-    <section class="block" id="features">
-      <div class="split reveal"><h2>${t('Один запрос.<br>Два взгляда.', 'One search.<br>Two perspectives.')}</h2><p>${t('Сравните ответ ИИ с источниками, уберите рекламу и оставьте открытыми все нужные вкладки.', 'Compare an AI answer with its sources, hide distractions and keep all your tabs open.')}</p></div>
-      <div class="showcase reveal">
-        <div class="demo"><div class="tabs">${features.map(([name], i) => '<button data-demo="' + i + '">' + icon([PanelRight, ShieldCheck, Moon][i], 16) + name + '</button>').join('')}</div>
-        <div class="address">${icon(ArrowLeft, 15)}${icon(RotateCw, 15)}<span>${icon(Search, 14)}${t('Почему небо голубое?', 'Why is the sky blue?')}</span>${icon(Star, 15)}${icon(Ellipsis, 18)}</div>
-        <div class="preview"></div></div>
-      </div>
-      <p id="caption" aria-live="polite"></p>
+    <section id="features" class="block reveal">
+      <h2>${t('Как устроен Axiom', 'Inside Axiom')}</h2>
+      <div class="stories">${stories.map(([shape, name, body, action]) => `<article>${icon(shape, 27)}<h3>${name}</h3><p>${body}</p>${action}</article>`).join('')}</div>
     </section>
-    <section class="teaser reveal"><div><h2>${t('Привет, я Lumi', 'Hi, I’m Lumi')}</h2>
-      <p>${t('Помогу найти нужную настройку в Axiom. Попробуйте спросить меня про вкладки, тему или перенос закладок.', 'I can help you find a setting in Axiom. Ask me about tabs, themes or importing bookmarks.')}</p>
-      <a class="pill" href="#lumi">${t('Познакомиться', 'Meet Lumi')}${icon(ArrowRight)}</a>
+    <section class="teaser reveal"><div><h2>${t('Помощник Lumi', 'Meet Lumi')}</h2>
+      <p>${t('Как перенести закладки? Где поменять тему? Попробуйте демо или откройте помощника в Axiom по Ctrl + K.', 'Want to import bookmarks or change the theme? Try the demo or press Ctrl + K in Axiom to open the assistant.')}</p>
+      <a class="pill" href="#lumi">${t('Открыть Lumi', 'Open Lumi')}${icon(ArrowRight)}</a>
     </div><a href="#lumi" aria-label="Lumi"><img src="/lumi.svg" alt=""></a></section>
     <section class="block" id="install">
       <div class="split reveal"><h2>${get} Axiom</h2><a class="sub" href="${release}">${t('Все файлы релиза', 'All release files')}${icon(ArrowUpRight)}</a></div>
@@ -132,14 +177,13 @@ export function render() {
     </section>
   </div>
   </main>
-  <canvas id="wave" aria-hidden="true"></canvas>
-  <footer><div class="wrap"><div class="foot">
-    <div>${brand}<p>${t('Браузер с открытым кодом<br>для Windows и Linux.', 'An open-source browser<br>for Windows and Linux.')}</p></div>
-    <div><b>Axiom</b><a href="#features">${t('Возможности', 'Features')}</a><a href="#lumi">Lumi</a><a href="#install">${get}</a></div>
-    <div><b>${t('Проект', 'Project')}</b><a href="${repo}">GitHub</a><a href="${repo}/releases">${t('Обновления', 'Releases')}</a><a href="/licenses.txt">${t('Компоненты сайта', 'Site credits')}</a><a href="${repo}/blob/main/LICENSE">${t('Лицензия MIT', 'MIT License')}</a></div>
-    <div><b>${t('Помощь', 'Help')}</b><a href="#faq">FAQ</a><a href="${repo}/issues">${t('Поддержка', 'Support')}</a><a href="${repo}/blob/main/PRIVACY.md">${t('Конфиденциальность', 'Privacy')}</a></div>
+  <footer><div class="wrap foot">
+    <small>© Axiom</small>
+    <a href="${repo}">GitHub</a><a href="${repo}/releases">${t('Обновления', 'Releases')}</a><a href="${repo}/issues">${t('Поддержка', 'Support')}</a>
+    <a href="${repo}/blob/main/PRIVACY.md">${t('Конфиденциальность', 'Privacy')}</a><a href="/licenses.txt">${t('Лицензии', 'Licenses')}</a>
     <a href="#home" class="round" aria-label="${t('Наверх', 'Back to top')}">${icon(ArrowUp)}</a>
-  </div><div class="giant" aria-hidden="true">${logo}Axiom</div></div></footer>
+  </div></footer>
+  <dialog id="story" aria-labelledby="topic">${close}<h3 id="topic"></h3><div class="paper"><div class="banner">${t('Рекламный баннер', 'Ad banner')}</div><strong>${t('Лунные моря', 'Lunar seas')}</strong><p>${t('Тёмные пятна на Луне когда-то приняли за моря. На самом деле это равнины застывшей лавы.', 'The dark areas on the Moon were once mistaken for seas. They are actually plains of hardened lava.')}</p></div><button id="toggleStory" class="pill"></button></dialog>
   <dialog id="downloads" aria-labelledby="getTitle">${close}<h2 id="getTitle">${get} Axiom</h2>
     <p>Windows & Linux · x64</p>
     ${systems.map(([name, desc, file], i) => `<a href="${download + file}">${icon(i ? Terminal : Monitor, 23)}<span>${desc}<small>${file}</small></span>${icon(Download)}</a>`).join('')}

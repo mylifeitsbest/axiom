@@ -121,9 +121,3 @@ export const faq = [
   [t('Установка', 'Getting started'), [7, 3, 4]],
   [t('Поиск и настройки', 'Search and settings'), [8, 5, 1]],
 ]
-export const engines = [
-  ['DuckDuckGo', 'https://duckduckgo.com/?q='],
-  ['Google', 'https://www.google.com/search?q='],
-  [t('Яндекс', 'Yandex'), 'https://yandex.ru/search/?text='],
-  ['Google AI Mode', 'https://www.google.com/search?udm=50&q='],
-]

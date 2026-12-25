@@ -1,27 +1,23 @@
-@media (max-width: 1020px) {
-  .bar {
-    gap: 20px;
-  }
-  .actions {
-    gap: 15px;
-  }
+@media (max-width: 1050px) {
   nav {
-    gap: 14px;
+    gap: 21px;
   }
-  .wrap {
-    width: 93%;
+  .wrap,
+  #browser {
+    width: 91%;
   }
-  .center {
-    width: min(90%, 800px);
+  .tabrow button[data-screen] {
+    width: 23%;
   }
-  .showcase {
-    padding: 40px 5%;
+  .research p {
+    font-size: 15px;
   }
-  .teaser {
-    padding: 46px 6%;
+  .reading,
+  .ai {
+    padding: 24px;
   }
 }
-@media (max-width: 925px) {
+@media (max-width: 870px) {
   #menu {
     display: flex;
     width: 34px;
@@ -30,7 +26,7 @@
   nav {
     display: none;
     position: absolute;
-    right: 3.5%;
+    right: 4%;
     top: 65px;
     background: #1a1a1e;
     border-radius: 16px;
@@ -49,18 +45,47 @@
   nav a {
     padding: 9px;
   }
-  .tiles {
+  .actions {
     gap: 15px;
   }
-  .tile h3 {
-    font-size: 16px;
+  .windowControls {
+    gap: 14px;
   }
-  .split p {
-    width: 40%;
-    font-size: 16px;
+  .tabrow button[data-screen] {
+    width: 25%;
+  }
+  .tabrow button svg:last-child:not(:only-child) {
+    display: none;
+  }
+  .toolbar {
+    gap: 18px;
+  }
+  .toolbar > div {
+    gap: 11px;
+  }
+  .url span:not(#location) {
+    display: none;
+  }
+  .viewport {
+    height: 325px;
   }
   .foot {
-    flex-wrap: wrap;
+    font-size: 13px;
+    gap: 15px;
+  }
+  .foot small {
+    width: 100%;
+  }
+  .teaser {
+    gap: 20px;
+    padding: 40px 6%;
+  }
+  article {
+    padding-left: 0;
+  }
+  article > svg {
+    position: static;
+    margin-bottom: 16px;
   }
 }
 @media (max-width: 700px) {
@@ -84,154 +109,204 @@
     display: none;
   }
   .wrap,
-  .center {
+  #browser {
     width: calc(100% - 34px);
   }
   #home {
-    padding: 102px 0 40px;
-    min-height: auto;
-    align-items: flex-start;
-  }
-  #sky {
-    height: 550px;
+    padding: 115px 0 0;
   }
   h1 {
-    font-size: clamp(23px, 6.65vw, 40px);
-    gap: 0.22em;
-    white-space: nowrap;
-    min-height: 1.15em;
+    font-size: clamp(39px, 11vw, 66px);
   }
-  .lead {
-    max-width: 305px;
-    font-size: 14px;
-    margin: 12px auto 22px;
-    text-wrap: balance;
+  .intro {
+    margin-bottom: 44px;
   }
-  .composer {
-    padding: 12px 10px 10px;
-    border-radius: 17px;
-  }
-  textarea {
-    height: 58px;
+  .intro p {
     font-size: 16px;
+    max-width: 340px;
+    padding: 0 10px;
+    text-wrap: balance;
+    margin: 15px auto 23px;
   }
-  .tools {
-    gap: 0;
-    font-size: 13px;
-  }
-  .tools button {
-    padding: 0 6px;
-    gap: 5px;
-  }
-  #engines {
-    left: 10px;
-  }
-  .tiles {
-    grid-template-columns: 1fr;
-    gap: 28px;
-    margin-top: 18px;
-  }
-  .art {
-    aspect-ratio: 1.85;
-    border-radius: 16px;
-  }
-  .mark {
-    width: 20%;
-  }
-  .tile h3 {
-    font-size: 18px;
-    margin: 13px 0 5px;
-  }
-  .tile p {
-    max-width: none;
-  }
-  .below {
+  .intro br {
     display: none;
   }
-  .block {
-    padding: 46px 0;
+  .explore {
+    display: none;
   }
-  h2 {
-    font-size: clamp(36px, 9vw, 54px);
+  .primary {
+    height: 46px;
+    font-size: 14px;
   }
-  .split,
-  .osInfo {
-    align-items: flex-start;
-    flex-direction: column;
-    gap: 20px;
+  #browser {
+    border-radius: 14px;
   }
-  .split {
-    margin-bottom: 26px;
+  .tabrow {
+    padding: 5px 4px 0;
+    gap: 0;
+    justify-content: space-between;
   }
-  .split p {
+  .tabrow button[data-screen] {
+    font-size: clamp(9px, 2.4vw, 12px);
     width: auto;
-  }
-  .showcase,
-  .installer {
-    padding: 8px;
-    border-radius: 20px;
-  }
-  .tabs {
-    padding: 8px;
-    gap: 1px;
-  }
-  .tabs button {
-    font-size: 13px;
-    padding: 0 8px;
     gap: 5px;
+    flex: auto;
+    justify-content: center;
+    padding: 0 4px;
+    height: 29px;
+    border-radius: 7px;
+    white-space: nowrap;
   }
-  .demo .tabs {
-    flex-wrap: wrap;
+  .tabrow .logo,
+  .tabrow button > svg:first-child {
+    width: 12px;
   }
-  .demo .tabs button {
-    min-height: 29px;
+  .toolbar {
+    height: 36px;
+    padding: 0 10px;
+    gap: 12px;
+    font-size: 10px;
+  }
+  .toolbar svg {
+    width: 13px;
+  }
+  .toolbar .url {
+    height: 24px;
+    width: auto;
+    flex: auto;
+    overflow: hidden;
+  }
+  #location {
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+    padding: 0 6px;
+  }
+  .windowControls,
+  .new,
+  .toolbar > div:first-child > svg:nth-child(2),
+  .toolbar > div:last-child > svg {
+    display: none;
+  }
+  .viewport {
+    height: clamp(270px, 72vw, 330px);
+    margin: 0 3px 3px;
+    border-radius: 6px 6px 10px 10px;
+  }
+  .wall {
+    background-position: 66% center;
+  }
+  .clock time {
+    font-size: 46px;
+  }
+  #date {
     font-size: 12px;
   }
-  .address {
-    gap: 6px;
-    padding: 8px;
+  .dock {
+    bottom: 9px;
+    left: 9px;
+    right: 9px;
   }
-  .address > svg {
+  .dock > * {
+    font-size: 10px;
+    padding: 6px 10px;
+  }
+  .dock svg {
+    width: 12px;
+  }
+  .research {
+    grid-template-columns: 1fr;
+    gap: 3px;
+    overflow: auto;
+  }
+  .phases {
     display: none;
   }
-  .preview {
+  .research h3 {
+    margin: 5px 0;
+    font-size: 15px;
+  }
+  .research p,
+  .ai,
+  .reading small {
+    font-size: 12px;
+    line-height: 1.35;
+  }
+  .reading,
+  .ai {
+    display: block;
+    padding: 13px;
+  }
+  .ai svg {
+    width: 14px;
+    height: 14px;
+    margin: 0;
+  }
+  .looks > div {
+    padding: 20px 24px;
+  }
+  .tour {
+    font-size: 12px;
+    margin: 18px auto 0;
+  }
+  .block {
+    padding: 68px 0;
+  }
+  .stories {
     grid-template-columns: 1fr;
+    margin-top: 30px;
   }
   article {
-    min-height: auto;
-    padding: 16px;
+    padding: 26px 0 26px 37px;
   }
-  article p,
-  #caption,
-  details p {
-    font-size: 14px;
+  article > svg {
+    position: absolute;
+    width: 22px;
+    top: 26px;
   }
-  article h3 {
-    margin: 8px 0;
-  }
-  .lines {
-    display: none;
+  article p {
+    margin: 10px 0 14px;
+    font-size: 15px;
   }
   .teaser {
     flex-direction: column-reverse;
-    gap: 20px;
+    gap: 16px;
     padding: 28px 18px;
     text-align: center;
     border-radius: 21px;
   }
   .teaser img {
-    width: 160px;
+    width: 130px;
   }
   .teaser p {
     font-size: 16px;
-    margin: 14px auto 24px;
+    margin: 14px auto 22px;
+  }
+  h2 {
+    font-size: clamp(31px, 8vw, 46px);
+  }
+  h3 {
+    font-size: 21px;
+  }
+  .split,
+  .osInfo {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 18px;
+  }
+  .split {
+    margin-bottom: 26px;
+  }
+  .tabs {
+    gap: 2px;
+  }
+  .tabs button {
+    font-size: 13px;
+    padding: 0 10px;
   }
   #instructions {
     padding: 19px;
     border-radius: 13px;
-  }
-  .installer .tabs {
-    padding-bottom: 8px;
   }
   .osInfo h3 {
     font-size: 16px;
@@ -242,28 +317,30 @@
   }
   summary {
     font-size: 15px;
-    padding: 14px;
+    padding: 14px 0;
     gap: 12px;
   }
-  #wave {
-    height: 190px;
-  }
-  footer {
-    padding-top: 32px;
+  details p {
+    font-size: 14px;
   }
   .foot {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    font-size: 13px;
-    gap: 28px 12px;
+    align-items: start;
+    gap: 12px;
+    position: relative;
+  }
+  .foot a {
+    justify-self: start;
   }
   .foot .round {
-    grid-area: 1/2;
-    justify-self: end;
+    position: absolute;
+    right: 0;
+    top: 23px;
   }
-  .foot > div:first-child {
-    grid-column: 1/3;
-    grid-row: 1;
+  .foot small {
+    grid-column: span 2;
+    margin-bottom: 12px;
   }
   #downloads {
     padding: 22px;
@@ -291,9 +368,7 @@
   .chat small {
     font-size: 12px;
   }
-  .popup {
-    max-width: 95%;
-  }
+
   .history p {
     font-size: 14px;
   }
@@ -309,12 +384,15 @@
     gap: 8px;
   }
   .actions .pill svg,
-  #engine > svg:first-child,
-  #ask img {
+  .tabrow button > svg:first-child {
     display: none;
   }
   .brand {
     font-size: 21px;
+  }
+  .foot {
+    font-size: 12px;
+    column-gap: 5px;
   }
   .installer .tabs button {
     font-size: 12px;

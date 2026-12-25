@@ -168,6 +168,9 @@ impl App {
         }
         let tree = crate::taskman::os::tree(std::process::id());
         if tree.is_empty() {
+            if trim {
+                self.trim_background(&[]);
+            }
             return;
         }
         let mut view = self

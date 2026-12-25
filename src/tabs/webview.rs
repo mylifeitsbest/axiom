@@ -282,7 +282,7 @@ fn tab_builder<'a>(
         .with_focused(spec.visible && spec.focus)
         .with_devtools(true)
         .with_hotkeys_zoom(true)
-        .with_initialization_script(super::sleep::DRAFT_TRACKER)
+        .with_initialization_script_for_main_only(super::sleep::DRAFT_TRACKER, false)
         .with_initialization_script(super::links::TRACKER)
         // Громкость вкладки — во всех фреймах: звук часто играет во встроенном плеере.
         // (WebView2 и так ставит скрипты во фреймы.) На Linux скрипт пустой, см. `PAGE_SCRIPT`.

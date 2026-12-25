@@ -61,6 +61,12 @@ pub const DRAFT_TRACKER: &str = r"(() => {
         const f = ref.deref();
         if (f?.isConnected && String(f.value ?? f.textContent ?? '').trim()) return true;
       }
+      // Не теряем ввод во вложенном редакторе. У чужого домена
+      // читаем только факт фокуса на рамке, содержимое недоступно.
+      for (const frame of document.querySelectorAll('iframe,frame')) {
+        const child = frame.contentDocument?.defaultView;
+        if (child?.__axiomDraft?.() || (!child && document.activeElement === frame)) return true;
+      }
       return false;
     },
   });

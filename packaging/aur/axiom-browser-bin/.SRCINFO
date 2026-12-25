@@ -1,6 +1,6 @@
 pkgbase = axiom-browser-bin
 	pkgdesc = Lightweight Rust browser with DuckDuckGo and a Google AI Mode side panel (prebuilt binary)
-	pkgver = 0.8.3
+	pkgver = 0.8.5
 	pkgrel = 1
 	url = https://github.com/mylifeitsbest/axiom
 	arch = x86_64
@@ -20,11 +20,11 @@ pkgbase = axiom-browser-bin
 	depends = gst-plugins-good
 	depends = gst-libav
 	optdepends = libsecret: password manager via Secret Service
-	provides = axiom-browser=0.8.3
+	provides = axiom-browser=0.8.5
 	conflicts = axiom-browser
 	options = !strip
 	options = !debug
-	source = axiom-browser-bin-0.8.3.tar.gz::https://github.com/mylifeitsbest/axiom/releases/download/v0.8.3/axiom-linux-x86_64.tar.gz
-	sha256sums = 76f357032ffbf2a2598e38e67f959aa54fc63b59d52c155389318f0ba90e2eea
+	source = axiom-browser-bin-0.8.5.tar.gz::https://github.com/mylifeitsbest/axiom/releases/download/v0.8.5/axiom-linux-x86_64.tar.gz
+	sha256sums = b38eaa514c600f9c0424216319ed6b78e5bbda61fac3f984f6f3a12790572ab3
 
 pkgname = axiom-browser-bin

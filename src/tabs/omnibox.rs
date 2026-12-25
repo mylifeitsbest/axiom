@@ -181,11 +181,7 @@ pub fn search_query(url: &str, custom: &str) -> Option<String> {
         .into_iter()
         .find(|e| e.owns(host, u.path()))
     {
-        // Запрос с фото уже ушёл в Lens. Двойной поиск без картинки потерял бы контекст.
-        if engine == Engine::Google
-            && u.query_pairs()
-                .any(|(k, v)| (k == "udm" && v == "50") || k == "vsrid" || k == "lns_mode")
-        {
+        if engine == Engine::Google && u.query_pairs().any(|(k, v)| k == "udm" && v == "50") {
             return None;
         }
         // Старые ссылки Startpage передают запрос в `q`.
@@ -452,18 +448,6 @@ mod tests {
         ] {
             assert!(!is_history_address(input), "{input}");
         }
-    }
-
-    #[test]
-    fn lens_results_do_not_trigger_text_only_double_search() {
-        assert_eq!(
-            search_query("https://www.google.com/search?vsrid=abc&q=photo", ""),
-            None
-        );
-        assert_eq!(
-            search_query("https://www.google.com/search?q=cat&lns_mode=mu", ""),
-            None
-        );
     }
 
     #[test]

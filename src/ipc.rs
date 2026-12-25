@@ -252,6 +252,16 @@ fn yes() -> bool {
     true
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageAction {
+    Prepare,
+    Check,
+    Paste,
+    Send,
+    Cancel,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum UiCmd {
@@ -318,9 +328,12 @@ pub enum UiCmd {
         query: String,
     },
     /// Изображение из буфера обмена после подтверждения в панели.
-    ImageSearch {
+    AiImage {
+        request: u64,
+        action: ImageAction,
+        #[serde(default)]
         query: String,
-        jpeg: Secret,
+        jpeg: Option<Secret>,
     },
     /// «Новый разговор» в шапке панели ИИ.
     AiNew,
@@ -984,9 +997,19 @@ fn validate(cmd: &UiCmd) -> Result<(), IpcError> {
             short(q, MAX_INPUT, "query")?
         }
         UiCmd::Suggest { q } | UiCmd::Find { q, .. } => short(q, 2048, "query")?,
-        UiCmd::ImageSearch { query, jpeg } => {
+        UiCmd::AiImage {
+            query,
+            jpeg,
+            action,
+            ..
+        } => {
             short(query, 1200, "query")?;
-            let jpeg = jpeg.expose();
+            if (*action == ImageAction::Paste) != jpeg.is_some() {
+                return Err(IpcError::Invalid("image"));
+            }
+            let Some(jpeg) = jpeg.as_ref().map(Secret::expose) else {
+                return Ok(());
+            };
             short(jpeg, 240 * 1024, "image")?;
             if !jpeg.starts_with("/9j/")
                 || !jpeg.len().is_multiple_of(4)
@@ -1458,6 +1481,10 @@ pub enum ToUi<'a> {
     },
     /// Цвета страницы Google в панели ИИ: панель красится в них.
     AiLook(&'a crate::ai_panel::composer::Look),
+    AiImage {
+        request: u64,
+        status: &'static str,
+    },
     /// Из меню вкладки создана группа: интерфейс открывает её меню, чтобы назвать её.
     GroupCreated {
         id: u64,
@@ -1818,11 +1845,13 @@ mod tests {
     }
 
     #[test]
-    fn image_search_only_accepts_bounded_jpeg_data() {
+    fn ai_image_only_accepts_bounded_jpeg_data() {
         let request = |jpeg: &str| {
-            serde_json::json!({"cmd":"image_search","query":"кот","jpeg":jpeg}).to_string()
+            serde_json::json!({"cmd":"ai_image","request":1,"action":"paste","query":"кот","jpeg":jpeg}).to_string()
         };
         assert!(parse(&request("/9j/2Q==")).is_ok());
+        assert!(parse(r#"{"cmd":"ai_image","request":4,"action":"paste"}"#).is_err());
+        assert!(parse(r#"{"cmd":"ai_image","request":4,"action":"check"}"#).is_ok());
         for bad in [
             "",
             "http://example.org",

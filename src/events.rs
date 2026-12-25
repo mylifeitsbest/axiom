@@ -193,6 +193,11 @@ pub enum UserEvent {
     Agent(crate::agent::Reply),
     /// Вопрос из строки панели ИИ не вписался в разговор: поля Google на странице нет.
     AiAskNew(String),
+    AiImage {
+        win: crate::tabs::WinId,
+        request: u64,
+        status: &'static str,
+    },
     /// Страница панели ИИ загрузилась или сменилась тема: снять её цвета.
     AiLookCheck,
     /// Цвета страницы панели ИИ (`ai_panel::composer::LOOK`).

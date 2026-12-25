@@ -2103,6 +2103,7 @@
     queueLayout();
   }
   function closeAi() {
+    chat?.clearImage();
     chatOnly = false;
     if (S.aiOpen) send({ cmd: 'ai', open: false });
     else renderAi();
@@ -2547,6 +2548,7 @@
       if (!sugNav) renderSug();
     },
     agent_reply(m) { panels.agentReply(m); },
+    ai_image(m) { chat?.imageReply(m); },
     // Цвета страницы Google: панель красится в них и выглядит с ответом одним целым.
     ai_look(m) {
       const rgb = (c) => (typeof c === 'string' && /^rgb\(\d{1,3}, \d{1,3}, \d{1,3}\)$/.test(c) ? c : '');

@@ -667,7 +667,20 @@ function createHelper(ax, h) {
     const preview = document.createElement('div');
     preview.className = 'hp-photo';
     preview.hidden = true;
+    let sending = false;
+    let uploaded = false;
+    let poll = 0;
+    let deadline = 0;
+    const imageStep = action => ax.send({ cmd: 'ai_image', request: revision, action,
+      query: input.value.trim(), jpeg: action === 'paste' ? image : undefined });
+    function stopImage(cancel) {
+      if (sending && cancel) imageStep('cancel');
+      clearTimeout(poll);
+      clearTimeout(deadline);
+      sending = uploaded = input.readOnly = goButton.disabled = false;
+    }
     function clearImage() {
+      stopImage(true);
       revision++;
       pending = false;
       image = '';
@@ -677,12 +690,13 @@ function createHelper(ax, h) {
       goButton.setAttribute('aria-label', 'Спросить');
     }
     if (opt.toGoogle && !ax.incognito) {
-      input.title = 'Ctrl+V — вставить изображение для поиска в Google Lens';
+      input.title = 'Ctrl+V — добавить фото к вопросу в Google AI Mode';
       $('.hp-ask', root).before(preview);
       input.addEventListener('paste', async (e) => {
         const file = Array.from(e.clipboardData?.files || []).find((f) => f.type.startsWith('image/'));
         if (!file) return;
         e.preventDefault();
+        if (sending) return;
         clearImage();
         const current = revision;
         pending = true;
@@ -720,10 +734,10 @@ function createHelper(ax, h) {
             if (!data.startsWith('data:image/jpeg;base64,')) throw Error();
             image = data.split(',')[1];
             pending = false;
-            preview.innerHTML = '<img alt="Вставленное изображение"><span>Поиск в Google Lens<small>Откроется в новой вкладке</small></span><button class="ib" title="Убрать изображение" aria-label="Убрать изображение">' + icon('x') + '</button>';
+            preview.innerHTML = '<img alt="Вставленное изображение"><span>Фото для Google AI Mode<small>Enter — отправить в чат</small></span><button class="ib" title="Убрать изображение" aria-label="Убрать изображение">' + icon('x') + '</button>';
             $('img', preview).src = data;
             $('button', preview).onclick = () => { clearImage(); input.focus(); };
-            goButton.title = 'Искать по изображению в Google Lens (Enter)';
+            goButton.title = 'Отправить фото в Google AI Mode (Enter)';
             goButton.setAttribute('aria-label', goButton.title);
             return;
           }
@@ -735,12 +749,37 @@ function createHelper(ax, h) {
         } finally { URL.revokeObjectURL(url); }
       });
     }
+    function imageFailed() {
+      stopImage(true);
+      revision++;
+      $('small', preview).textContent = 'Не отправлено. Enter — повторить';
+      ax.toast('Не удалось отправить фото. Проверьте доступ к Google AI Mode и попробуйте ещё раз.');
+    }
+    function imageReply({ request, status }) {
+      if (!sending || request !== revision) return;
+      const note = $('small', preview);
+      if (status === 'ready') {
+        note.textContent = 'Прикрепляем фото…';
+        imageStep('paste');
+      } else if (status === 'pasted' || status === 'wait') {
+        if (status === 'pasted') uploaded = true;
+        if (uploaded) note.textContent = 'Google загружает фото…';
+        poll = setTimeout(() => imageStep(uploaded ? 'send' : 'check'), 400);
+      } else if (status === 'ok') {
+        input.value = '';
+        stopImage(false);
+        clearImage();
+        input.focus();
+      } else imageFailed();
+    }
     function submit() {
-      if (pending || busy) return;
+      if (pending || sending || busy) return;
       if (!image) { ask(input.value); return; }
-      ax.send({ cmd: 'image_search', query: input.value.trim(), jpeg: image });
-      input.value = '';
-      clearImage();
+      root.classList.add('folded');
+      sending = input.readOnly = goButton.disabled = true;
+      $('small', preview).textContent = 'Открываем Google AI Mode…';
+      deadline = setTimeout(imageFailed, 45000);
+      imageStep('prepare');
     }
     input.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); submit(); }
@@ -783,7 +822,7 @@ function createHelper(ax, h) {
     // под ответом Google его нет (CSS, .hello).
     function hero() {
       const list = [...(aiOn() ? SUGGEST_AI : SUGGEST), ...(opt.toGoogle ? [SUGGEST_ASK] : [])];
-      const sub = opt.toGoogle ? 'Скажите, что сделать в браузере, или задайте вопрос — на него ответит Google AI Mode. Вставьте фото по Ctrl+V для поиска в Google Lens.' : 'Скажите, что поменять, — найду настройку и покажу.';
+      const sub = opt.toGoogle ? 'Скажите, что сделать в браузере, или задайте вопрос — на него ответит Google AI Mode. К вопросу можно добавить фото по Ctrl+V.' : 'Скажите, что поменять, — найду настройку и покажу.';
       const note = aiOn() ? 'Просьбы разбирает ИИ помощника на своём сервере. Выключить — «Настройки → Поиск и ИИ».' : 'Помощник отвечает сам, без сети, и только про настройки.';
       const el = document.createElement('div');
       el.className = 'hp-hero hello';
@@ -821,6 +860,7 @@ function createHelper(ax, h) {
     }
 
     function ask(raw) {
+      if (sending) return;
       const text = String(raw || '').trim().slice(0, 300);
       if (!text) { input.focus(); return; }
       // Пока ИИ думает над прошлым вопросом, новый не отправляем: набранное остаётся в поле.
@@ -931,6 +971,7 @@ function createHelper(ax, h) {
     return {
       ask,
       clearImage,
+      imageReply,
       focus: () => input.focus({ preventScroll: true }),
       // Чат открыли: внизу последнее, курсор в поле.
       opened() {

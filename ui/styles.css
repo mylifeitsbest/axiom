@@ -1683,7 +1683,7 @@ button.trp-row .i{width:15px;height:15px;color:var(--t2)}
 .hp-photo small{display:block;color:var(--t2);margin-top:3px}
 .ai-chat .hp-ask{position:relative;gap:6px;margin:2px 0 10px;padding:4px 4px 4px 16px;border-radius:24px;background:var(--bg);box-shadow:inset 0 0 0 1px var(--line);transition:box-shadow var(--d1)}
 .ai-chat .hp-ask:focus-within{box-shadow:inset 0 0 0 1.5px var(--acc),0 0 0 4px color-mix(in oklab,var(--acc) 15%,transparent)}
-.ai-chat .hp-ask input[type=text]{flex:1;min-width:0;height:36px;padding:0;border:0;border-radius:0;background:none;outline:0;box-shadow:none;user-select:text}
+.ai-chat .hp-ask input[type=text]{color:var(--t1);flex:1;min-width:0;height:36px;padding:0;border:0;border-radius:0;background:none;outline:0;box-shadow:none;user-select:text}
 .ai-chat .hp-go{width:36px;height:36px}
 .ai-chat .hp-go .i{width:16px;height:16px}
 .ai-chat .hp.busy .hp-ask::before{content:"";position:absolute;inset:0;padding:1.5px;border-radius:inherit;pointer-events:none;

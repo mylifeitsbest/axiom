@@ -169,8 +169,6 @@ pub struct Tab {
     pub from_page: bool,
     /// Запрос, с которым двойной поиск открыл для этой вкладки панель ИИ.
     pub ai_query: Option<String>,
-    /// Разовая отправка в Google Lens из новой пустой вкладки. Только в памяти.
-    pub lens_form: Option<String>,
     /// Страницу по адресу `url` уже открывали (в этом или прошлом запуске):
     /// её пробуждение показывает заглушку, а не пустой фон.
     pub loaded: bool,
@@ -530,7 +528,6 @@ impl TabStore {
             opener: None,
             from_page: false,
             ai_query: None,
-            lens_form: None,
             loaded: false,
             waking: None,
             muted: false,

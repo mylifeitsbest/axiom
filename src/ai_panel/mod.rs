@@ -222,6 +222,13 @@ impl AiPanel {
         })
     }
 
+    /// Вопрос с картинкой открывает разговор даже без текста. Пустая строка
+    /// не совпадает с запросом двойного поиска и не попадает в URL.
+    pub fn begin_image(&mut self) {
+        self.query.get_or_insert_with(String::new);
+        self.mode = follow::Mode::Manual;
+    }
+
     /// Цвета страницы панели (`composer::LOOK`): `reply` получает их, если они есть.
     pub fn read_look(&self, reply: impl Fn(composer::Look) + Send + 'static) {
         if let Some(webview) = &self.webview {

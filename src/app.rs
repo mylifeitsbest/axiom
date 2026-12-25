@@ -649,6 +649,13 @@ impl App {
                 self.ai_command(true, Some(&query))?;
                 self.push_state();
             }
+            UserEvent::AiImage {
+                win,
+                request,
+                status,
+            } => {
+                self.send_to(win, &ToUi::AiImage { request, status });
+            }
             UserEvent::AiLookCheck => {
                 let events = self.events.clone();
                 self.ai.read_look(move |look| {
@@ -796,7 +803,14 @@ impl App {
                 self.push_state();
                 self.show_permission_ask();
             }
-            UiCmd::ImageSearch { query, jpeg } => self.image_search(&query, jpeg.expose())?,
+            UiCmd::AiImage {
+                request,
+                action,
+                query,
+                jpeg,
+            } => {
+                self.ai_image(request, action, &query, jpeg.as_ref().map(|s| s.expose()))?;
+            }
             UiCmd::AiNew => {
                 self.ai.forget();
                 self.push_state();
@@ -2009,19 +2023,6 @@ impl App {
         tab.loading = started;
         let prev = tab.url.clone();
         let blank = url == "about:blank";
-        // Одноразовая форма только для первой пустой страницы. Не повторять при
-        // перезагрузке, восстановлении вкладки или переходе по другому адресу.
-        if (!started || !blank)
-            && let Some(form) = tab.lens_form.take()
-            && blank
-            && let Some(webview) = &tab.webview
-            && !script::run(webview, &form)
-        {
-            self.send(&ToUi::Toast {
-                text: "Не удалось открыть Google Lens",
-            });
-            return;
-        }
         if (omnibox::is_navigable(&url) || crate::tabs::tools::is_source(&url)) && !blank {
             tab.url = crate::tabs::tools::keep_source(&tab.url, url);
         }

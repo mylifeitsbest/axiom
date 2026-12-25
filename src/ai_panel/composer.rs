@@ -119,7 +119,8 @@ pub fn ask_js(text: &str) -> String {
         r#"((text) => {{
   const plate = document.querySelector('[data-xid="aim-mars-input-plate"]');
   const field = plate && plate.querySelector('textarea');
-  if (!field) return 'none';
+  // После отменённой загрузки не прикладываем забытое фото к текстовому вопросу.
+  if (!field || plate.querySelector('[data-s2a-modality="image"]')) return 'none';
   Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(field, text);
   field.dispatchEvent(new InputEvent('input', {{ bubbles: true, inputType: 'insertText', data: text }}));
   let tries = 0;
@@ -135,9 +136,48 @@ pub fn ask_js(text: &str) -> String {
     )
 }
 
+/// Вход в аккаунт, проверка Google, страницы ошибок и другие документы
+/// в этой же панели не должны получить ни картинку, ни текст.
+pub fn image_page(url: &str) -> bool {
+    url::Url::parse(url).is_ok_and(|u| {
+        u.origin().ascii_serialization() == "https://www.google.com"
+            && u.path() == "/search"
+            && u.query_pairs()
+                .find(|(k, _)| k == "udm")
+                .is_some_and(|(_, v)| v == "50")
+    })
+}
+
+pub fn image_js(
+    request: u64,
+    action: crate::ipc::ImageAction,
+    query: &str,
+    jpeg: Option<&str>,
+) -> serde_json::Result<String> {
+    let args = serde_json::to_string(&(request.to_string(), action, query, jpeg))?;
+    Ok(format!("({})({args})", include_str!("image.js")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_only_goes_to_the_ai_document() -> serde_json::Result<()> {
+        assert!(image_page("https://www.google.com/search?q=cat&udm=50"));
+        for url in [
+            "https://accounts.google.com/search?udm=50",
+            "https://www.google.com/sorry/index",
+            "https://www.google.com/search?udm=2&udm=50",
+            "https://www.google.com:8080/search?udm=50",
+            "http://www.google.com/search?udm=50",
+        ] {
+            assert!(!image_page(url));
+        }
+        let js = image_js(3, crate::ipc::ImageAction::Paste, "a\"\nb", Some("/9j/"))?;
+        assert!(js.ends_with(r#"(["3","paste","a\"\nb","/9j/"])"#));
+        Ok(())
+    }
 
     #[test]
     fn question_is_a_js_string() {

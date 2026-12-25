@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(target_os = "linux")]
 pub use self::webkit::attach;
 #[cfg(windows)]
-pub use self::webview2::{cancel, install, keep, poll};
+pub use self::webview2::{cancel, install, keep, poll, set_paused};
 use crate::{
     storage::{Paths, now_secs, read_json, write_json},
     tabs::TabId,
@@ -44,6 +44,8 @@ const MAX_URL: usize = 2048;
 
 /// Отменить загрузку умеет только WebView2: wry не отдаёт объект загрузки WebKitGTK.
 pub const CAN_CANCEL: bool = cfg!(windows);
+/// WebKitGTK 4.1 не предоставляет паузу и возобновление загрузок.
+pub const CAN_PAUSE: bool = cfg!(windows);
 
 pub type DownloadId = u64;
 
@@ -72,6 +74,13 @@ pub enum DownloadEvent {
         id: DownloadId,
         received: u64,
         total: Option<u64>,
+    },
+    /// Подтверждённое движком изменение состояния идущей загрузки.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Pause {
+        id: DownloadId,
+        paused: bool,
+        received: Option<u64>,
     },
     /// Файл опасного типа: WebView2 ждёт, сохранить его или удалить (`waiting`),
     /// или пользователь уже решил сохранить.
@@ -141,6 +150,10 @@ pub struct Download {
     pub page: String,
     #[serde(skip)]
     pub tab: Option<TabId>,
+    /// Пауза не завершает загрузку: её вкладку и объект движка сохраняем.
+    /// После выхода из приложения возобновить такую загрузку уже нельзя.
+    #[serde(skip)]
+    pub paused: bool,
     /// Ждёт решения: сохранить файл опасного типа или удалить.
     #[serde(skip)]
     pub ask: bool,
@@ -274,6 +287,7 @@ impl Downloads {
                         ended: 0,
                         page: String::new(),
                         tab,
+                        paused: false,
                         ask: false,
                         disguised: false,
                         program: false,
@@ -293,6 +307,20 @@ impl Downloads {
                 item.received = received;
                 if total.is_some() {
                     item.total = total;
+                }
+                None
+            }
+            DownloadEvent::Pause {
+                id,
+                paused,
+                received,
+            } => {
+                let item = self.active_mut(id)?;
+                if !item.disguised {
+                    item.paused = paused;
+                    if let Some(received) = received {
+                        item.received = received;
+                    }
                 }
                 None
             }
@@ -317,6 +345,7 @@ impl Downloads {
                     item.total = Some(received);
                 }
                 item.ask = true;
+                item.paused = false;
                 item.disguised = true;
                 item.program = program;
                 self.dirty = true;
@@ -336,6 +365,7 @@ impl Downloads {
                     item.received = received;
                 }
                 item.ask = false;
+                item.paused = false;
                 item.disguised = false;
                 item.program = false;
                 item.ended = now_secs();
@@ -813,6 +843,11 @@ pub fn cancel(_id: DownloadId) -> bool {
     false
 }
 
+#[cfg(not(windows))]
+pub fn set_paused(_id: DownloadId, _paused: bool) -> bool {
+    false
+}
+
 /// Сверка идущих загрузок с их файлами (Windows, см. `webview2::poll`).
 #[cfg(not(windows))]
 pub fn poll() -> Vec<DownloadEvent> {
@@ -927,6 +962,51 @@ mod tests {
         );
         assert!(store.remove(id));
         assert_eq!(store.iter().count(), 0);
+    }
+
+    #[test]
+    fn pause_keeps_the_tab_and_partial_download() {
+        let mut store = Downloads::default();
+        let id = started(&mut store, Some(7));
+        store.apply(DownloadEvent::Progress {
+            id,
+            received: 20,
+            total: None,
+        });
+        for paused in [true, false, true] {
+            assert!(
+                store
+                    .apply(DownloadEvent::Pause {
+                        id,
+                        paused,
+                        received: paused.then_some(25)
+                    })
+                    .is_none()
+            );
+            assert!(!store.remove(id));
+            store.clear();
+            assert!(store.is_busy(7));
+            assert!(store.get(id).is_some_and(|d| d.paused == paused
+                && d.received == 25
+                && d.status == Status::Active));
+        }
+        store.apply(DownloadEvent::Finished {
+            id,
+            outcome: Outcome::Cancelled,
+            path: None,
+            received: None,
+        });
+        store.apply(DownloadEvent::Pause {
+            id,
+            paused: true,
+            received: None,
+        });
+        assert!(!store.is_busy(7));
+        assert!(
+            store
+                .get(id)
+                .is_some_and(|d| d.status == Status::Cancelled && !d.paused)
+        );
     }
 
     #[test]

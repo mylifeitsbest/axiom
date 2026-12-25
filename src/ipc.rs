@@ -766,6 +766,10 @@ pub enum UiCmd {
     DownloadCancel {
         id: u64,
     },
+    DownloadPause {
+        id: u64,
+        paused: bool,
+    },
     /// «Сохранить всё равно» для файла опасного типа («Удалить» — это DownloadCancel).
     DownloadKeep {
         id: u64,
@@ -1451,6 +1455,7 @@ pub struct DownloadView {
     pub received: u64,
     pub total: Option<u64>,
     pub status: crate::downloads::Status,
+    pub paused: bool,
     pub error: String,
     pub at: u64,
     /// Когда загрузка закончилась; 0 — ещё идёт или неизвестно.
@@ -1556,6 +1561,7 @@ pub enum ToUi<'a> {
     Downloads {
         items: Vec<DownloadView>,
         can_cancel: bool,
+        can_pause: bool,
         /// Скачанный файл можно перетащить из списка на сайт или в папку.
         can_drag: bool,
     },
@@ -2032,6 +2038,21 @@ mod tests {
     #[test]
     fn parses_downloads_page_commands() {
         use crate::downloads::Prune;
+        assert!(matches!(
+            parse(r#"{"cmd":"download_pause","id":9,"paused":true}"#),
+            Ok(UiCmd::DownloadPause {
+                id: 9,
+                paused: true
+            })
+        ));
+        assert!(matches!(
+            parse(r#"{"cmd":"download_pause","id":9,"paused":false}"#),
+            Ok(UiCmd::DownloadPause {
+                id: 9,
+                paused: false
+            })
+        ));
+        assert!(parse(r#"{"cmd":"download_pause","id":9}"#).is_err());
         assert!(matches!(
             parse(r#"{"cmd":"open_downloads"}"#),
             Ok(UiCmd::OpenDownloads)

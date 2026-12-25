@@ -159,13 +159,14 @@ function createIsland(ax) {
     let got = 0;
     let total = 0;
     for (const d of list) {
+      if (d.paused) continue;
       if (!d.total) return null; // размер неизвестен хотя бы у одной — кольцо без процентов
       got += d.received || 0;
       total += d.total;
     }
-    return total ? Math.min(100, (got / total) * 100) : null;
+    return total ? Math.min(100, (got / total) * 100) : 0;
   }
-  const dlSub = (d) => (d.received ? (d.total ? `${size(d.received)} из ${size(d.total)}` : size(d.received)) : 'Начинается…');
+  const dlSub = (d) => d.paused ? 'На паузе' : (d.received ? (d.total ? `${size(d.received)} из ${size(d.total)}` : size(d.received)) : 'Начинается…');
   const ring = (p) => `<svg class="isl-ring${p == null ? ' ind' : ''}" viewBox="0 0 20 20"><circle class="rt" cx="10" cy="10" r="8"/><circle class="rp" cx="10" cy="10" r="8" pathLength="100" style="stroke-dashoffset:${p == null ? 72 : (100 - p).toFixed(1)}"/></svg>`;
   const eq = '<span class="isl-eq"><i></i><i></i><i></i><i></i></span>';
   const badge = (name) => { const e = ext(name); return `<span class="isl-ext">${e ? ax.esc(e) : icon('file')}</span>`; };
@@ -204,15 +205,16 @@ function createIsland(ax) {
     const d = !m.tab && m.wide ? dlOf(m) : null;
     if (d) c.dataset.dl = d.id; else delete c.dataset.dl;
     const i = m.tab ? media.get(m.tab.id) || {} : {};
-    const state = m.run.length ? 'ring' : m.done ? 'ok' : !m.tab ? '' : m.pip ? 'pip' : playingOf(m.tab) ? 'eq' : 'paused';
+    const state = m.run.length ? (m.run.every((x) => x.paused) ? 'dl-paused' : 'ring') : m.done ? 'ok' : !m.tab ? '' : m.pip ? 'pip' : playingOf(m.tab) ? 'eq' : 'paused';
     const buttons = m.video || (m.wide && m.tab);
     const right = buttons ? `vid:${playingOf(m.tab)}:${!!i.prev}:${!!i.next}:${showPip}:${m.run.length ? 'ring' : ''}`
-      : d ? `dl:${d.id}:${m.run.length}` : state;
+      : d ? `dl:${d.id}:${m.run.length}:${d.paused}` : state;
     if (r.dataset.k !== right) {
       r.dataset.k = right;
       r.innerHTML = buttons ? videoButtons(m)
         : d ? dlButtons(m)
         : (state === 'ring' ? ring(pct(m.run))
+          : state === 'dl-paused' ? `<span class="isl-st" title="Загрузка на паузе">${icon('pause')}</span>`
           : state === 'ok' ? `<span class="isl-ok">${icon('check')}</span>`
           : state === 'pip' ? `<span class="isl-st" title="Видео в окне">${icon('pip')}</span>`
           : state === 'paused' ? btn('toggle', 'play', 'Играть')
@@ -256,7 +258,7 @@ function createIsland(ax) {
       going ? ring(pct(m.run)) : `<span class="isl-ok">${icon('check')}</span>`,
       going ? '' : btn('open', 'file', 'Открыть'),
       btn('show', 'folder', 'Показать в папке'),
-      m.run.length === 1 ? btn('cancel', 'x', 'Отменить') : '',
+      m.run.length === 1 ? ax.dl.controls(m.run[0]) : '',
       fold(),
     ].join('');
   }
@@ -295,7 +297,7 @@ function createIsland(ax) {
       rows.push(`<div class="isl-row" data-dl="${d.id}">
         <span class="isl-cv">${badge(d.name)}</span>
         <span class="isl-m"><b>${ax.esc(d.name)}</b><span class="isl-sub">${ax.esc(dlSub(d))}</span></span>
-        <span class="isl-a">${ring(pct([d]))}${btn('show', 'folder', 'Показать в папке')}${btn('cancel', 'x', 'Отменить')}</span>
+        <span class="isl-a">${d.paused ? '' : ring(pct([d]))}${btn('show', 'folder', 'Показать в папке')}${ax.dl.controls(d)}</span>
       </div>`);
     }
     if (m.done && !m.run.some((d) => d.id === m.done.id)) {
@@ -864,6 +866,7 @@ function createIsland(ax) {
     }
     const id = +row.dataset.dl;
     if (a === 'show') { ax.send({ cmd: 'download_show', id }); collapseAll(); }
+    else if (a === 'pause' || a === 'resume') ax.send({ cmd: 'download_pause', id, paused: a === 'pause' });
     else if (a === 'cancel') ax.send({ cmd: 'download_cancel', id });
     else if (a === 'open' || row.classList.contains('done')) { ax.send({ cmd: 'download_open', id }); collapseAll(); }
   });

@@ -132,6 +132,8 @@ struct Tracked {
     /// Файл скачан, но переименовать его не дали (держит антивирус): с какого
     /// момента пробуем снова (см. [`settle`]).
     finishing: Option<Instant>,
+    /// Последнее состояние, о котором сообщили интерфейсу.
+    paused: bool,
     /// Проверка типа файла ждёт решения пользователя.
     pending: Option<Pending>,
     /// Пользователь разрешил сохранить: повторные попытки уже не спрашиваем.
@@ -297,6 +299,30 @@ pub fn cancel(id: DownloadId) -> bool {
     unsafe { operation.Cancel() }.is_ok()
 }
 
+/// Управляем только идущей загрузкой и пользовательской паузой. Возобновлять
+/// прерванные из-за ошибки операции этой кнопкой нельзя.
+pub fn set_paused(id: DownloadId, paused: bool) -> bool {
+    let Some(operation) = TRACKED.with(|t| {
+        t.borrow()
+            .get(&id)
+            .filter(|d| d.pending.is_none() && d.finishing.is_none() && !d.discarded)
+            .and_then(Tracked::current)
+            .cloned()
+    }) else {
+        return false;
+    };
+    // SAFETY: живой объект загрузки, поток интерфейса. Карту уже отпустили:
+    // Pause и Resume могут сразу вызвать обработчик StateChanged.
+    unsafe {
+        match transfer(&operation) {
+            Ok(Transfer::Active { paused: current }) if current == paused => true,
+            Ok(Transfer::Active { paused: false }) => operation.Pause().is_ok(),
+            Ok(Transfer::Active { paused: true }) => operation.Resume().is_ok(),
+            _ => false,
+        }
+    }
+}
+
 /// Передаёт решение пользователя отложенной проверке. `false` — решать нечего.
 fn decide(id: DownloadId, keep: bool) -> bool {
     // Достаём из карты до вызова WebView2: ответ может сразу вызвать StateChanged.
@@ -420,7 +446,7 @@ unsafe fn on_starting(
             if !is_current(id, &operation) {
                 return Ok(());
             }
-            if let Some(event) = ended(id, &operation)? {
+            if let Some(event) = observe(id, &operation)? {
                 let _ = state_events.send_event(UserEvent::Download(event));
             }
             Ok(())
@@ -437,6 +463,7 @@ unsafe fn on_starting(
                     path,
                     partial,
                     finishing: None,
+                    paused: false,
                     pending: None,
                     kept: false,
                     discarded: false,
@@ -448,13 +475,32 @@ unsafe fn on_starting(
     Ok(())
 }
 
-/// Чем кончилась загрузка по объекту WebView2; `None` — ещё идёт.
-fn ended(
+/// Одно событие на смену состояния, независимо от того, кто заметил её первым:
+/// StateChanged или сверка в poll.
+fn observe(
     id: DownloadId,
     operation: &ICoreWebView2DownloadOperation,
 ) -> windows_core::Result<Option<DownloadEvent>> {
-    let Some(outcome) = outcome_of(operation)? else {
-        return Ok(None);
+    let outcome = match transfer(operation)? {
+        Transfer::Active { paused } => {
+            let file = TRACKED.with(|t| {
+                let mut tracked = t.borrow_mut();
+                let d = tracked.get_mut(&id)?;
+                if d.paused == paused {
+                    return None;
+                }
+                d.paused = paused;
+                Some(d.file().to_path_buf())
+            });
+            // Счётчик WebView2 отстаёт до следующего BytesReceivedChanged.
+            // При остановке учитываем уже записанные на диск байты.
+            return Ok(file.map(|file| DownloadEvent::Pause {
+                id,
+                paused,
+                received: std::fs::metadata(file).ok().map(|m| m.len()),
+            }));
+        }
+        Transfer::Finished(outcome) => outcome,
     };
     let mut raw = PWSTR::null();
     // SAFETY: живой объект загрузки, указатель на локальную переменную.
@@ -576,8 +622,13 @@ pub fn poll() -> Vec<DownloadEvent> {
     let mut events = Vec::new();
     for (id, operation, path) in running {
         // Движок сам знает, что загрузка кончилась, а событие до нас не дошло.
-        if let Ok(Some(event)) = ended(id, &operation) {
+        if let Ok(Some(event)) = observe(id, &operation) {
             events.push(event);
+            continue;
+        }
+        // На паузе движок может отпустить недокачанный файл. Без Content-Length
+        // проверка по диску приняла бы его за готовый и сняла с наблюдения.
+        if TRACKED.with(|t| t.borrow().get(&id).is_none_or(|d| d.paused)) {
             continue;
         }
         let (received, total) = bytes(&operation).unwrap_or((0, None));
@@ -757,30 +808,36 @@ fn bytes(operation: &ICoreWebView2DownloadOperation) -> windows_core::Result<(u6
     Ok((u64::try_from(received).unwrap_or(0), total))
 }
 
-/// Чем закончилась загрузка; `None` — ещё идёт.
-fn outcome_of(operation: &ICoreWebView2DownloadOperation) -> windows_core::Result<Option<Outcome>> {
+#[derive(Debug, PartialEq, Eq)]
+enum Transfer {
+    Active { paused: bool },
+    Finished(Outcome),
+}
+
+fn transfer(operation: &ICoreWebView2DownloadOperation) -> windows_core::Result<Transfer> {
     let mut state = COREWEBVIEW2_DOWNLOAD_STATE::default();
     // SAFETY: живой объект загрузки, указатель на локальную переменную.
     unsafe { operation.State(&mut state)? };
     if state == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS {
-        return Ok(None);
+        return Ok(Transfer::Active { paused: false });
     }
     if state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED {
-        return Ok(Some(Outcome::Done));
+        return Ok(Transfer::Finished(Outcome::Done));
     }
     let mut reason = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON::default();
     // SAFETY: см. выше.
     unsafe { operation.InterruptReason(&mut reason)? };
-    if reason == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED {
-        // Паузы в нашем интерфейсе нет — продолжаем, если её поставил кто-то ещё.
-        // SAFETY: см. выше.
-        let _ = unsafe { operation.Resume() };
-        return Ok(None);
+    Ok(interrupted(reason))
+}
+
+fn interrupted(reason: COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON) -> Transfer {
+    match reason {
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED => Transfer::Active { paused: true },
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED => {
+            Transfer::Finished(Outcome::Cancelled)
+        }
+        _ => Transfer::Finished(Outcome::Failed(describe(reason).into())),
     }
-    if reason == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED {
-        return Ok(Some(Outcome::Cancelled));
-    }
-    Ok(Some(Outcome::Failed(describe(reason).into())))
 }
 
 fn describe(reason: COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON) -> &'static str {
@@ -868,6 +925,22 @@ mod tests {
         }
         assert!(is_quiet(Path::new("sitemap.XML")));
         assert!(!is_quiet(Path::new("setup.exe")));
+    }
+
+    #[test]
+    fn only_a_user_pause_keeps_an_interrupted_download_active() {
+        assert_eq!(
+            interrupted(COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED),
+            Transfer::Active { paused: true }
+        );
+        assert_eq!(
+            interrupted(COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED),
+            Transfer::Finished(Outcome::Cancelled)
+        );
+        assert!(matches!(
+            interrupted(COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_TIMEOUT),
+            Transfer::Finished(Outcome::Failed(_))
+        ));
     }
 
     #[test]

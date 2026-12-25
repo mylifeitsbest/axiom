@@ -68,7 +68,6 @@ function createDlPage(ax) {
   let items = [];
   let byId = new Map();
   let visible = [];
-  let canCancel = false;
   // Можно ли перетащить готовый файл из строки на сайт или в папку (src/downloads/drag.rs).
   let canDrag = false;
   let shown = false;
@@ -121,7 +120,6 @@ function createDlPage(ax) {
 
   // ---------- состояния ----------
   const openable = (d) => d.status === 'done' && d.exists;
-  const running = (d) => d.status === 'active' && !d.ask;
   const web = (d) => /^https?:\/\//i.test(d.url);
   const pct = (d) => (d.total ? Math.min(100, (d.received / d.total) * 100) : 0);
 
@@ -147,21 +145,13 @@ function createDlPage(ax) {
   }
 
   // ---------- строки ----------
-  function progress(d) {
-    if (!d.received) return 'Начинается…';
-    const speed = ax.dl.speedOf(d.id);
-    const parts = [d.total ? `${ax.dl.size(d.received)} из ${ax.dl.size(d.total)}` : ax.dl.size(d.received)];
-    if (speed > 0) parts.push(`${ax.dl.size(speed)}/с`);
-    if (speed > 0 && d.total) parts.push(ax.dl.eta((d.total - d.received) / speed));
-    return parts.filter(Boolean).join(' · ');
-  }
   function subHtml(d) {
     const site = siteOf(d);
     const parts = (...p) => p.filter(Boolean).join(' · ');
     switch (d.status) {
       case 'active':
         if (d.ask) return ax.esc(d.disguised ? 'Внутри программа, хотя имя у файла обычное' : 'Этот тип файла может навредить компьютеру');
-        return ax.esc(progress(d));
+        return ax.esc(ax.dl.progress(d));
       case 'done': return parts(ax.esc(ax.dl.size(d.total ?? d.received)), site && marked(site));
       case 'cancelled': return parts(d.error && ax.esc(d.error), site && marked(site)) || 'Загрузку отменили';
       default: return parts(ax.esc(d.error || 'Не удалось скачать'), site && marked(site));
@@ -180,7 +170,7 @@ function createDlPage(ax) {
     if (d.status === 'active') {
       if (d.ask) return '';
       out.push(b('show', 'folder', 'Показать в папке'));
-      if (canCancel) out.push(b('cancel', 'x', 'Отменить'));
+      out.push(ax.dl.controls(d));
       return out.join('');
     }
     if (openable(d)) out.push(b('show', 'folder', 'Показать в папке'));
@@ -209,7 +199,7 @@ function createDlPage(ax) {
   function rowHtml(d) {
     const { ext, color } = ax.dl.badge(d.name);
     const fill = d.ask ? 'var(--dl-warn)' : d.status === 'cancelled' || d.status === 'failed' || !d.exists ? 'var(--t3)' : color;
-    const barHtml = running(d) ? `<span class="dl-bar${d.total ? '' : ' ind'}"><i style="--p:${pct(d).toFixed(1)}"></i></span>` : '';
+    const barHtml = ax.dl.progressBar(d);
     // «Удалить» — та же отмена: файл не сохраняется (как в списке у кнопки).
     const ask = d.ask
       ? '<span class="dl-ask"><button class="btn" data-a="cancel">Удалить</button><button class="btn ghost" data-a="keep">Сохранить всё равно</button></span>'
@@ -384,6 +374,7 @@ function createDlPage(ax) {
   function act(a, d) {
     switch (a) {
       case 'show': ax.send({ cmd: 'download_show', id: d.id }); break;
+      case 'pause': case 'resume': ax.send({ cmd: 'download_pause', id: d.id, paused: a === 'pause' }); break;
       case 'cancel': ax.send({ cmd: 'download_cancel', id: d.id }); break;
       case 'keep': ax.send({ cmd: 'download_keep', id: d.id }); break;
       case 'copy': ax.copyText(d.url); ax.toast('Ссылка на файл скопирована'); break;
@@ -628,7 +619,6 @@ function createDlPage(ax) {
   function onList(m) {
     items = Array.isArray(m.items) ? m.items : [];
     byId = new Map(items.map((d) => [d.id, d]));
-    canCancel = !!m.can_cancel;
     canDrag = !!m.can_drag;
     for (const id of busy) if (!byId.has(id)) busy.delete(id);
     render();

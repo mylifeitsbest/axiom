@@ -14,6 +14,7 @@ function createDownloads(ax) {
 
   let items = [];
   let canCancel = false;
+  let canPause = false;
   let canDrag = false;
   let seen = null;
   // Скорость считаем здесь: сглаженная разница байтов между сообщениями.
@@ -60,19 +61,31 @@ function createDownloads(ax) {
   }
 
   // Файл опасного типа ждёт решения пользователя — кольцо его не ждёт.
-  const running = (d) => d.status === 'active' && !d.ask;
+  const running = (d) => d.status === 'active' && !d.ask && !d.paused;
 
   // ---------- строки списка ----------
+  function progress(d) {
+    if (!d.received) return d.paused ? 'На паузе' : 'Начинается…';
+    const bytes = d.total ? `${size(d.received)} из ${size(d.total)}` : size(d.received);
+    if (d.paused) return `На паузе · ${bytes}`;
+    const speed = rates.get(d.id)?.speed || 0;
+    const parts = [bytes];
+    if (speed > 0) parts.push(`${size(speed)}/с`);
+    if (speed > 0 && d.total) parts.push(eta((d.total - d.received) / speed));
+    return parts.filter(Boolean).join(' · ');
+  }
+  // Одни и те же действия в выпадающем списке, на странице и в островке.
+  function controls(d) {
+    if (d.status !== 'active' || d.ask) return '';
+    const b = (a, ic, t) => `<button class="ib sm" data-a="${a}" title="${t}" aria-label="${t}: ${ax.esc(d.name)}">${icon(ic)}</button>`;
+    const pause = d.paused ? b('resume', 'play', 'Продолжить загрузку') : b('pause', 'pause', 'Приостановить загрузку');
+    return (canPause ? pause : '') + (canCancel ? b('cancel', 'x', 'Отменить') : '');
+  }
   function sub(d) {
     switch (d.status) {
       case 'active': {
         if (d.ask) return d.disguised ? 'Внутри программа, хотя имя у файла обычное' : 'Этот тип файла может навредить компьютеру';
-        if (!d.received) return 'Начинается…';
-        const speed = rates.get(d.id)?.speed || 0;
-        const parts = [d.total ? `${size(d.received)} из ${size(d.total)}` : size(d.received)];
-        if (speed > 0) parts.push(`${size(speed)}/с`);
-        if (speed > 0 && d.total) parts.push(eta((d.total - d.received) / speed));
-        return parts.filter(Boolean).join(' · ');
+        return progress(d);
       }
       case 'done':
         if (!d.exists) return 'Файл удалён или перемещён';
@@ -83,6 +96,12 @@ function createDownloads(ax) {
     }
   }
   const pct = (d) => (d.total ? Math.min(100, (d.received / d.total) * 100) : 0);
+  function progressBar(d) {
+    // При известном размере оставляем заполненную часть. Бегунок без размера
+    // на паузе не нужен.
+    if (d.status !== 'active' || d.ask || (d.paused && !d.total)) return '';
+    return `<span class="dl-bar${d.total ? '' : ' ind'}"><i style="--p:${pct(d).toFixed(1)}"></i></span>`;
+  }
 
   function rowHtml(d) {
     const { ext, color } = badge(d.name);
@@ -93,9 +112,9 @@ function createDownloads(ax) {
     if (!d.ask && d.status !== 'cancelled' && d.status !== 'failed' && (d.exists || active)) {
       acts.push(`<button class="ib sm" data-a="show" title="Показать в папке">${icon('folder')}</button>`);
     }
-    if (active && !d.ask && canCancel) acts.push(`<button class="ib sm" data-a="cancel" title="Отменить">${icon('x')}</button>`);
+    if (active) acts.push(controls(d));
     if (!active) acts.push(`<button class="ib sm" data-a="remove" title="Убрать из списка">${icon('x')}</button>`);
-    const bar = running(d) ? `<span class="dl-bar${d.total ? '' : ' ind'}"><i style="--p:${pct(d).toFixed(1)}"></i></span>` : '';
+    const bar = progressBar(d);
     // «Удалить» — та же отмена: файл не сохраняется.
     const ask = d.ask
       ? '<span class="dl-ask"><button class="btn" data-a="cancel">Удалить</button><button class="btn ghost" data-a="keep">Сохранить всё равно</button></span>'
@@ -356,6 +375,7 @@ function createDownloads(ax) {
     const id = +row.dataset.id;
     const a = e.target.closest('[data-a]')?.dataset.a;
     if (a === 'show') { ax.send({ cmd: 'download_show', id }); close(); }
+    else if (a === 'pause' || a === 'resume') ax.send({ cmd: 'download_pause', id, paused: a === 'pause' });
     else if (a === 'cancel') ax.send({ cmd: 'download_cancel', id });
     else if (a === 'keep') ax.send({ cmd: 'download_keep', id });
     else if (a === 'remove') ax.send({ cmd: 'download_remove', id });
@@ -402,10 +422,13 @@ function createDownloads(ax) {
   function onList(m) {
     items = Array.isArray(m.items) ? m.items : [];
     canCancel = !!m.can_cancel;
+    canPause = !!m.can_pause;
     canDrag = !!m.can_drag;
     const prev = seen;
     seen = new Map(items.map((d) => [d.id, d.status]));
     for (const id of rates.keys()) if (seen.get(id) !== 'active') rates.delete(id);
+    // После продолжения считаем скорость заново, без времени ожидания.
+    for (const d of items) if (d.paused) rates.delete(d.id);
     const hidden = btn.hidden;
     renderBtn();
     // Первый список — восстановленные с прошлого раза загрузки: им не влетать.
@@ -426,7 +449,7 @@ function createDownloads(ax) {
     if (!d || d.status !== 'active') return;
     d.received = +m.received || 0;
     if (m.total) d.total = +m.total;
-    track(d);
+    if (running(d)) track(d);
     renderBtn();
     const row = isOpen() && listEl.querySelector(`.dli[data-id="${d.id}"]`);
     if (!row) return;
@@ -442,7 +465,6 @@ function createDownloads(ax) {
   const reposition = () => { if (isOpen()) requestAnimationFrame(position); };
 
   // Страница загрузок рисует строки так же: значок с расширением, размеры, скорость.
-  const speedOf = (id) => rates.get(id)?.speed || 0;
   // dragSource — и для страницы загрузок: строки с data-drag-file="<номер>" там тоже тащатся.
-  return { open, close, toggle, isOpen, reposition, onList, onProgress, badge, size, eta, speedOf, dragSource };
+  return { open, close, toggle, isOpen, reposition, onList, onProgress, badge, size, progress, progressBar, controls, dragSource };
 }

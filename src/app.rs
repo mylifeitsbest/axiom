@@ -1113,6 +1113,26 @@ impl App {
                 }
             }
             UiCmd::DownloadShow { id } => self.download_action(id, downloads::reveal),
+            UiCmd::DownloadPause { id, paused } => {
+                // Состояние меняем только по ответу движка. Загрузка могла
+                // закончиться, пока в интерфейсе ещё была видна кнопка.
+                if !downloads::set_paused(id, paused) {
+                    self.poll_downloads();
+                    if self
+                        .downloads
+                        .get(id)
+                        .is_some_and(|d| d.status == Status::Active && !d.ask && d.paused != paused)
+                    {
+                        self.send(&ToUi::Toast {
+                            text: if paused {
+                                "Эту загрузку не удалось приостановить"
+                            } else {
+                                "Не удалось продолжить загрузку"
+                            },
+                        });
+                    }
+                }
+            }
             UiCmd::DownloadCancel { id } => {
                 // Программа под видом обычного файла уже скачана: «Удалить» удаляет её.
                 if let Some(event) = self.downloads.answer_disguised(id, false) {
@@ -2262,6 +2282,7 @@ impl App {
                 received: d.received,
                 total: d.total,
                 status: d.status,
+                paused: d.paused,
                 error: d.error.clone(),
                 at: d.at,
                 ended: d.ended,
@@ -2274,6 +2295,7 @@ impl App {
         ToUi::Downloads {
             items,
             can_cancel: downloads::CAN_CANCEL,
+            can_pause: downloads::CAN_PAUSE,
             can_drag: downloads::drag::CAN_DRAG,
         }
     }

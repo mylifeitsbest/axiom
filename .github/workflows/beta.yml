@@ -1,17 +1,8 @@
 name: Beta
 
-# Бета-версии — закрытые, по заявке: каждый коммит в main, прошедший CI, собирается
-# (Windows exe и пакет axiom-browser-bin для Arch) и заливается на сервер статистики
-# (`PUT /bu/<файл>` с ключом из секрета AXIOM_BETA_UPLOAD_KEY, см. server/README.md).
-# Сервер отдаёт сборки только копиям Axiom с одобренной заявкой (src/update/beta.rs)
-# и установщикам с их ключом (install.sh --beta <ключ>, install.ps1 с AXIOM_BETA).
-# Номер — `X.Y.Z-beta.N`, где X.Y.Z — версия из Cargo.toml (последний выпуск),
-# N — число коммитов в main: новее X.Y.Z, старее следующего выпуска.
-#
-# Пре-релиз `beta` на GitHub, куда беты шли, пока бета была открытой, получает
-# ещё одну, последнюю сборку — с закрытой бетой: прежние бета-тестеры обновятся
-# на неё, увидят приглашение в группу бета-тестеров и вернутся на выпуск. Дальше
-# пре-релиз не меняется (файл CLOSED в нём — знак, что прощальная сборка уже там).
+# Открытые бета-сборки из main публикуются в пре-релизе beta.
+# Для совместимости с прежними браузерами те же файлы идут на сервер статистики.
+# Номер X.Y.Z-beta.N содержит количество коммитов main.
 on:
   workflow_run:
     workflows: [CI]
@@ -230,20 +221,14 @@ jobs:
                 done
           } > dist/NOTES.txt
           head -n 5 dist/NOTES.txt
-      - name: Прощальная сборка на GitHub (один раз)
-        # Прежние бета-тестеры следят за пре-релизом beta на GitHub. Последняя сборка
-        # там — с закрытой бетой: она пригласит их в группу и подождёт решения по
-        # заявке (без заявки, «Не надо» или отказ — вернёт на выпуск).
+      - name: Открытая бета на GitHub
         run: |
-          if gh release download beta --repo "$GITHUB_REPOSITORY" --pattern CLOSED --output - > /dev/null 2>&1; then
-            echo "Прощальная сборка уже на GitHub — пре-релиз не трогаем"
-            exit 0
-          fi
-          printf '%s\n' "$VERSION" > dist/CLOSED
           {
-            echo "**Бета-тест стал закрытым.** Это последняя бета-версия на GitHub ($VERSION)."
+            echo "**Axiom $VERSION** · Открытое тестирование для Windows и Arch Linux."
             echo
-            echo "Если у вас стояла бета, Axiom предложит оставить ник в Telegram — добавим вас в группу бета-тестеров. Пока заявку рассматривают, останется эта версия; одобрят — новые бета-версии придут сами. «Не надо» — Axiom вернётся на обычную версию."
+            echo "Скачайте [Axiom для Windows](https://github.com/$GITHUB_REPOSITORY/releases/download/beta/Axiom-windows-x64.exe) или установите [по инструкции](https://github.com/$GITHUB_REPOSITORY#бета-версии). Заявка и ключ не нужны."
+            echo
+            echo "В тестовой версии возможны ошибки. Чтобы получать только обычные обновления, выключите «Бета-версии» в настройках системы Axiom."
           } > notes.md
           if ! gh release view beta --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             gh release create beta --repo "$GITHUB_REPOSITORY" --target "$SHA" --prerelease --latest=false \
@@ -257,10 +242,13 @@ jobs:
             dist/Axiom-windows-x64.exe dist/axiom-linux-x86_64.tar.gz dist/axiom-browser-bin-x86_64.pkg.tar.zst \
             dist/NOTES.txt
           gh release upload beta --repo "$GITHUB_REPOSITORY" --clobber dist/SHA256SUMS.txt
-          gh release upload beta --repo "$GITHUB_REPOSITORY" --clobber dist/VERSION dist/CLOSED
+          gh release upload beta --repo "$GITHUB_REPOSITORY" --clobber dist/VERSION
           gh release edit beta --repo "$GITHUB_REPOSITORY" --prerelease --latest=false \
-            --title "Бета-тест стал закрытым" --notes-file notes.md
-          echo "### Прощальная сборка $VERSION на GitHub" >> "$GITHUB_STEP_SUMMARY"
+            --title "Открытая бета Axiom $VERSION" --notes-file notes.md
+          if gh release view beta --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -Fxq CLOSED; then
+            gh release delete-asset beta CLOSED --repo "$GITHUB_REPOSITORY" --yes
+          fi
+          echo "### Открытая бета $VERSION на GitHub" >> "$GITHUB_STEP_SUMMARY"
       - name: На сервер беты
         run: |
           if [ -z "$UPLOAD_KEY" ]; then

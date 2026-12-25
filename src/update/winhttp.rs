@@ -42,7 +42,7 @@ pub(super) struct Response {
 }
 
 impl Response {
-    pub fn get(url: &str, follow: bool, token: Option<&str>, seconds: u32) -> Result<Self> {
+    pub fn get(url: &str, follow: bool, seconds: u32) -> Result<Self> {
         let deadline = Instant::now() + Duration::from_secs(u64::from(seconds));
         let url = url::Url::parse(url)?;
         let host = url.host_str().context("в адресе обновления нет сервера")?;
@@ -88,18 +88,13 @@ impl Response {
                 std::ptr::null(),
                 flags,
             ))?;
-            if !follow || token.is_some() {
+            if !follow {
                 request.set_option(
                     WINHTTP_OPTION_REDIRECT_POLICY,
                     WINHTTP_OPTION_REDIRECT_POLICY_NEVER,
                 )?;
             }
-            let auth = token.map(|token| {
-                format!("Authorization: Bearer {token}\r\n")
-                    .encode_utf16()
-                    .collect::<Vec<_>>()
-            });
-            WinHttpSendRequest(request.0, auth.as_deref(), None, 0, 0, 0)?;
+            WinHttpSendRequest(request.0, None, None, 0, 0, 0)?;
             WinHttpReceiveResponse(request.0, null_mut())?;
             WinHttpQueryHeaders(
                 request.0,
@@ -223,9 +218,9 @@ mod tests {
             Ok(())
         });
 
-        let latest = Response::get(&format!("{base}/latest"), false, None, 5)?;
+        let latest = Response::get(&format!("{base}/latest"), false, 5)?;
         assert_eq!(latest.location()?, "/releases/tag/v0.7.3");
-        let asset = Response::get(&format!("{base}/download"), true, None, 5)?;
+        let asset = Response::get(&format!("{base}/download"), true, 5)?;
         asset.require_success()?;
         assert_eq!(asset.body(4)?, b"data");
         server

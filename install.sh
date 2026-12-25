@@ -11,11 +11,8 @@
 # Подписанный репозиторий pacman — по желанию, и это `sudo pacman -Syu`
 # (обновится вся система):
 #   curl -fsSL .../install.sh | sh -s -- --arch-repo     (или AXIOM_ARCH_REPO=1)
-# Бета-версия (каждый коммит в main, до выхода версии; только Arch) — по заявке:
-#   curl -fsSL .../install.sh | sh -s -- --beta <ключ>     (или AXIOM_BETA=<ключ>)
-# Ключ — у копии Axiom, чью заявку одобрили: эту команду с ним Axiom показывает сам.
-# Ставит axiom-browser-bin с сервера беты через pacman -U, без обновления системы,
-# и кладёт ключ в профиль Axiom. Дальше новые бета-версии Axiom предлагает сам.
+# Открытый бета-тест на Arch. Проверяем сумму и ставим пакет через pacman -U.
+#   curl -fsSL .../install.sh | sh -s -- --beta     (или AXIOM_BETA=1)
 # Вернуться с беты на обычную версию (Arch):
 #   curl -fsSL .../install.sh | sh -s -- --stable
 set -eu
@@ -28,8 +25,8 @@ KEY_ID="643C6DE601D4BBB661D5322AF2F379CD75CF5C03"
 # SHA-256 файла packaging/keys/axiom.gpg — для систем без gpg. Обновить вместе с ключом.
 KEY_SHA256="1153068b262a99055e59e872b52d587596f907e38fc5ab0202218b4071bc15dd"
 AUR_PKG="axiom-browser-bin"
-# Сервер беты (.github/workflows/beta.yml): отдаёт сборки только по ключу.
-BETA_URL=${AXIOM_BETA_URL:-"https://179-254-172-240.sslip.io/b"}
+# Пре-релиз GitHub. Локальный адрес можно подставить в тестах.
+BETA_URL=${AXIOM_BETA_URL:-"https://github.com/mylifeitsbest/axiom/releases/download/beta"}
 # Тот же PKGBUILD, что в AUR. AXIOM_PKGBUILD_URL подменяет его в CI.
 PKGBUILD_URL=${AXIOM_PKGBUILD_URL:-"https://raw.githubusercontent.com/mylifeitsbest/axiom/main/packaging/aur/$AUR_PKG/PKGBUILD"}
 
@@ -42,23 +39,22 @@ BETA=${AXIOM_BETA:-}
 STABLE=""
 want_key=""
 for arg in "$@"; do
-  if [ -n "$want_key" ]; then BETA=$arg; want_key=""; continue; fi
+  # Прежние версии печатали команду --beta с ключом. Не сохраняем его.
+  if [ -n "$want_key" ]; then
+    want_key=""
+    if printf '%s' "$arg" | grep -Eqx '[0-9a-f]{32}'; then continue; fi
+  fi
   case $arg in
     --arch-repo) ARCH_REPO=1 ;;
     --beta) BETA=1; want_key=1 ;;
     --beta=*) BETA=${arg#--beta=} ;;
     --stable) STABLE=1 ;;
-    *) die "неизвестный параметр $arg (есть --arch-repo, --beta <ключ> и --stable)" ;;
+    *) die "неизвестный параметр (есть --arch-repo, --beta и --stable)" ;;
   esac
 done
 case $ARCH_REPO in '' | 0 | no | false) ARCH_REPO="" ;; *) ARCH_REPO=1 ;; esac
 case $BETA in '' | 0 | no | false) BETA="" ;; esac
-BETA_KEY=""
-if [ -n "$BETA" ]; then
-  # Ключ — 32 знака 0-9a-f. Без него бету не скачать: она по заявке.
-  if printf '%s' "$BETA" | grep -Eqx '[0-9a-f]{32}'; then BETA_KEY=$BETA
-  else die "бета-версии — по заявке. Подайте её в Axiom: Настройки → Система → «Бета-тест». Когда её одобрят, Axiom включит бету сам, а команду с ключом покажет в окошке обновления."; fi
-fi
+if [ -n "$BETA" ] && [ -n "$STABLE" ]; then die "выберите один канал обновлений"; fi
 
 [ "$(uname -s)" = "Linux" ] || die "этот скрипт для Linux. Для Windows: https://github.com/mylifeitsbest/axiom#установка"
 [ "$(uname -m)" = "x86_64" ] || die "пока есть только сборка для x86_64"
@@ -163,25 +159,14 @@ arch_repo() {
   UPDATES="Обновления придут вместе с системой: sudo pacman -Syu"
 }
 
-# Файл беты с сервера: ключ — в заголовке (через stdin curl, не в командной строке).
 fetch_beta() {
   command -v curl >/dev/null 2>&1 || die "для беты нужен curl"
-  code=$(printf 'header = "Authorization: Bearer %s"\n' "$BETA_KEY" \
-    | curl -sSL --config - -o "$2" -w '%{http_code}' "$BETA_URL/$1") || code=0
+  code=$(curl -fsSL -o "$2" -w '%{http_code}' "$BETA_URL/$1") || code=${code:-0}
   case $code in
     200) ;;
-    401 | 403) die "сервер беты не пустил с этим ключом: заявку ещё не одобрили или доступ отозван." ;;
     404) die "бета-версия ещё не опубликована — попробуйте позже." ;;
     *) die "не удалось скачать бету (ответ $code) — проверьте интернет." ;;
   esac
-}
-
-# Ключ беты — в профиль Axiom (как его хранит сам Axiom, src/update/beta.rs):
-# иначе бета-сборка без ключа вернулась бы на обычную версию.
-save_beta_key() {
-  dir="${XDG_DATA_HOME:-$HOME/.local/share}/axiom"
-  mkdir -p "$dir" && chmod 700 "$dir"
-  (umask 077 && printf '{"token":"%s","status":"approved"}\n' "$BETA_KEY" >"$dir/beta.json")
 }
 
 # Бета-версия: пакет axiom-browser-bin с сервера беты. Тот же пакет, что
@@ -201,7 +186,6 @@ arch_beta() {
   fi
   say "Устанавливаю (pacman -U, без обновления системы)…"
   pacman_install "$tmp/$pkg"
-  save_beta_key
   UPDATES="Новые бета-версии Axiom предложит сам. Вернуться к обычным версиям: curl -fsSL https://raw.githubusercontent.com/mylifeitsbest/axiom/main/install.sh | sh -s -- --stable"
 }
 

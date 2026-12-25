@@ -4,7 +4,6 @@ mod adblock;
 mod agent;
 mod ai_tabs;
 mod app_links;
-mod beta_access;
 mod bookmarks_bar;
 mod downloads_page;
 #[cfg(windows)]
@@ -266,25 +265,7 @@ impl App {
         updater.set_updated_from(updated_from);
         // Пакет обновили apt или pacman — Axiom узнаёт об этом по записи в профиле.
         let just_updated = just_updated || updated_from.is_some();
-        crate::update::beta::load(&paths.root);
-        // Был в бете, пока она была открытой (бета-сборка или включённый переключатель):
-        // ему — приглашение в группу бета-тестеров.
-        if crate::update::Version::current().is_beta() || settings.beta == Some(true) {
-            crate::update::beta::mark_former();
-        }
-        // В бета-сборку пришли с выпуска — бету включили сами: приглашение снова,
-        // даже после «Не надо», иначе сборка тут же откатилась бы обратно.
-        if crate::update::Version::current().is_beta() && updated_from.is_some_and(|v| !v.is_beta())
-        {
-            crate::update::beta::reinvite();
-        }
-        crate::update::beta::listen(events.clone());
-        // Бета — только с одобренной заявкой (см. `App::beta_wanted`).
-        let approved = crate::update::beta::status() == crate::update::beta::Status::Approved;
-        updater.set_beta(
-            settings.beta_channel(crate::update::Version::current().is_beta() && approved)
-                && approved,
-        );
+        updater.set_beta(settings.beta_channel(crate::update::Version::current().is_beta()));
         crate::stats::set_beta(updater.beta());
         let history = History::load(&paths);
         crate::tabs::passwords::set_enabled(settings.password_manager);
@@ -723,8 +704,6 @@ impl App {
                 self.push_adblock();
                 self.push_update(false);
                 self.push_answers(false);
-                // Бета-сборка без доступа к бете — назад на выпуск (сообщение уже увидят).
-                self.check_beta_rollback();
                 self.push_window_state();
                 self.push_translate_all();
                 self.show_window();
@@ -1197,10 +1176,6 @@ impl App {
                 }
             }
             UiCmd::UpdateNotes { which } => self.updater.notes(which, &self.events),
-            UiCmd::BetaApply { contact, about } => {
-                crate::update::beta::apply(&contact, &about, false, &self.events);
-            }
-            UiCmd::BetaInvite { telegram } => self.beta_invite(telegram),
             UiCmd::Translate => self.translate_active(),
             UiCmd::TranslateOriginal => self.translate_original(),
             UiCmd::TranslatePrefs { prefs } => self.translate_prefs(prefs),
@@ -2468,7 +2443,9 @@ impl App {
         if !self.settings.search_suggest {
             self.suggest.forget();
         }
-        let beta = self.beta_wanted();
+        let beta = self
+            .settings
+            .beta_channel(crate::update::Version::current().is_beta());
         if self.updater.set_beta(beta) {
             self.push_update(false);
         }
@@ -3029,7 +3006,6 @@ impl App {
 
     fn on_tick(&mut self) {
         self.updater.tick(self.settings.check_updates, &self.events);
-        self.check_beta_rollback();
         if self.adblock.tick() {
             self.push_adblock();
         }
@@ -3396,7 +3372,6 @@ impl App {
                 let manual = self.updater.on_checked(latest, beta);
                 self.push_update(manual);
             }
-            UpdateEvent::Beta(result, apply) => self.on_beta(result, apply),
             UpdateEvent::Progress(received) => {
                 self.updater.on_progress(received);
                 self.push_update(false);

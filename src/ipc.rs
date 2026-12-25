@@ -814,17 +814,6 @@ pub enum UiCmd {
     UpdateCheck,
     /// «Обновить»: скачать новую версию и перезапуститься.
     UpdateInstall,
-    /// «Отправить заявку» на бету: как связаться и пара слов о себе.
-    BetaApply {
-        contact: String,
-        #[serde(default)]
-        about: String,
-    },
-    /// Приглашение бывшему бета-тестеру: ник в Telegram или «Не надо» (`null`).
-    BetaInvite {
-        #[serde(default)]
-        telegram: Option<String>,
-    },
     /// «Что нового»: изменения в доступном обновлении или в этой версии.
     UpdateNotes {
         which: crate::update::NotesWhich,
@@ -1095,17 +1084,6 @@ fn validate(cmd: &UiCmd) -> Result<(), IpcError> {
         UiCmd::DownloadsRemove { ids } | UiCmd::DownloadsTrash { ids } => {
             if ids.is_empty() || ids.len() > crate::downloads::MAX_ITEMS {
                 return Err(IpcError::Invalid("download_ids"));
-            }
-        }
-        UiCmd::BetaInvite {
-            telegram: Some(nick),
-        } => short(nick, 128, "beta")?,
-        UiCmd::BetaApply { contact, about } => {
-            // Байты, а обрезка до символов — при отправке: кириллица — по 2 байта.
-            short(contact, 4 * crate::update::beta::MAX_CONTACT, "beta")?;
-            short(about, 4 * crate::update::beta::MAX_ABOUT, "beta")?;
-            if contact.trim().is_empty() {
-                return Err(IpcError::Invalid("beta_contact"));
             }
         }
         UiCmd::ThemeColors {

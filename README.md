@@ -83,11 +83,12 @@ irm https://raw.githubusercontent.com/mylifeitsbest/axiom/main/install.ps1 | iex
 
 ### Бета-версии
 
-Бета-тест закрытый, по заявке (Windows и Arch). Подайте её в «Настройки → Система → Бета-тест»: напишите, как с вами связаться, и пару слов о себе. Когда заявку одобрят, Axiom сам включит бета-версии. Бета собирается из каждого изменения, прошедшего проверки, лежит на сервере разработчика и достаётся только одобренным. Axiom проверяет её раз в полчаса и предлагает обновиться так же, как с обычной версией. Ошибки в бете возможны, о них пишите в [Issues](https://github.com/mylifeitsbest/axiom/issues). Если выключить переключатель, со следующей обычной версии Axiom вернётся на обычные.
+Бета-тест открыт для Windows и Arch Linux. [Скачайте бету для Windows](https://github.com/mylifeitsbest/axiom/releases/download/beta/Axiom-windows-x64.exe) или откройте [страницу беты](https://github.com/mylifeitsbest/axiom/releases/tag/beta). Заявка, контакты и ключ не нужны. В версиях до 0.8.5 включительно ещё есть старая форма. Её можно пропустить и скачать новую сборку напрямую.
 
-Кто был в бете, пока она была открытой, получит последнюю открытую бету. Она попросит ник в Telegram, чтобы добавить вас в группу бета-тестеров, и вернёт Axiom на обычную версию: на Windows сама, на Arch покажет команду (`curl -fsSL https://raw.githubusercontent.com/mylifeitsbest/axiom/main/install.sh | sh -s -- --stable`).
+- **Windows** — скачайте EXE выше или в новом окне PowerShell выполните `$env:AXIOM_BETA='1'; irm https://raw.githubusercontent.com/mylifeitsbest/axiom/main/install.ps1 | iex`.
+- **Arch Linux** — `curl -fsSL https://raw.githubusercontent.com/mylifeitsbest/axiom/main/install.sh | sh -s -- --beta`. Вернуться на текущий выпуск можно командой с `--stable` вместо `--beta`.
 
-Поставить бету заново тем, чью заявку одобрили: на Windows `$env:AXIOM_BETA='<ключ>'; irm https://raw.githubusercontent.com/mylifeitsbest/axiom/main/install.ps1 | iex`, на Arch `curl -fsSL https://raw.githubusercontent.com/mylifeitsbest/axiom/main/install.sh | sh -s -- --beta <ключ>`. Команду для Arch с вашим ключом Axiom показывает сам в окошке обновления.
+Канал выбирается в «Настройки → Система → Бета-версии». У новой установки бета-сборки он включён, явный выбор пользователя сохраняется. Если выключить бету, Axiom предложит следующий стабильный выпуск, когда тот станет новее вашей сборки. Тестовые сборки могут содержать ошибки. [Сообщить о проблеме](https://github.com/mylifeitsbest/axiom/issues).
 
 ### Linux одной командой
 

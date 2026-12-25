@@ -7,12 +7,10 @@
 //! где N — номер бета-версии с этим коммитом. Из заголовков коммитов в окошко
 //! попадают только изменения для людей (без CI, тестов, сборки пакетов).
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 
 use super::{Version, base_url, number};
-#[cfg(not(windows))]
-use super::{curl, curl_error};
 
 /// Файл со списком изменений бета-версии в пре-релизе `beta`.
 const BETA_NOTES: &str = "NOTES.txt";
@@ -73,15 +71,18 @@ pub struct Section {
 pub fn fetch(range: Range) -> Result<Vec<Section>> {
     let changelog = range
         .has_releases()
-        .then(|| get(&format!("{}/raw/main/CHANGELOG.md", base_url())));
-    // Изменения бета-сборок — на сервере беты, по ключу одобренной заявки.
+        .then(|| super::get_text(&format!("{}/raw/main/CHANGELOG.md", base_url()), 30));
     let beta = range.to.is_beta().then(|| {
-        let token = super::beta::token().ok_or_else(|| anyhow!("нет доступа к бете"))?;
-        match super::beta::get(BETA_NOTES, &token, None, 30)? {
-            super::beta::Got::Ok(body) => Ok(String::from_utf8_lossy(&body).into_owned()),
-            super::beta::Got::Denied(_) => Err(anyhow!("нет доступа к бете")),
-        }
+        super::get_text(
+            &format!(
+                "{}/releases/download/{}/{BETA_NOTES}",
+                base_url(),
+                super::BETA_TAG
+            ),
+            30,
+        )
     });
+
     let error = match (&changelog, &beta) {
         (Some(Err(err)), None | Some(Err(_))) | (None, Some(Err(err))) => Some(anyhow!("{err:#}")),
         _ => None,
@@ -91,34 +92,6 @@ pub fn fetch(range: Range) -> Result<Vec<Section>> {
     }
     let ok = |r: Option<Result<String>>| r.and_then(Result::ok);
     Ok(select(ok(changelog).as_deref(), ok(beta).as_deref(), range))
-}
-
-#[cfg(windows)]
-fn get(url: &str) -> Result<String> {
-    let response = super::winhttp::Response::get(url, true, None, 30)
-        .context("не удалось загрузить список изменений")?;
-    response.require_success()?;
-    Ok(String::from_utf8_lossy(&response.body(1024 * 1024)?).into_owned())
-}
-
-#[cfg(not(windows))]
-fn get(url: &str) -> Result<String> {
-    let out = curl()
-        .args([
-            "--fail",
-            "--location",
-            "--max-time",
-            "30",
-            "--max-filesize",
-            "1048576",
-        ])
-        .arg(url)
-        .output()
-        .context("не удалось запустить curl")?;
-    if !out.status.success() {
-        return Err(curl_error(&out));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Разделы диапазона, новые сверху: сначала бета, потом выпуски.

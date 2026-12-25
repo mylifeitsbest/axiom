@@ -302,7 +302,7 @@ function createUpdate(ax) {
   function onState(m) {
     U = m;
     const offerArchBeta = (m.how === 'aur' || m.how === 'pacman')
-      && m.beta_access === 'approved' && !m.rollback && beta()
+      && m.beta && beta()
       && m.latest !== announced && m.latest !== later
       && !/-beta\.\d+$/.test(m.current);
     if (m.manual) {

@@ -1,0 +1,3 @@
+# Самостоятельный exe должен запускаться и без Visual C++ Redistributable.
+[target.'cfg(all(target_os = "windows", target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

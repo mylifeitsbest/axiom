@@ -1031,12 +1031,14 @@ def dashboard(nonce=""):
     s["oses"] = con.execute(
         """SELECT os, SUM(dau) a FROM hits WHERE day=? AND ours(v, day) GROUP BY os
            HAVING a>0 ORDER BY a DESC""", (t,)).fetchall()
-    # Отчёты об ошибках: свежие сверху и сколько каких пришло за сутки.
-    s["reports"] = con.execute(
-        """SELECT r.id, r.at, r.kind, r.v, r.os, substr(r.text, 1, 2000), 1,
-                  r.ans, r.ans_got,
-                  (SELECT COUNT(*) FROM report_files f WHERE f.report = r.id)
-           FROM reports r ORDER BY r.id DESC LIMIT 30""").fetchall()
+    # Каждая лента имеет свой лимит. Серия вылетов не вытесняет сообщения людей.
+    for tab in ("reports", "crashes"):
+        s[tab] = con.execute(
+            """SELECT r.id, r.at, r.kind, r.v, r.os, substr(r.text, 1, 2000),
+                      r.ans, r.ans_got,
+                      (SELECT COUNT(*) FROM report_files f WHERE f.report = r.id)
+               FROM reports r WHERE (r.kind='user')=? ORDER BY r.id DESC LIMIT 30""",
+            (tab == "reports",)).fetchall()
     s["waiting"] = q1(con, "SELECT COUNT(*) FROM reports WHERE kind='user' AND (ans IS NULL OR ans='')")
     s["reports_day"] = dict(con.execute(
         "SELECT kind, COUNT(*) FROM reports WHERE at>=? GROUP BY kind",
@@ -1199,18 +1201,20 @@ def report_href(id_):
     return f"/d/{escape(KEY)}/r/{int(id_)}"
 
 
-def reports_html(rows):
+def reports_html(rows, crashes=False):
     if not rows:
-        return ('<div class="panel feed-empty">Отчётов пока нет. Сюда придут вылеты, упавшие '
-                'процессы страниц и сообщения из «Сообщить о проблеме».</div>')
+        empty = "Крашей пока нет." if crashes else "Сообщений от пользователей пока нет."
+        return f'<div class="panel feed-empty">{empty}</div>'
+    answer_head = '' if crashes else '<th>ответ</th>'
     trs = []
-    for id_, at, kind, v, os_, text, can, ans, got, nfiles in rows:
+    for id_, at, kind, v, os_, text, ans, got, nfiles in rows:
         line = first_line(text)
         if len(line) > 140:
             line = line[:139] + "…"
         href = report_href(id_)
         clip = (f' <span class="clip" title="{nfiles} {plural(nfiles, "файл", "файла", "файлов")}">'
                 f'📎{nfiles}</span>') if nfiles else ""
+        cell = '' if crashes else f'<td class="c-ans">{answer_badge(ans, got)}</td>'
         # Классы ячеек нужны телефонной раскладке: там строка — карточка, ячейки переставлены.
         trs.append(
             f'<tr><td class="c-at"><a href="{href}"><time data-utc="{escape(at)}" data-fmt="feed">'
@@ -1218,33 +1222,18 @@ def reports_html(rows):
             f'<td class="c-kind"><span class="kind k-{escape(kind)}">{escape(REPORT_KINDS.get(kind, kind))}</span></td>'
             f'<td class="c-v">{escape(v)}</td><td class="c-os">{escape(os_)}</td>'
             f'<td class="line"><a href="{href}">{escape(line) or "—"}</a>{clip}</td>'
-            f'<td class="c-ans">{answer_badge(kind, can, ans, got)}</td></tr>')
+            f'{cell}</tr>')
     return ('<table class="reps"><thead><tr><th>когда</th><th>что</th><th>версия</th>'
-            f'<th>система</th><th>о чём</th><th>ответ</th></tr></thead><tbody>{"".join(trs)}</tbody></table>')
+            f'<th>система</th><th>о чём</th>{answer_head}</tr></thead><tbody>{"".join(trs)}</tbody></table>')
 
 
-def answer_badge(kind, can, ans, got):
-    """Ответили ли человеку: «исправлено ✓» (✓ — браузер ответ забрал), «ждёт ответа»."""
-    if kind != "user" or not can:
-        return ""
+def answer_badge(ans, got):
+    """Статус ответа и отметка о получении браузером."""
     if not ans:
         return '<span class="ans a-wait">ждёт ответа</span>'
     mark = " ✓" if got else ""
     title = "Браузер ответ забрал" if got else "Браузер ещё не забрал ответ"
     return f'<span class="ans a-{escape(ans)}" title="{title}">{escape(ANSWERS.get(ans, ans))}{mark}</span>'
-
-
-def reports_hint(day):
-    parts = []
-    for kind, forms in (("crash", ("вылет", "вылета", "вылетов")),
-                        ("renderer", ("упавший процесс", "упавших процесса", "упавших процессов")),
-                        ("user", ("сообщение", "сообщения", "сообщений"))):
-        n = day.get(kind, 0)
-        if n:
-            parts.append(f"{n} {plural(n, *forms)}")
-    tail = ("За сутки: " + ", ".join(parts) + ".") if parts else "За сутки — ни одного."
-    return ("Вылеты, упавшие процессы страниц и «Сообщить о проблеме», 30 последних. "
-            "Адреса страниц и личные данные браузер вычищает ещё до отправки. " + tail)
 
 
 REPORT_CSS = """
@@ -1403,15 +1392,19 @@ def report_page(id_, nonce="", error=None, form=None):
     row = con.execute(
         """SELECT id, at, kind, v, os, text, log, token, ans, ans_text, ans_v, ans_at, ans_got
            FROM reports WHERE id=?""", (id_,)).fetchone()
-    older = con.execute("SELECT MAX(id) FROM reports WHERE id<?", (id_,)).fetchone()[0]
-    newer = con.execute("SELECT MIN(id) FROM reports WHERE id>?", (id_,)).fetchone()[0]
+    if not row:
+        con.close()
+        return None
+    _, at, kind, v, os_, text, log, *answer = row
+    tab, back, title = (("reports", "Все отчёты", "Отчёт") if kind == "user"
+                        else ("crashes", "Все краши", "Краш"))
+    params = (id_, kind == "user")
+    older = con.execute("SELECT MAX(id) FROM reports WHERE id<? AND (kind='user')=?", params).fetchone()[0]
+    newer = con.execute("SELECT MIN(id) FROM reports WHERE id>? AND (kind='user')=?", params).fetchone()[0]
     files = con.execute(
         "SELECT n, name, type, size, gone FROM report_files WHERE report=? ORDER BY n",
         (id_,)).fetchall()
     con.close()
-    if not row:
-        return None
-    _, at, kind, v, os_, text, log, *answer = row
     what = REPORT_KINDS.get(kind, kind)
     answer = answer_html(id_, kind, *answer, error=error, form=form,
                          old=old_fingerprints(text, log, at))
@@ -1421,10 +1414,10 @@ def report_page(id_, nonce="", error=None, form=None):
           (f'<a href="{report_href(older)}">старше →</a>' if older else "<span></span>")
     return f"""<!doctype html><html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Axiom — отчёт №{int(id_)}</title>
+<title>Axiom — {title} №{int(id_)}</title>
 <style>{REPORT_CSS}</style></head><body><div class="wrap">
-  <a href="/d/{escape(KEY)}#reports">← Все отчёты</a>
-  <h1>Отчёт №{int(id_)}: {escape(what)}</h1>
+  <a href="/d/{escape(KEY)}#{tab}">← {back}</a>
+  <h1>{title} №{int(id_)}: {escape(what)}</h1>
   <div class="top-sub"><time data-utc="{escape(at)}">{escape(at.replace("T", " "))}</time>
     · версия {escape(v)} · {escape(os_)}</div>
   <h2>Что случилось</h2>
@@ -1499,6 +1492,8 @@ def render(s, nonce=""):
                    f'копии Axiom, у которых остался наш адрес статистики, и тестовые сборки, '
                    f'которые не выходили. Ни в одно число на панели они не входят.</p>')
 
+    day = s["reports_day"]
+    crash_count = day.get("crash", 0) + day.get("renderer", 0)
     pt = s["pings_today"]
     return f"""<!doctype html><html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -1524,6 +1519,7 @@ def render(s, nonce=""):
     text-decoration:none; border-bottom:2px solid transparent; white-space:nowrap; font-weight:500; }}
   .tabs a:hover {{ color:var(--ink); }}
   .tabs a.on {{ color:var(--ink); border-color:#5b8def; }}
+  .tabs a[data-tab=crashes] i {{ background:#4a1f1a; color:#ffb4a3; }}
   .tabs a.ext {{ margin-left:auto; color:#86b6ef; }}
   .tabs a i {{ font-style:normal; font-size:11.5px; font-weight:700; min-width:20px; text-align:center;
     padding:1px 7px; border-radius:99px; background:#3d5fd6; color:#fff; }}
@@ -1621,7 +1617,8 @@ def render(s, nonce=""):
     Страница обновляется сама раз в минуту.</div>
   <nav class="tabs">
     <a href="#overview" data-tab="overview">Сводка</a>
-    <a href="#reports" data-tab="reports">Отчёты{f"<i>{s['waiting']}</i>" if s["waiting"] else ""}</a>
+    <a href="#reports" data-tab="reports" title="Сообщения без ответа">Отчёты{f"<i>{s['waiting']}</i>" if s["waiting"] else ""}</a>
+    <a href="#crashes" data-tab="crashes" title="Сбои за последние сутки">Краши{f"<i>{crash_count}</i>" if crash_count else ""}</a>
     <a href="#charts" data-tab="charts">Графики</a>
     <a href="#versions" data-tab="versions">Версии и системы</a>
     <a href="#how" data-tab="how">Как считается</a>
@@ -1641,8 +1638,16 @@ def render(s, nonce=""):
 
   <section class="tab" id="reports">
   <h2>Отчёты</h2>
-  <p class="hint">{reports_hint(s["reports_day"])}</p>
+  <p class="hint">Последние 30 сообщений из «Сообщить о проблеме». За сутки пришло {day.get("user", 0)}.
+    Ждут ответа за всё время хранения — {s["waiting"]}.</p>
   {reports_html(s["reports"])}
+  </section>
+
+  <section class="tab" id="crashes">
+  <h2>Краши</h2>
+  <p class="hint">Последние 30 автоматических отчётов. За сутки — {crash_count}.
+    Вылетов браузера — {day.get("crash", 0)}, падений процессов — {day.get("renderer", 0)}.</p>
+  {reports_html(s["crashes"], crashes=True)}
   </section>
 
   <section class="tab" id="charts">
@@ -1742,7 +1747,14 @@ def render(s, nonce=""):
     const want = location.hash.slice(1);
     const id = secs.some(s => s.id === want) ? want : "overview";
     for (const s of secs) s.hidden = s.id !== id;
-    for (const t of tabs) t.classList.toggle("on", t.dataset.tab === id);
+    for (const t of tabs) {{
+      const active = t.dataset.tab === id;
+      t.classList.toggle("on", active);
+      if (active) {{
+        t.setAttribute("aria-current", "page");
+        t.scrollIntoView({{block:"nearest", inline:"nearest"}});
+      }} else t.removeAttribute("aria-current");
+    }}
     scrollTo(0, 0);
   }};
   pick();

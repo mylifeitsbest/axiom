@@ -274,6 +274,43 @@ class Server(unittest.TestCase):
         nonce = csp.split("'nonce-")[1].split("'")[0]
         self.assertEqual(page.count("<script"), page.count(f'<script nonce="{nonce}">'))
 
+    def test_reports_and_crashes_have_independent_limits_and_counters(self):
+        def add(kind, text):
+            self.assertEqual(self.request("POST", "/r", report(kind=kind, text=text))[0], 204)
+
+        add("user", "Текст обращения")
+        for i in range(31):
+            add("crash", f"Сбой номер {i:02}")
+        add("renderer", "Процесс страницы")
+        page = self.request("GET", f"/d/{KEY}")[1]
+        reports = page.split('id="reports">', 1)[1].split('</section>', 1)[0]
+        crashes = page.split('id="crashes">', 1)[1].split('</section>', 1)[0]
+        self.assertIn("Отчёты<i>1</i>", page)
+        self.assertIn("Краши<i>32</i>", page)
+        self.assertIn("Текст обращения", reports)
+        self.assertNotIn("Сбой номер", reports)
+        self.assertNotIn("Процесс страницы", reports)
+        self.assertNotIn("Текст обращения", crashes)
+        self.assertNotIn("<th>ответ</th>", crashes)
+        self.assertIn("Процесс страницы", crashes)
+        self.assertEqual(crashes.count("Сбой номер"), 29)
+        self.assertIn("Вылетов браузера — 31", crashes)
+
+    def test_details_stay_in_the_same_section(self):
+        ids = []
+        for kind in ("user", "crash", "user", "renderer"):
+            self.assertEqual(self.request("POST", "/r", report(kind=kind))[0], 204)
+            con = stats.db()
+            ids.append(stats.q1(con, "SELECT MAX(id) FROM reports"))
+            con.close()
+        urls = [stats.report_href(i) for i in ids]
+        for i, url in enumerate(urls):
+            detail = self.request("GET", url)[1]
+            self.assertIn("#crashes" if i % 2 else "#reports", detail)
+            self.assertIn(f'href="{urls[(i+2)%4]}"', detail)
+            for other in urls[1-i%2::2]:
+                self.assertNotIn(f'href="{other}"', detail)
+
     def test_report_page_needs_the_key_and_an_existing_id(self):
         self.assertEqual(self.request("POST", "/r", report())[0], 204)
         self.assertEqual(self.request("GET", "/d/wrong/r/1")[0], 404)

@@ -19,6 +19,7 @@ pkgbase = axiom-browser-bin
 	depends = curl
 	depends = gst-plugins-good
 	depends = gst-libav
+	optdepends = libsecret: password manager via Secret Service
 	provides = axiom-browser=0.8.3
 	conflicts = axiom-browser
 	options = !strip

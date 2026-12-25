@@ -110,7 +110,8 @@ section = "web"
 priority = "optional"
 depends = "$auto, xdg-utils, curl, gstreamer1.0-plugins-good"
 # Кодеки mp4 (H.264/AAC): без них видео — чёрный прямоугольник. В Ubuntu — universe.
-recommends = "gstreamer1.0-libav"
+# secret-tool для системной связки ключей менеджера паролей.
+recommends = "gstreamer1.0-libav, libsecret-tools"
 extended-description = """\
 Лёгкий браузер на Rust и системном WebView (WebKitGTK). Двойной поиск: \
 DuckDuckGo во вкладке и Google AI Mode в боковой панели, прокси только для \

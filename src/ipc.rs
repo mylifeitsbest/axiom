@@ -320,7 +320,7 @@ pub enum UiCmd {
     /// Изображение из буфера обмена после подтверждения в панели.
     ImageSearch {
         query: String,
-        jpeg: String,
+        jpeg: Secret,
     },
     /// «Новый разговор» в шапке панели ИИ.
     AiNew,
@@ -1001,6 +1001,7 @@ fn validate(cmd: &UiCmd) -> Result<(), IpcError> {
         UiCmd::Suggest { q } | UiCmd::Find { q, .. } => short(q, 2048, "query")?,
         UiCmd::ImageSearch { query, jpeg } => {
             short(query, 1200, "query")?;
+            let jpeg = jpeg.expose();
             short(jpeg, 240 * 1024, "image")?;
             if !jpeg.starts_with("/9j/")
                 || !jpeg.len().is_multiple_of(4)

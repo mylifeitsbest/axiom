@@ -792,7 +792,7 @@ impl App {
                 self.push_state();
                 self.show_permission_ask();
             }
-            UiCmd::ImageSearch { query, jpeg } => self.image_search(&query, &jpeg)?,
+            UiCmd::ImageSearch { query, jpeg } => self.image_search(&query, jpeg.expose())?,
             UiCmd::AiNew => {
                 self.ai.forget();
                 self.push_state();

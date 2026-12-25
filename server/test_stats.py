@@ -184,97 +184,31 @@ class Server(unittest.TestCase):
                 f.write(data)
         return root
 
-    def beta_id(self, contact="@tester"):
-        con = stats.db()
-        row = con.execute("SELECT id FROM beta WHERE contact=?", (contact,)).fetchone()
-        con.close()
-        return row[0]
+    def test_open_beta_downloads_without_an_application(self):
+        self.beta_files({"VERSION": b"0.8.5-beta.362\nabc\n", "Axiom-windows-x64.exe": b"MZ beta"})
+        for headers in ({}, {"Authorization": "Bearer " + secrets.token_hex(16)}):
+            st, body, _ = self.request("GET", "/b/VERSION", headers=headers)
+            self.assertEqual((st, body), (200, "0.8.5-beta.362\nabc\n"))
+            self.assertEqual(self.request("GET", "/b/Axiom-windows-x64.exe", headers=headers)[1], "MZ beta")
+        self.assertEqual(self.request("HEAD", "/b/VERSION")[0], 200)
+        for path in ("/b/stats.db", "/b/..%2Fstats.db", "/bu/VERSION", f"/d/{KEY}/beta"):
+            self.assertEqual(self.request("GET", path)[0], 404)
 
-    def decide(self, id_, action):
-        return self.request("POST", f"/d/{KEY}/beta", f"id={id_}&do={action}",
-                            headers={"Content-Type": "application/x-www-form-urlencoded"})[0]
-
-    def test_beta_application_is_approved_from_the_dashboard(self):
+    def test_legacy_application_is_approved_without_collecting_contacts(self):
         token = secrets.token_hex(16)
-        self.beta_files({"VERSION": b"0.6.3-beta.400\nabc\n", "Axiom-windows-x64.exe": b"MZ beta"})
-        auth = {"Authorization": f"Bearer {token}"}
-        # До заявки: ключа сервер не знает.
-        self.assertEqual(json.loads(self.request("POST", "/bs", {"t": token})[1]), {"status": "none"})
-        self.assertEqual(self.request("GET", "/b/VERSION", headers=auth)[0], 401)
-        st, body, _ = self.request("POST", "/ba", self.beta_app(token, contact="@one"))
-        self.assertEqual((st, json.loads(body)), (200, {"status": "pending"}))
-        # Ждёт решения — сборок не дают.
-        self.assertEqual(self.request("GET", "/b/VERSION", headers=auth)[0], 403)
-        # Ключ в базе — только хэшем.
+        for path, data in (("/ba", self.beta_app(token)), ("/bs", {"t": token})):
+            status, body, _ = self.request("POST", path, data)
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(body), {"status": "approved"})
         con = stats.db()
-        keys = [r[0] for r in con.execute("SELECT key FROM beta")]
+        self.assertEqual(con.execute("SELECT COUNT(*) FROM beta").fetchone()[0], 0)
         con.close()
-        self.assertNotIn(token, keys)
-        page = self.request("GET", f"/d/{KEY}/beta")[1]
-        self.assertIn("@one", page)
-        self.assertNotIn(token, page)
-        tile = '<div class="l">Бетатестеры</div><div class="n">{}</div>'
-        self.assertIn(tile.format(0), self.request("GET", f"/d/{KEY}")[1])
-        self.assertEqual(self.decide(self.beta_id("@one"), "approve"), 303)
-        # Пустили — на панели бетатестеров на одного больше.
-        self.assertIn(tile.format(1), self.request("GET", f"/d/{KEY}")[1])
-        self.assertEqual(json.loads(self.request("POST", "/bs", {"t": token})[1]), {"status": "approved"})
-        st, body, _ = self.request("GET", "/b/VERSION", headers=auth)
-        self.assertEqual((st, body), (200, "0.6.3-beta.400\nabc\n"))
-        self.assertEqual(self.request("GET", "/b/Axiom-windows-x64.exe", headers=auth)[1], "MZ beta")
-        # Чужой ключ и файл не из списка — нет.
-        self.assertEqual(self.request("GET", "/b/VERSION",
-                                      headers={"Authorization": "Bearer " + "c" * 32})[0], 401)
-        self.assertEqual(self.request("GET", "/b/stats.db", headers=auth)[0], 404)
-        self.assertEqual(self.request("GET", "/b/..%2Fstats.db", headers=auth)[0], 404)
-        # Одобренную заявку повторной подачей не сбросить в «ждёт».
-        self.request("POST", "/ba", self.beta_app(token, contact="@one"))
-        self.assertEqual(json.loads(self.request("POST", "/bs", {"t": token})[1]), {"status": "approved"})
-        # Отозвали — снова 403.
-        self.assertEqual(self.decide(self.beta_id("@one"), "revoke"), 303)
-        self.assertEqual(self.request("GET", "/b/VERSION", headers=auth)[0], 403)
-        self.assertIn(tile.format(0), self.request("GET", f"/d/{KEY}")[1])
-
-    def test_former_tester_leaves_a_telegram_nick(self):
-        token = secrets.token_hex(16)
-        app = self.beta_app(token, contact="@old_tester", about="Был в открытой бете", former=True)
-        self.assertEqual(self.request("POST", "/ba", app)[0], 200)
-        page = self.request("GET", f"/d/{KEY}/beta")[1]
-        self.assertIn('href="https://t.me/old_tester"', page)
-        self.assertIn("был в открытой бете", page)
-        # Не ник — без ссылки; «former» — только настоящий true.
-        self.request("POST", "/ba", self.beta_app(secrets.token_hex(16), contact='"><script>',
-                                                  former="yes"))
-        page = self.request("GET", f"/d/{KEY}/beta")[1]
-        self.assertNotIn("<script>", page.split("<script nonce")[0])
-        self.assertEqual(page.count("был в открытой бете</span>"), 1)
-
-    def test_rejected_can_apply_again_revoked_cannot(self):
-        a, b = secrets.token_hex(16), secrets.token_hex(16)
-        self.request("POST", "/ba", self.beta_app(a, contact="@a"))
-        self.request("POST", "/ba", self.beta_app(b, contact="@b"))
-        self.decide(self.beta_id("@a"), "reject")
-        self.decide(self.beta_id("@b"), "revoke")
-        self.assertEqual(json.loads(self.request("POST", "/ba", self.beta_app(a, contact="@a"))[1]),
-                         {"status": "pending"})
-        self.assertEqual(json.loads(self.request("POST", "/ba", self.beta_app(b, contact="@b"))[1]),
-                         {"status": "revoked"})
 
     def test_bad_beta_requests_are_refused(self):
         for bad in (self.beta_app("short"), self.beta_app(contact=""), self.beta_app(contact=5),
                     self.beta_app(v="latest"), self.beta_app(os="dos"), ["x"]):
             self.assertEqual(self.request("POST", "/ba", bad)[0], 400, bad)
         self.assertEqual(self.request("POST", "/bs", {"t": "zz"})[0], 400)
-        # Длинное обрезается, а не ломает заявку.
-        token = secrets.token_hex(16)
-        st, _, _ = self.request("POST", "/ba", self.beta_app(token, contact="x" * 900, about="я" * 2500))
-        self.assertEqual(st, 200)
-        con = stats.db()
-        contact, about = con.execute("SELECT contact, about FROM beta WHERE key=?",
-                                     (stats.beta_key(token),)).fetchone()
-        con.close()
-        self.assertEqual((len(contact), len(about)), (stats.MAX_BETA_CONTACT, stats.MAX_BETA_ABOUT))
-        # Решения — только с ключом панели.
         self.assertEqual(self.request("POST", "/d/wrong/beta", "id=1&do=approve",
                                       headers={"Content-Type": "application/x-www-form-urlencoded"})[0], 404)
         self.assertEqual(self.request("GET", "/d/wrong/beta")[0], 404)
@@ -865,42 +799,28 @@ class Online(unittest.TestCase):
         self.assertIn("<tr><td>0.6.3-beta.181</td><td>1</td><td>1</td></tr>", page)
         self.assertLess(page.index("0.6.3-beta.181</td>"), page.index("<td>0.6.3</td>"))
 
-    def test_beta_testers_are_the_approved_applications(self):
+    def test_beta_testers_are_counted_once_and_can_leave(self):
         stats.utcnow = lambda: self.NOW
-        # Отметки «включил бету» остались от открытой беты — в счёт не идут.
+        beta = {"v": "0.6.3-beta.200", "os": "windows"}
+        # Двое давно в бете: d/w/m у них уже ушли, но бетатестерами они ещё не считались.
         for os_ in ("windows", "linux"):
-            self.assertTrue(stats.record({"v": "0.6.3-beta.200", "os": os_, "bd": True,
-                                          "bw": True, "bm": True, "bj": True}))
-        # Сейчас четверг 26 ноября 18:08 UTC: неделя — с 23-го, месяц — с 1-го.
-        apps = (("approved", "2026-11-26T17:40:00Z"),  # проверял бету сегодня
-                ("approved", "2026-11-26T00:00:00Z"),  # ровно в полночь — тоже сегодня
-                ("approved", "2026-11-23T09:00:00Z"),  # на этой неделе
-                ("approved", "2026-11-05T09:00:00Z"),  # в этом месяце
-                ("approved", "2026-10-31T23:59:59Z"),  # с прошлого месяца не заходил
-                ("approved", None),
-                ("pending", "2026-11-26T18:00:00Z"),
-                ("rejected", "2026-11-26T18:00:00Z"),
-                ("revoked", "2026-11-26T18:00:00Z"))
-        con = stats.db()
-        with con:
-            for i, (status, seen) in enumerate(apps):
-                con.execute(
-                    """INSERT INTO beta(key, at, v, os, contact, status, seen)
-                       VALUES(?, '2026-11-20T10:00:00Z', '0.6.3', 'windows', ?, ?, ?)""",
-                    (f"k{i}", f"@tester{i}", status, seen))
-        con.close()
+            self.assertTrue(stats.record({**beta, "os": os_, "bd": True, "bw": True, "bm": True,
+                                          "bj": True}))
+        self.assertTrue(stats.record({**beta, "o": True}))  # тот же человек через час
+        # Третий включил бету на выпуске и тут же выключил.
+        self.assertTrue(stats.record({"v": "0.6.3", "os": "windows", "d": True, "bd": True,
+                                      "bw": True, "bm": True, "bj": True}))
+        self.assertTrue(stats.record({"v": "0.6.3", "os": "windows", "bl": True}))
+        # Флаг не true — не флаг.
+        self.assertTrue(stats.record({**beta, "bj": 1, "bd": "true"}))
         page = stats.dashboard()
-        self.assertIn('<div class="l">Бетатестеры</div><div class="n">6</div>', page)
-        self.assertIn("заходили сегодня 2, за неделю 3, за месяц 4", page)
-        self.assertIn("1 заявка ждёт решения</a>", page)
+        self.assertIn('<div class="l">Бетатестеры</div><div class="n">2</div>', page)
+        self.assertIn("заходили сегодня 3, за неделю 3, за месяц 3", page)
 
-    def test_no_applications_no_beta_testers(self):
+    def test_more_left_than_joined_is_zero(self):
         stats.utcnow = lambda: self.NOW
-        self.assertTrue(stats.record({"v": "0.6.3", "os": "windows", "bj": True, "bd": True}))
-        page = stats.dashboard()
-        self.assertIn('<div class="l">Бетатестеры</div><div class="n">0</div>', page)
-        self.assertIn("заходили сегодня 0, за неделю 0, за месяц 0</div>", page)
-        self.assertNotIn("решения</a>", page)
+        self.assertTrue(stats.record({"v": "0.6.3", "os": "windows", "bl": True}))
+        self.assertIn('<div class="l">Бетатестеры</div><div class="n">0</div>', stats.dashboard())
 
     def test_migration_copies_pings_to_online(self):
         con = stats.db()
@@ -974,12 +894,12 @@ class Foreign(unittest.TestCase):
                      '<div class="l">За неделю</div><div class="n">1</div>',
                      '<div class="l">За месяц</div><div class="n">1</div>',
                      '<div class="n">≈1</div>',
-                     '<div class="l">Новые установки сегодня</div><div class="n">+1</div>',
-                     "всего за всё время: 1",
                      '<div class="l">Обновились сегодня</div><div class="n">0</div>',
                      '<div class="l">Переехали за всё время</div><div class="n">0</div>',
                      '<div class="l">Бетатестеры</div><div class="n">0</div>'):
             self.assertIn(tile, page)
+        self.assertIn("из них новых 1", page, "новая установка 0.7.4 на графике по дням")
+        self.assertNotIn("Новые установки сегодня", page, "плитку убрали")
         self.assertIn('data-fmt="hour-tip" data-n="1"', page)
         self.assertNotIn('<span class="ver">0.8.7</span>', page, "в ленте их нет")
         self.assertIn("Не в счёт: 0.8.7, 0.8.5, 0.8.4, 0.8.3, 0.8.2, 0.8.1, 0.8.0.", page)
@@ -992,7 +912,7 @@ class Foreign(unittest.TestCase):
                   up=True, d=True, vd=True)
         page = stats.dashboard()
         self.assertIn("<tr><td>0.7.1</td><td>0</td><td>1</td></tr>", page)
-        self.assertIn("всего за всё время: 0", page)
+        self.assertNotIn("из них новых", page)
         self.assertIn("Не в счёт: 0.7.1 до 7 декабря.", page)
 
     def test_the_release_in_beta_counts_at_once(self):

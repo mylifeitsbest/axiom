@@ -407,6 +407,7 @@ function createPanels(ax) {
           <div class="srow col" data-kw="прокси proxy warp варп vpn впн socks socks5 usque masque cloudflare обход блокировок свой"><span class="sl"><b>Через что</b><small id="pxNote"></small></span>
             <span class="seg" id="pxSeg"><button data-px="warp">WARP от Cloudflare</button><button data-px="custom">Свой прокси</button></span></div>
           <label class="srow" data-kw="включить выключить warp варп прокси proxy vpn впн cloudflare щит"><span class="sl"><b id="pxSwitchName">Включить WARP</b><small id="pxStatus" role="status"></small></span><input type="checkbox" class="tg" id="pxSwitch"></label>
+          <div class="srow" id="pxWindowsRow" hidden><span class="sl"><b>Прокси Windows</b><small>Появился после запуска браузера</small></span><button class="btn" data-act="px-windows">Применить и перезапустить</button></div>
           <div class="srow" id="warpKeepRow" hidden data-kw="щит кнопка прокси warp убрать спрятать панель"><span class="sl"><b>Щит на панели</b><small>WARP выключили щитом, и щит остался, чтобы им же включить WARP снова</small></span><span class="sc"><button class="btn" data-act="warp-unkeep">Убрать щит</button></span></div>
           <div class="srow col" id="warpInstall" hidden>
             <span class="sl"><small>Нажимая «Установить и включить», вы принимаете <button class="netc-a" data-act="warp-terms">условия Cloudflare</button> и <button class="netc-a" data-act="warp-privacy">политику конфиденциальности</button>.</small></span>
@@ -1208,6 +1209,7 @@ function createPanels(ax) {
         requestExtensions({ cmd: 'extension_remove', id: b.dataset.extensionId });
         break;
       case 'px-apply': applyProxy(); break;
+      case 'px-windows': ax.send({ cmd: 'proxy', on: false }); break;
       // Своя картинка фона остаётся у владельца: в тексте темы её нет. Как и щит WARP.
       case 'copy': ax.copyText(JSON.stringify({ ...ax.A, bgImage: undefined, netBtnKept: undefined }, null, 2)); ax.toast('Тема скопирована'); break;
       case 'import-toggle': { const box = $('.import-box', sheet); box.hidden = !box.hidden; break; }
@@ -1506,6 +1508,7 @@ function createPanels(ax) {
     // Источник только что сменили, а Rust ещё не ответил: состояние пока прежнего.
     const fresh = PX.kind === mode;
     const s = fresh ? PX.state : '';
+    $('#pxWindowsRow', box).hidden = s !== 'system_pending';
     $('#pxCustomRow', box).hidden = picked !== 'custom';
     $('#warpV6Row', box).hidden = picked !== 'warp';
     $('#warpInstall', box).hidden = !warp || !['absent', 'failed'].includes(s);
@@ -1521,7 +1524,9 @@ function createPanels(ax) {
       : s === 'absent' ? 'Выключен. Для первого подключения установите WARP'
       : s === 'installing' ? 'Установка WARP…'
       : s === 'unset' ? 'Впишите адрес своего прокси ниже'
-      : s === 'restarting' ? 'Axiom перезапускается, чтобы подключить прокси'
+      : s === 'system' ? 'Вкладки используют настройки Windows. Включение прокси Axiom потребует перезапуска'
+      : s === 'system_pending' ? 'Пока вкладки идут напрямую. Перезапустите Axiom для применения прокси Windows'
+      : s === 'restarting' ? 'Перезапускаю Axiom для смены настроек сети'
       : s === 'restart' ? 'Перезапустите Axiom, чтобы подключить прокси'
       : !PX.on ? 'Выключен: вкладки идут напрямую'
       : s === 'up' ? `Включён: вкладки и панель ИИ идут через ${via}`

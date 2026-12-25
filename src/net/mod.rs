@@ -6,9 +6,10 @@
 //! кнопка включает и выключает прокси сразу: движок ходит через свой релей на
 //! 127.0.0.1 (см. [`relay`]), а тот ведёт соединения напрямую или в WARP.
 //!
-//! Релей поднимается, только если WARP уже поставлен: до первого нажатия движок
-//! ходит напрямую, как раньше, и релея нет вовсе. Прокси движку WebView2 на ходу
-//! не подсунуть — поэтому и нужен тот единственный перезапуск.
+//! До установки WARP или выбора своего прокси сетью управляет сам движок.
+//! То же при выключенном щите и заданном в Windows прокси или PAC.
+//! WebView2 получает настройки прокси при запуске. Смена системного режима
+//! на релей Axiom и обратно требует перезапуска.
 //!
 //! Вместо WARP можно выбрать свой прокси («Настройки → Прокси»): например, свой
 //! `usque socks` на `socks5://127.0.0.1:18080`. Кнопка включает и выключает его так же.
@@ -21,6 +22,7 @@ pub mod address;
 pub mod dpi;
 mod peer;
 pub mod relay;
+mod system_proxy;
 pub mod warp;
 
 use std::{
@@ -41,7 +43,7 @@ pub use warp::{Step, Tunnel};
 
 use crate::events::UserEvent;
 
-/// Адрес релея, с которым запущен движок; `None` — движок ходит напрямую.
+/// Адрес релея движка. При `None` сетью управляет сам движок.
 /// Задаётся один раз, до первого webview: у всех webview профиля он обязан
 /// совпадать (WebView2 не создаст webview с другим `--proxy-server`).
 static ENGINE: OnceLock<Option<SocketAddr>> = OnceLock::new();
@@ -174,8 +176,8 @@ impl Source {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Reconf {
     Applied,
-    /// Движок запущен без релея: Axiom перезапускается.
-    Restart,
+    /// Новое состояние щита после смены сетевого режима движка.
+    Restart(bool),
 }
 
 /// Установка WARP.
@@ -194,7 +196,7 @@ pub enum Toggle {
     Same,
     /// WARP ещё не поставлен — окошко кнопки предложит поставить.
     NeedsSetup,
-    /// Релей не поднялся при запуске — поможет только перезапуск.
+    /// Для смены маршрута нужен новый запуск движка.
     NeedsRestart,
 }
 
@@ -228,6 +230,8 @@ pub struct TabProxy {
     cancel: Arc<AtomicBool>,
     /// WARP поставлен, Axiom вот-вот перезапустится.
     restarting: bool,
+    /// В Windows появился системный прокси, пока релей работал напрямую.
+    system_pending: bool,
     /// IPv6 внутри туннеля WARP.
     ipv6: bool,
 }
@@ -235,11 +239,11 @@ pub struct TabProxy {
 /// Состояние для кнопки и её окошка.
 #[derive(Debug, Serialize)]
 pub struct View<'a> {
-    /// Прокси готов: кнопка просто включает и выключает его.
+    /// Прокси настроен. Для перехода с системного режима нужен перезапуск.
     pub ready: bool,
     pub on: bool,
     /// `absent`, `installing`, `failed`, `restarting`, `restart`, `off`, `connecting`,
-    /// `up` или `down`.
+    /// `system`, `system_pending`, `up` или `down`.
     pub state: &'static str,
     /// Шаг установки: `download`, `search`, `register` или `cancel` (отменяют).
     pub step: Option<&'static str>,
@@ -290,7 +294,8 @@ impl TabProxy {
                 (source, on)
             }
         };
-        let relay = if source.relayed() {
+        let system = !on && source.relayed() && system_proxy::configured();
+        let relay = if system_proxy::use_relay(source.relayed(), on, system) {
             let events = Mutex::new(events.clone());
             let notify = move |health| {
                 let events = events.lock().unwrap_or_else(PoisonError::into_inner);
@@ -322,6 +327,7 @@ impl TabProxy {
             setup: Setup::Idle,
             cancel: Arc::new(AtomicBool::new(false)),
             restarting: false,
+            system_pending: false,
             ipv6: choice.ipv6,
         };
         proxy.engage();
@@ -351,19 +357,17 @@ impl TabProxy {
             }
             return Reconf::Applied;
         }
+        let source = Self::source_for(&self.root, choice);
+        let requested = on && source.relayed();
+        if self.switch_needs_restart(requested) {
+            return Reconf::Restart(requested);
+        }
         if self.ipv6 != choice.ipv6 {
             self.ipv6 = choice.ipv6;
             // Запущенный WARP поднимется заново с новым IPv6.
             self.sidecar = None;
         }
-        let source = Self::source_for(&self.root, choice);
-        if source.relayed() && self.relay.is_none() {
-            self.source = source;
-            self.on = on;
-            self.restarting = true;
-            return Reconf::Restart;
-        }
-        self.on = on && source.relayed();
+        self.on = requested;
         self.source = source;
         if let Some(relay) = &self.relay {
             relay.set_bypass(choice.bypass.clone());
@@ -395,16 +399,51 @@ impl TabProxy {
         }
     }
 
+    fn switch_needs_restart(&self, on: bool) -> bool {
+        system_proxy::restart(
+            self.relay.is_some(),
+            self.active(),
+            on,
+            !on && self.active() && !self.is_env() && system_proxy::configured(),
+        )
+    }
+
+    /// Автоматически закрывать окно при изменении настроек Windows нельзя.
+    /// Подсказываем, если для применения системного прокси нужен новый запуск.
+    pub fn refresh_system_proxy(&mut self) -> Option<bool> {
+        let pending =
+            self.relay.is_some() && !self.on && !self.is_env() && system_proxy::configured();
+        if self.system_pending == pending {
+            return None;
+        }
+        self.system_pending = pending;
+        Some(pending)
+    }
+
+    pub fn mark_restarting(&mut self) {
+        self.restarting = true;
+    }
+
     /// Нажатие кнопки.
     pub fn set_on(&mut self, on: bool) -> Toggle {
+        if self.restarting {
+            return Toggle::Same;
+        }
+        // «Применить прокси Windows» повторно запрашивает выключенный щит.
+        if !on && self.system_pending {
+            self.refresh_system_proxy();
+            if self.system_pending {
+                return Toggle::NeedsRestart;
+            }
+        }
         if matches!(self.source, Source::Absent | Source::Unset) {
             return if on { Toggle::NeedsSetup } else { Toggle::Same };
         }
-        if self.relay.is_none() {
-            return Toggle::NeedsRestart;
-        }
         if self.on == on {
             return Toggle::Same;
+        }
+        if self.switch_needs_restart(on) {
+            return Toggle::NeedsRestart;
         }
         self.on = on;
         self.engage();
@@ -413,6 +452,9 @@ impl TabProxy {
 
     /// Ведёт релей туда, куда сейчас нужно, и держит WARP запущенным, только пока он нужен.
     fn engage(&mut self) {
+        if self.on {
+            self.system_pending = false;
+        }
         let Some(relay) = &self.relay else { return };
         let route = match (&self.source, self.on) {
             (Source::Custom { route, .. }, true) => route.clone(),
@@ -561,10 +603,12 @@ impl TabProxy {
         let health = self.relay.as_ref().map(Relay::health);
         let state = match (&self.source, &self.setup) {
             _ if self.restarting => "restarting",
+            _ if !self.on && self.system_pending => "system_pending",
             (Source::Unset, _) => "unset",
             (Source::Absent, Setup::Running(_) | Setup::Stopping) => "installing",
             (Source::Absent, Setup::Failed(_)) => "failed",
             (Source::Absent, Setup::Idle) => "absent",
+            _ if !self.on && self.relay.is_none() => "system",
             _ if self.relay.is_none() => "restart",
             _ if !self.on => "off",
             (Source::Custom { .. }, _) => match health {
@@ -592,7 +636,7 @@ impl TabProxy {
             _ => ("warp", "", false),
         };
         View {
-            ready: self.source.relayed() && self.relay.is_some(),
+            ready: self.source.relayed() && (!self.on || self.relay.is_some()),
             on: self.on,
             state,
             step,

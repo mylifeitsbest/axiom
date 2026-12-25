@@ -2408,6 +2408,7 @@ impl App {
 
     fn save_settings(&mut self, mut incoming: ipc::SettingsIn) {
         let old_choice = self.settings.proxy_choice();
+        let was_on = self.settings.proxy_on;
         let rejected = match incoming
             .proxy_custom
             .as_deref()
@@ -2474,7 +2475,7 @@ impl App {
         self.sync_tracking();
         self.sync_identity();
         if self.settings.proxy_choice() != old_choice {
-            self.proxy_choice_changed();
+            self.proxy_choice_changed(old_choice, was_on);
         }
         self.sync_adblock();
         self.ai.set_google_header(self.settings.ai_google_header);
@@ -2508,19 +2509,57 @@ impl App {
 
     // ---------- прокси (WARP) ----------
 
-    /// «Настройки → Прокси»: другой источник, адрес своего прокси или IPv6 в WARP.
-    fn proxy_choice_changed(&mut self) {
-        let choice = self.settings.proxy_choice();
-        match self.net.reconfigure(&choice, self.settings.proxy_on) {
-            Reconf::Applied => {}
-            Reconf::Restart => {
-                // Прокси движку дают только при запуске: окошко щита скажет
-                // «Перезапускаю Axiom», потом окно закроется и откроется снова.
+    /// Текущий маршрут действует до завершения процесса. При отказе от
+    /// перезапуска не сохраняем ни новый режим, ни новый адрес.
+    fn restart_for_proxy(&mut self, enable: bool) -> bool {
+        if self.restart || self.quit || self.net.is_env() {
+            return false;
+        }
+        #[cfg(windows)]
+        if !system::dialog::proxy_restart(&self.win().window, enable) {
+            return false;
+        }
+        let old = self.settings.proxy_on;
+        self.settings.proxy_on = enable;
+        if self.settings.save(&self.paths).is_err() {
+            self.settings.proxy_on = old;
+            self.send(&ToUi::Toast {
+                text: "Не удалось сохранить настройки прокси",
+            });
+            return false;
+        }
+        self.net.mark_restarting();
+        self.restart_soon();
+        true
+    }
+
+    fn check_system_proxy(&mut self) {
+        if self.restart {
+            return;
+        }
+        if let Some(pending) = self.net.refresh_system_proxy() {
+            self.push_proxy();
+            if pending {
                 self.send(&ToUi::Toast {
-                    text: "Axiom перезапустится, чтобы подключить прокси",
+                    text: "В Windows появился прокси. Перезапустите Axiom, чтобы его использовать. Пока вкладки идут напрямую.",
                 });
-                self.restart_soon();
             }
+        }
+    }
+
+    fn proxy_choice_changed(&mut self, old: crate::net::Choice, was_on: bool) {
+        let choice = self.settings.proxy_choice();
+        if let Reconf::Restart(enable) = self.net.reconfigure(&choice, self.settings.proxy_on)
+            && !self.restart_for_proxy(enable)
+        {
+            self.settings.proxy_on = was_on;
+            self.settings.proxy_mode = old.mode;
+            self.settings.proxy_custom = old.custom;
+            self.settings.warp_ipv6 = old.ipv6;
+            self.settings.proxy_bypass = old.bypass;
+            self.send(&ToUi::Settings {
+                settings: &self.settings,
+            });
         }
         self.push_proxy();
     }
@@ -2575,9 +2614,9 @@ impl App {
                 };
                 self.send(&ToUi::Toast { text: &text });
             }
-            Toggle::NeedsRestart => self.send(&ToUi::Toast {
-                text: "Прокси заработает после перезапуска Axiom",
-            }),
+            Toggle::NeedsRestart => {
+                self.restart_for_proxy(on);
+            }
             // Окошко кнопки само предложит поставить WARP.
             Toggle::NeedsSetup | Toggle::Same => {}
         }
@@ -3005,6 +3044,7 @@ impl App {
     // ---------- память: усыпление ----------
 
     fn on_tick(&mut self) {
+        self.check_system_proxy();
         self.updater.tick(self.settings.check_updates, &self.events);
         if self.adblock.tick() {
             self.push_adblock();

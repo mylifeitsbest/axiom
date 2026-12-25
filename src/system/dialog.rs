@@ -6,6 +6,39 @@
 
 use std::path::{Path, PathBuf};
 
+/// Перезапуск меняет профиль сети всего движка. Отмена оставляет текущий
+/// маршрут и открытые вкладки на месте.
+#[cfg(windows)]
+pub fn proxy_restart(owner: &tao::window::Window, enable: bool) -> bool {
+    use tao::platform::windows::WindowExtWindows;
+    use windows::{
+        Win32::{
+            Foundation::HWND,
+            UI::WindowsAndMessaging::{
+                IDYES, MB_DEFBUTTON2, MB_ICONQUESTION, MB_YESNO, MessageBoxW,
+            },
+        },
+        core::{HSTRING, w},
+    };
+    let action = if enable {
+        "включить прокси Axiom"
+    } else {
+        "использовать сетевые настройки Windows"
+    };
+    let text = HSTRING::from(format!(
+        "Перезапустить Axiom, чтобы {action}?\n\nВкладки восстановятся. Загрузки прервутся, несохранённый текст и вкладки инкогнито могут пропасть."
+    ));
+    // SAFETY: HWND жив до возврата из синхронного диалога, строки тоже.
+    unsafe {
+        MessageBoxW(
+            Some(HWND(owner.hwnd() as _)),
+            &text,
+            w!("Смена прокси — Axiom"),
+            MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION,
+        ) == IDYES
+    }
+}
+
 /// Что выбирать.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pick {

@@ -38,6 +38,8 @@ function createWarp(ax) {
       installing: 'Готовлю WARP…',
       restarting: 'Перезапускаю Axiom…',
       restart: 'Прокси заработает после перезапуска Axiom',
+      system: 'Вкладки используют настройки Windows. Нажмите, чтобы включить прокси Axiom',
+      system_pending: 'Системный прокси заработает после перезапуска Axiom',
       off: 'Прокси выключен: вкладки идут напрямую. Нажмите, чтобы включить',
       connecting: `Прокси включается: ${via()}`,
       up: `Прокси включён: вкладки идут через ${via()}. Нажмите, чтобы выключить`,
@@ -47,7 +49,7 @@ function createWarp(ax) {
     const dot = $('#pdot');
     dot.classList.toggle('on', on && s !== 'down');
     dot.classList.toggle('down', on && s === 'down');
-    dot.title = !on ? 'Без прокси' : s === 'down' ? 'Прокси не подключается' : `Через ${via()}`;
+    dot.title = s === 'system' ? 'Сетевые настройки Windows' : !on ? 'Прокси Axiom выключен' : s === 'down' ? 'Прокси не подключается' : `Через ${via()}`;
   }
 
   function flip() {
@@ -57,6 +59,7 @@ function createWarp(ax) {
   }
 
   btn.addEventListener('click', () => {
+    if (V.state === 'restarting') return;
     if (V.ready && V.state !== 'restart') {
       // Выключают щитом — щит остаётся, чтобы им же включить WARP снова.
       if (V.on && !custom()) ax.keepBtn(true);
@@ -97,8 +100,10 @@ function createWarp(ax) {
     unset: ['Свой прокси не задан', 'Впишите его адрес в настройках — или выберите там WARP'],
     failed: ['WARP не поставился', 'Ничего не сломалось — можно попробовать ещё раз'],
     installing: ['Готовлю WARP', ''],
-    restarting: ['WARP готов', ''],
+    restarting: ['Меняю настройки сети', ''],
     restart: ['Нужен перезапуск', 'Прокси заработает, когда Axiom запустится снова'],
+    system: ['Прокси Axiom выключен', 'Вкладки используют настройки Windows. Включение потребует перезапуска.'],
+    system_pending: ['В Windows появился прокси', 'Пока вкладки идут напрямую. Перезапустите Axiom, чтобы использовать системный прокси.'],
     off: ['Прокси выключен', 'Вкладки идут напрямую'],
     connecting: ['Прокси включается…', 'Соединяюсь и проверяю, что данные идут'],
     up: ['Прокси включён', ''],
@@ -202,8 +207,9 @@ function createWarp(ax) {
       ${s === 'unset' ? '<button class="btn primary netc-go" data-net="settings">Открыть настройки прокси</button>' : ''}
       ${busy ? `
         <div class="pm-foot">${s === 'installing' ? `<button class="lnk" data-net="cancel" ${now === 'cancel' ? 'disabled' : ''}>${icon('x')}Отменить</button>` : '<span></span>'}<button class="lnk" data-net="log">${icon('copy')}Скопировать журнал</button></div>` : ''}
+      ${s === 'system_pending' ? '<button class="btn primary netc-go" data-net="windows">Применить и перезапустить</button>' : ''}
       ${V.ready ? `
-        <label class="trp-row netc-row"><span class="pm-name">Прокси для всех вкладок</span><input type="checkbox" class="tg" data-net="toggle" ${V.on ? 'checked' : ''} ${s === 'restart' ? 'disabled' : ''}></label>
+        <label class="trp-row netc-row"><span class="pm-name">Прокси для всех вкладок</span><input type="checkbox" class="tg" data-net="toggle" ${V.on ? 'checked' : ''} ${s === 'restart' || busy ? 'disabled' : ''}></label>
         <div class="pm-foot"><span class="netc-note">Локальная сеть — напрямую</span><button class="lnk" data-net="settings">Настройки прокси</button></div>` : ''}
       ${!busy && !custom() && s !== 'absent' && s !== 'unset' ? `
         <div class="netc-logs${V.ready ? '' : ' pm-foot'}"><button class="lnk" data-net="log">${icon('copy')}Скопировать журнал</button><button class="lnk" data-net="report">${icon('chat')}Сообщить о проблеме</button></div>` : ''}`;
@@ -255,6 +261,7 @@ function createWarp(ax) {
   card.addEventListener('click', (e) => {
     const link = e.target.closest('[data-url]');
     if (link) { close(); ax.send({ cmd: 'new_tab', input: link.dataset.url }); return; }
+    if (e.target.closest('[data-net=windows]')) { ax.send({ cmd: 'proxy', on: false }); return; }
     if (e.target.closest('[data-net=settings]')) { close(); ax.openSettings('proxy'); return; }
     // Журнал собирает Rust (строки WARP и DPI-релея, без личного) — придёт warp_log.
     if (e.target.closest('[data-net=log]')) { ax.send({ cmd: 'warp_log' }); return; }

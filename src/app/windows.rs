@@ -335,7 +335,10 @@ impl App {
                 self.on_moved();
                 self.win_mut().remember_place();
             }
-            WindowEvent::Focused(true) => self.last_win = win,
+            WindowEvent::Focused(true) => {
+                self.last_win = win;
+                self.check_system_proxy();
+            }
             _ => {}
         }
         if self.quit {

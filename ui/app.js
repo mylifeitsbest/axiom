@@ -56,6 +56,14 @@
     serif: '"Iowan Old Style","Charter","Georgia",ui-serif,serif',
   };
   const WINDOW_ICONS = { classic: 'Классика', porcelain: 'Фарфор', aurora: 'Сияние', sunset: 'Закат', polar: 'Полярная ночь' };
+  // Маркер ставит Rust до загрузки интерфейса только в бета-сборке.
+  const betaBuild = window.axiomBeta === true;
+  if (betaBuild) {
+    const glass = document.createElement('link');
+    glass.rel = 'stylesheet';
+    glass.href = 'liquid.css';
+    document.head.append(glass);
+  }
   const DEFAULTS = {
     preset: 'graphite', mode: 'dark', hue: 265, tint: 0.012, oled: false, accent: '#8b9cff',
     layout: 'one', barPos: 'top', radius: 10, gap: 6, font: 'system', customFont: '', fontSize: 12.5, speed: 1,
@@ -65,6 +73,7 @@
     bgKind: 'theme', bgColor: '#2b2140', bgFrom: '#5b3fd9', bgVia: '#c2477f', bgTo: '#f0a24f', bgAngle: 135, bgImage: 0,
     bgDim: 0.25, bgNewtab: true, glass: 0.5, glassBlur: 18, depth: 0,
     windowIcon: 'classic', homeClock: true, homeDate: true, homeSearch: true,
+    ...(betaBuild ? { liquidGlass: false } : {}),
     homeTiles: true, homeSize: 'normal', homeLinks: true,
     // Свои цвета частей поверх темы; пусто — из темы.
     colTab: '', colOmni: '', colText: '', colIcons: '',
@@ -611,6 +620,7 @@
     const iconIndex = Object.keys(WINDOW_ICONS).indexOf(A.windowIcon);
     st.setProperty('--window-icon', Math.max(0, iconIndex) * 25 + '%');
     newtab.configure(A, S.topSites);
+    root.toggleAttribute('data-liquid', betaBuild && A.liquidGlass === true);
     if (INCOGNITO) incognitoLook(st);
     app.classList.toggle('no-nav', !A.showNav);
     app.classList.toggle('no-ai-btn', !A.showAiBtn);
@@ -2257,7 +2267,7 @@
   const panels = createPanels({
     get A() { return A; },
     get B() { return B; },
-    PRESETS, ACCENTS, DEFAULTS, WINDOW_ICONS, orderOf,
+    PRESETS, ACCENTS, DEFAULTS, WINDOW_ICONS, orderOf, betaBuild,
     // Цвет из CSS (переменная темы) — в #rrggbb для палитры.
     cssHex(css) { probe.style.color = css; return toHex(getComputedStyle(probe).color); },
     esc, send, toast, swap, ms, speed, setOverlay, copyText, setA, mergeAppearance, keepNetBtn,

@@ -251,6 +251,14 @@ pub fn serve(request: &Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
     if let Some((mime, bytes)) = wallpaper::serve(path) {
         return respond(StatusCode::OK, mime, Cow::Owned(bytes));
     }
+    if path == "/liquid.css" && crate::update::Version::current().is_beta() {
+        let glass = Asset {
+            path: "/liquid.css",
+            mime: "text/css; charset=utf-8",
+            bytes: include_bytes!("../../ui/liquid.css"),
+        };
+        return respond(StatusCode::OK, glass.mime, load(&glass));
+    }
     let Some(asset) = ASSETS.iter().find(|a| a.path == path) else {
         return respond(
             StatusCode::NOT_FOUND,
@@ -335,6 +343,13 @@ mod tests {
         };
         let ok = req("app.js").map(|r| serve(&r).status());
         assert_eq!(ok.ok(), Some(StatusCode::OK));
+        let glass = req("liquid.css").map(|r| serve(&r).status());
+        let expected = if option_env!("AXIOM_BETA_BUILD").is_some() {
+            StatusCode::OK
+        } else {
+            StatusCode::NOT_FOUND
+        };
+        assert_eq!(glass.ok(), Some(expected));
         let missing = req("../Cargo.toml").map(|r| serve(&r).status());
         assert_eq!(missing.ok(), Some(StatusCode::NOT_FOUND));
     }

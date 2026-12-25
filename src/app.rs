@@ -3687,6 +3687,15 @@ fn build_ui(
     // регистрируется на окружение один раз.
     let registered = cfg!(target_os = "linux") && context.is_custom_protocol_registered("axiom");
     let builder = WebViewBuilder::new_with_web_context(context);
+    // Только текущий бинарник с AXIOM_BETA_BUILD, независимо от подписки на обновления.
+    let builder = if crate::update::Version::current().is_beta() {
+        builder.with_initialization_script_for_main_only(
+            "Object.defineProperty(window, 'axiomBeta', {value: true});",
+            true,
+        )
+    } else {
+        builder
+    };
     let builder = if registered {
         builder
     } else {

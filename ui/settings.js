@@ -244,6 +244,7 @@ function createPanels(ax) {
         ${preview()}
         <h4>Темы</h4><div class="presets">${presetCards(false)}</div>
         <div class="card">
+          ${ax.betaBuild ? row('Жидкое стекло', 'Эксперимент в бете. Полупрозрачные вкладки, блики и мягкое размытие в поиске. На слабых устройствах может снизить плавность.', toggle('data-key', 'liquidGlass'), 'data-kw="liquid glass стекло прозрачность бета эксперимент"') : ''}
           <div class="srow col" data-kw="иконка логотип приложение панель задач окно значок axiom">
             <span class="sl"><b>Значок Axiom</b><small>Для окон и новых вкладок. Значок ярлыка на рабочем столе останется прежним.</small></span>
             <div class="seg ax-icons" data-key="windowIcon" role="group" aria-label="Значок Axiom">

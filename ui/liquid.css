@@ -1,0 +1,62 @@
+/* Эксперимент для бета-сборок. Без непрерывных анимаций. Размываем фон только
+   под полем поиска на новой вкладке, у остальных элементов блики статические. */
+@media not (forced-colors:active) {
+  :root[data-liquid]{
+    --lg-reflection:linear-gradient(145deg,#fff2,transparent 30%,transparent 69%,#fff1),
+      linear-gradient(175deg,#fff1,transparent 45%,#0001);
+    --lg-rim:inset 0 1px 1px #fff5,inset 0 -1px 1px #fff2,inset 1px 0 1px #fff1,
+      0 4px 14px -6px #0005;
+    --lg-fill:color-mix(in oklab,var(--s1) 66%,transparent);
+  }
+  :root[data-liquid][data-mode=light]{
+    --lg-reflection:linear-gradient(145deg,#ffffffe0,transparent 45%,#ffffff59);
+    --lg-rim:inset 0 1px 1px #fff,inset 0 -1px 1px #0001,0 3px 14px -5px #25315335;
+  }
+  [data-liquid]:not([data-wall-nt]) .nt-bg{
+    background:radial-gradient(ellipse 66% 64% at 12% 97%,oklch(.65 .17 calc(var(--h) - 65)/.22),transparent),
+      radial-gradient(ellipse 74% 77% at 91% 15%,color-mix(in oklab,var(--acc) 25%,transparent),transparent),
+      radial-gradient(ellipse 55% 50% at 68% 89%,oklch(.65 .17 calc(var(--h) + 52)/.13),transparent);
+  }
+  [data-liquid] .newtab{
+    --nt-field:color-mix(in oklab,var(--omni-bg,var(--s1)) 58%,transparent);
+    --nt-field-sh:var(--lg-rim);
+    --nt-ring:var(--lg-rim);
+    --nt-plate:color-mix(in oklab,white 83%,transparent);
+    --t3:var(--t2);
+  }
+  [data-liquid] .nt-search{
+    background-image:var(--lg-reflection);
+    border-radius:999px;
+    -webkit-backdrop-filter:saturate(155%) blur(16px);
+    backdrop-filter:saturate(155%) blur(16px);
+  }
+  [data-liquid] .nt-search:focus-within{
+    box-shadow:var(--lg-rim),0 0 0 1.5px color-mix(in oklab,var(--acc) 78%,transparent),
+      0 15px 32px -17px color-mix(in oklab,var(--acc) 60%,transparent);
+  }
+  [data-liquid] .tab.on:not(.drag),[data-liquid] .omni:not(.focus):not(.nf){
+    background-image:var(--lg-reflection);
+    box-shadow:var(--lg-rim);
+    border-radius:calc(var(--r) + 6px);
+  }
+  [data-liquid] .tab.on:not(.drag){background-color:color-mix(in oklab,var(--tab-on,var(--s1)) 68%,transparent)}
+  [data-liquid] .omni:not(.focus):not(.nf){background-color:color-mix(in oklab,var(--omni-bg,var(--s1)) 68%,transparent)}
+  [data-liquid] .nt-customize,[data-liquid] .tile-add .plate,[data-liquid] .snav-b.on,
+  [data-liquid] .nt-help,[data-liquid] .nt-hist{
+    background:var(--lg-reflection),var(--lg-fill);
+    box-shadow:var(--lg-rim);
+    color:var(--t1);
+  }
+  [data-liquid] .tile-add .plate{outline:none}
+  [data-liquid] .tile-add .tile-go:focus-visible .plate{outline:2px solid var(--acc)}
+  [data-liquid] :is(.nt-customize,.nt-help,.nt-hist):hover,
+  [data-liquid] .tile-add:hover .plate{background-color:var(--s2);color:var(--acc)}
+  [data-liquid] .sheet-card{
+    background-image:radial-gradient(ellipse at top left,color-mix(in oklab,var(--acc) 14%,transparent),transparent 65%);
+  }
+  [data-liquid] .snav{background-color:var(--lg-fill)}
+  [data-liquid] .sheet .card{
+    background-color:color-mix(in oklab,var(--bg) 45%,transparent);
+    box-shadow:inset 0 1px 1px #fff2,0 6px 20px -10px #0002;
+  }
+}

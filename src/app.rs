@@ -321,8 +321,11 @@ impl App {
             theme: settings.colors.theme(),
             force_dark,
         };
+        let site_look = settings.site_look(force_dark);
+        #[cfg(windows)]
+        crate::tabs::popups::set_look(site_look);
         #[cfg(target_os = "linux")]
-        tab_webview::apply_theme_globally(ui_look.theme);
+        tab_webview::apply_theme_globally(site_look.theme);
         // Расширения из магазинов, поставленные прежней версией Axiom, — с нынешними
         // прослойками: движок прочтёт их фон, когда загрузит профиль вкладок. Движок
         // общий с интерфейсом и запускается вместе с ним — поэтому до интерфейса.
@@ -338,7 +341,7 @@ impl App {
         crate::storage::drop_dir(paths.root.join("webview-ui"));
         #[cfg(windows)]
         let extension_host = retry_busy(&paths.root, || {
-            extensions::build_host(&window, &mut context, ui_look)
+            extensions::build_host(&window, &mut context, site_look)
         })?;
         #[cfg(target_os = "linux")]
         if settings.ui_cpu {
@@ -1038,15 +1041,11 @@ impl App {
                     self.settings.colors.page = page;
                     if scheme_changed {
                         self.settings.colors.scheme = scheme;
-                        self.apply_site_theme();
-                        // Страница Google в панели перекрашивается не сразу.
-                        if self.ai.webview.is_some() {
-                            let events = self.events.clone();
-                            std::thread::spawn(move || {
-                                std::thread::sleep(std::time::Duration::from_millis(600));
-                                let _ = events.send_event(UserEvent::AiLookCheck);
-                            });
+                        #[cfg(windows)]
+                        for win in &self.wins {
+                            tab_webview::set_theme(&win.ui, self.settings.colors.theme());
                         }
+                        self.apply_site_theme();
                     }
                     // Ползунок цвета шлёт это каждый кадр: на диск — по таймеру и при выходе.
                     self.settings_dirty = true;
@@ -2430,7 +2429,11 @@ impl App {
             .as_ref()
             .is_some_and(|url| !url.is_empty());
         let old_icon = window_icon::selected(&self.settings);
+        let followed = self.settings.follow_browser_theme();
         self.settings.apply(incoming);
+        if followed != self.settings.follow_browser_theme() {
+            self.apply_site_theme();
+        }
         let new_icon = window_icon::selected(&self.settings);
         if new_icon != old_icon {
             let icon = window_icon::load(new_icon);
@@ -3514,36 +3517,34 @@ impl App {
     }
 
     fn look(&self) -> Look {
-        Look {
-            background: self.page_bg(),
-            theme: self.settings.colors.theme(),
-            force_dark: self.force_dark,
-        }
+        self.settings.site_look(self.force_dark)
     }
 
-    /// Сайты сразу получают тему Axiom через `prefers-color-scheme`.
+    /// Обновляем и уже открытые страницы, не меняя тему самого интерфейса.
     fn apply_site_theme(&self) {
-        let theme = self.settings.colors.theme();
+        let look = self.look();
         #[cfg(windows)]
-        {
-            for win in &self.wins {
-                tab_webview::set_theme(&win.ui, theme);
-            }
-            for webview in self.tabs.iter().filter_map(|t| t.webview.as_ref()) {
-                tab_webview::set_theme(webview, theme);
-            }
-            if let Some(webview) = &self.ai.webview {
-                tab_webview::set_theme(webview, theme);
-            }
-        }
+        crate::tabs::popups::set_look(look);
         #[cfg(target_os = "linux")]
-        tab_webview::apply_theme_globally(theme);
-        #[cfg(not(any(windows, target_os = "linux")))]
-        let _ = theme;
-    }
-
-    fn page_bg(&self) -> RGBA {
-        ipc::parse_hex(&self.settings.colors.page).unwrap_or((25, 25, 30, 255))
+        tab_webview::apply_theme_globally(look.theme);
+        for webview in self
+            .tabs
+            .iter()
+            .filter_map(|t| t.webview.as_ref())
+            .chain(self.ai.webview.iter())
+        {
+            #[cfg(windows)]
+            tab_webview::set_theme(webview, look.theme);
+            let _ = webview.set_background_color(look.background);
+        }
+        // Страница Google в панели перекрашивается не сразу.
+        if self.ai.webview.is_some() {
+            let events = self.events.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(600));
+                let _ = events.send_event(UserEvent::AiLookCheck);
+            });
+        }
     }
 }
 

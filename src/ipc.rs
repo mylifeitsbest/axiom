@@ -548,7 +548,7 @@ pub enum UiCmd {
     ThemeColors {
         window: String,
         page: String,
-        /// Тема для сайтов (`prefers-color-scheme`): dark, light или auto.
+        /// Тема интерфейса Axiom (dark, light или auto).
         #[serde(default)]
         scheme: String,
     },

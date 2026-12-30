@@ -1,5 +1,5 @@
 //! Настройки браузера. Внешний вид хранится как JSON. Из него Rust читает
-//! только настройки, нужные и вне интерфейса (значок окна и показ плиток).
+//! только настройки, нужные и вне интерфейса (значок окна, плитки и тему сайтов).
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -26,7 +26,7 @@ const MAX_BYPASS: usize = 200;
 pub struct ThemeColors {
     pub window: String,
     pub page: String,
-    /// Что сайты видят в `prefers-color-scheme`: dark, light или auto (как в системе).
+    /// Тема интерфейса Axiom (dark, light или auto).
     pub scheme: String,
 }
 
@@ -429,6 +429,34 @@ impl Settings {
         self.home_page.clone()
     }
 
+    pub fn follow_browser_theme(&self) -> bool {
+        self.appearance
+            .get("followBrowserTheme")
+            .and_then(Value::as_bool)
+            == Some(true)
+    }
+
+    /// В старых профилях colors содержит тёмную тему окна даже при выключенном
+    /// затемнении. До явного выбора не передаём её сайтам, в том числе при старте.
+    pub fn site_look(&self, force_dark: bool) -> crate::tabs::webview::Look {
+        let follow = self.follow_browser_theme();
+        // Фон webview виден и после загрузки на страницах без своего фона.
+        let background = if follow || (cfg!(windows) && force_dark) {
+            crate::ipc::parse_hex(&self.colors.page).unwrap_or((25, 25, 30, 255))
+        } else {
+            (255, 255, 255, 255)
+        };
+        crate::tabs::webview::Look {
+            background,
+            theme: if follow {
+                self.colors.theme()
+            } else {
+                wry::Theme::Light
+            },
+            force_dark,
+        }
+    }
+
     pub fn show_tiles(&self) -> bool {
         self.appearance.get("homeTiles").and_then(Value::as_bool) != Some(false)
     }
@@ -517,6 +545,34 @@ mod tests {
             "search_engine": engine,
             "search_custom": custom,
         }))
+    }
+
+    #[test]
+    fn dark_ui_only_reaches_sites_after_opt_in() -> serde_json::Result<()> {
+        let mut s: Settings = serde_json::from_str(
+            r##"{"appearance":{"mode":"dark"},"colors":{"scheme":"dark","page":"#19191e"}}"##,
+        )?;
+        for profile in [&Settings::default(), &s] {
+            let look = profile.site_look(false);
+            assert!(matches!(profile.colors.theme(), wry::Theme::Dark));
+            assert!(matches!(look.theme, wry::Theme::Light));
+            assert_eq!(look.background, (255, 255, 255, 255));
+            assert!(!look.force_dark);
+        }
+        let mut change = incoming("duckduckgo", "")?;
+        change
+            .appearance
+            .insert("followBrowserTheme".into(), true.into());
+        s.apply(change);
+        assert!(matches!(s.site_look(false).theme, wry::Theme::Dark));
+        assert_eq!(s.site_look(false).background, (25, 25, 30, 255));
+        s.colors.scheme = "auto".into();
+        assert!(matches!(s.site_look(false).theme, wry::Theme::Auto));
+        s.appearance
+            .insert("followBrowserTheme".into(), false.into());
+        assert!(matches!(s.site_look(false).theme, wry::Theme::Light));
+        assert!(s.site_look(true).force_dark);
+        Ok(())
     }
 
     #[test]

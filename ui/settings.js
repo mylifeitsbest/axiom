@@ -283,8 +283,8 @@ function createPanels(ax) {
           ${row('Значки кнопок', '', colorPick('colIcons', 'Цвет значков'), 'data-kw="цвет значков иконки кнопки"')}
         </div>
         <h4>Сайты</h4><div class="card">
-          ${row('Тема сайтов', 'Сайты получают тему Axiom: в тёмном режиме DuckDuckGo, GitHub, YouTube и другие сами становятся тёмными', '<span class="pill-v" id="siteScheme"></span>')}
-          ${row('Тёмные сайты принудительно', 'Затемняет и сайты без своей тёмной темы. Применится после перезапуска Axiom.', toggle('data-bkey', 'force_dark'), 'id="forceDarkRow"')}
+          ${row('Передавать сайтам тему Axiom', 'Если выключено, Axiom запрашивает светлую тему. На самом сайте можно выбрать другую.', toggle('data-key', 'followBrowserTheme'), 'data-kw="тема сайтов светлая тёмная"')}
+          ${row('Тёмные сайты принудительно', 'Затемняет даже сайты без своей тёмной темы независимо от настройки выше. Нужен перезапуск Axiom.', toggle('data-bkey', 'force_dark'), 'id="forceDarkRow"')}
         </div>
         <h4>Текст</h4><div class="card">
           ${row('Шрифт', '', '<select data-key="font"><option value="system">Системный</option><option value="rounded">Округлый</option><option value="mono">Моноширинный</option><option value="serif">С засечками</option><option value="custom">Свой…</option></select>')}
@@ -583,7 +583,6 @@ function createPanels(ax) {
       const pv = $('#pvw');
       if (pv) { pv.dataset.l = ax.A.layout; pv.dataset.bar = ax.A.barPos === 'bottom' ? 'bottom' : 'top'; }
       $('#cssCut').hidden = !ax.cssCut();
-      $('#siteScheme').textContent = ax.A.mode === 'system' ? 'Как в системе' : document.documentElement.dataset.mode === 'light' ? 'Светлая' : 'Тёмная';
       $('#forceDarkRow').hidden = sys.platform !== 'windows';
       $('#gpuRow').hidden = sys.platform !== 'linux';
       // Настройки островка — пока он включён: выключенного нет совсем.

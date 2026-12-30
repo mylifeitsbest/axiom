@@ -175,7 +175,7 @@ pub fn engine_opens(url: &str, features: &wry::NewWindowFeatures) -> bool {
 }
 
 #[cfg(windows)]
-pub use linked::{open_linked, set_parent, take_linked};
+pub use linked::{open_linked, set_look, set_parent, take_linked};
 
 /// Вкладки под окна сайтов (Windows).
 #[cfg(windows)]
@@ -208,6 +208,8 @@ mod linked {
     thread_local! {
         /// Окно браузера: вкладки — его дочерние окна.
         static PARENT: Cell<isize> = const { Cell::new(0) };
+        /// Тема могла измениться после создания вкладки, открывающей окно.
+        static LOOK: Cell<Option<Look>> = const { Cell::new(None) };
         /// Созданные webview, которые приложение ещё не забрало во вкладки
         /// (и из окна ли инкогнито их открыли).
         static READY: RefCell<Vec<(TabId, WebView, bool)>> = const { RefCell::new(Vec::new()) };
@@ -232,6 +234,10 @@ mod linked {
         PARENT.with(|p| p.set(window.hwnd()));
     }
 
+    pub fn set_look(look: Look) {
+        LOOK.set(Some(look));
+    }
+
     /// Вкладка под окно сайта: webview для `NewWindowResponse::Create`. Вкладку
     /// приложение заберёт по событию `PopupTab`. `None` — не вышло: тогда окно
     /// откроется обычной вкладкой по адресу, как раньше. Окно страницы инкогнито
@@ -242,7 +248,6 @@ mod linked {
         ai: bool,
         private: bool,
         features: NewWindowFeatures,
-        look: Look,
         events: &EventLoopProxy<UserEvent>,
     ) -> Option<ICoreWebView2> {
         // Окошко входа — всегда впереди. Обычной вкладке ответит страница:
@@ -257,7 +262,7 @@ mod linked {
             bounds: wry::Rect::default(),
             visible: false,
             focus: false,
-            look,
+            look: LOOK.get()?,
             ai,
             muted: false,
             zoom: 1.0,

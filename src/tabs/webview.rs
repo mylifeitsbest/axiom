@@ -253,9 +253,6 @@ fn tab_builder<'a>(
         .filter(|url| url.scheme() == "chrome-extension");
     let (title_tx, load_tx, open_tx) = (events.clone(), events.clone(), events.clone());
     let nav_tx = events.clone();
-    // Для окон, которые откроет страница этой вкладки.
-    #[cfg(windows)]
-    let look = spec.look;
     let builder = match super::identity::agent() {
         Some(ua) => builder.with_user_agent(ua),
         None => builder,
@@ -320,7 +317,7 @@ fn tab_builder<'a>(
                 #[cfg(windows)]
                 if super::popups::engine_opens(&url, &features)
                     && let Some(webview) =
-                        super::popups::open_linked(&url, id, ai, private, features, look, &open_tx)
+                        super::popups::open_linked(&url, id, ai, private, features, &open_tx)
                 {
                     return NewWindowResponse::Create { webview };
                 }

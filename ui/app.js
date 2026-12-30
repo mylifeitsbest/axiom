@@ -65,7 +65,7 @@
     document.head.append(glass);
   }
   const DEFAULTS = {
-    preset: 'graphite', mode: 'dark', hue: 265, tint: 0.012, oled: false, accent: '#8b9cff',
+    preset: 'graphite', mode: 'dark', followBrowserTheme: false, hue: 265, tint: 0.012, oled: false, accent: '#8b9cff',
     layout: 'one', barPos: 'top', radius: 10, gap: 6, font: 'system', customFont: '', fontSize: 12.5, speed: 1,
     showNav: true, showAiBtn: true, showNetBtn: true, bookmarksBar: true, fullUrl: false, customCss: '', aiWidth: 400, island: true, islandVideo: true, islandPip: true, islandCollapsed: false, islandSide: 'panel', islandCenter: false,
     // Фон окна: как в теме, свой цвет, градиент или своя картинка (bgImage — метка
@@ -459,7 +459,7 @@
       const win = toHex(getComputedStyle(probe).color);
       probe.style.color = 'var(--pg)';
       const page = toHex(getComputedStyle(probe).color);
-      // Сайты получают тему Axiom (prefers-color-scheme); «Авто» — как в системе.
+      // Тема интерфейса. Передавать ли её сайтам, решает Settings::site_look.
       const scheme = A.mode === 'system' ? 'auto' : root.dataset.mode;
       const key = win + page + scheme;
       if (key !== lastColors) { lastColors = key; send({ cmd: 'theme_colors', window: win, page, scheme }); }

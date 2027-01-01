@@ -842,7 +842,7 @@
         isl.sync();
       }
       const active = tabEls.get(S.active);
-      if (followActive && active && !active.classList.contains('drag')) {
+      if (followActive && active && !$('.tab.drag', strip)) {
         if (side) active.scrollIntoView({ block: 'nearest', inline: 'nearest' });
         else {
           const left = active.offsetLeft;
@@ -1083,17 +1083,40 @@
     showVolTip(b, next, t.muted);
   }, { passive: false });
 
+  // FLIP начинается с видимой позиции, а место вставки считаем по позиции без
+  // анимации: иначе движущаяся соседняя вкладка может вызвать обратную перестановку.
+  const stripMotion = new WeakMap();
+  function stopStripMotion(el) {
+    stripMotion.get(el)?.cancel();
+    stripMotion.delete(el);
+  }
+  function stripRect(el) {
+    const r = el.getBoundingClientRect();
+    const animation = stripMotion.get(el);
+    if (!animation || animation.playState === 'finished') return r;
+    const transform = getComputedStyle(el).transform;
+    if (transform === 'none') return r;
+    const m = new DOMMatrixReadOnly(transform);
+    return new DOMRect(r.left - m.m41, r.top - m.m42, r.width, r.height);
+  }
+  function animateStrip(el, dx, dy, duration) {
+    if ((!dx && !dy) || !ms(duration) || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const animation = el.animate([{ transform: 'translate(' + dx + 'px,' + dy + 'px)' }, { transform: 'none' }], {
+      duration: ms(duration), easing: 'cubic-bezier(.22,1,.36,1)'
+    });
+    stripMotion.set(el, animation);
+    animation.onfinish = () => { if (stripMotion.get(el) === animation) stripMotion.delete(el); };
+  }
   function flip(mutate) {
-    const els = $$('.tab, .tgrp', $('#tablist'));
-    const before = new Map(els.map((x) => [x, x.getBoundingClientRect()]));
+    const els = $$('.tab, .tgrp', $('#tablist')).filter(x => !x.classList.contains('drag'));
+    const before = new Map(els.map(x => [x, x.getBoundingClientRect()]));
+    for (const x of els) stopStripMotion(x);
     mutate();
     for (const x of els) {
-      if (x.classList.contains('drag')) continue;
+      if (!x.isConnected || x.classList.contains('out')) continue;
       const a = before.get(x);
       const b = x.getBoundingClientRect();
-      const dx = a.left - b.left;
-      const dy = a.top - b.top;
-      if (dx || dy) x.animate([{ transform: `translate(${dx}px,${dy}px)` }, { transform: 'none' }], { duration: ms(220), easing: 'cubic-bezier(.22,1,.36,1)' });
+      animateStrip(x, a.left - b.left, a.top - b.top, 180);
     }
   }
 
@@ -1106,108 +1129,193 @@
     return vertical ? ev.clientX < r.left - TEAR || ev.clientX > r.right + TEAR
       : ev.clientY < r.top - TEAR || ev.clientY > r.bottom + TEAR;
   }
-  $('#tablist').addEventListener('pointerdown', (e) => {
+  let tabGesture = false;
+  strip.addEventListener('dragstart', (e) => { if (e.target.closest('.tab')) e.preventDefault(); });
+  strip.addEventListener('pointerdown', (e) => {
     const el = e.target.closest('.tab');
-    if (!el || el.classList.contains('out')) return;
+    if (!el || el.classList.contains('out') || tabGesture) return;
     const id = +el.dataset.id;
     if (e.button === 1) { e.preventDefault(); send({ cmd: 'close_tab', id }); return; }
-    if (e.button !== 0) return;
+    if (e.button !== 0 || !e.isPrimary) return;
     const onClose = !!e.target.closest('.tx');
     const onSound = !!e.target.closest('.ta');
     const vertical = app.dataset.layout === 'side';
-    const start = vertical ? e.clientY : e.clientX;
-    const startCross = vertical ? e.clientX : e.clientY;
-    let dragging = false;
-    let torn = false;
-    let last = e;
-    try { el.setPointerCapture(e.pointerId); } catch { return; }
-    // Вкладку отпустили над другим пространством в переключателе — она уходит туда.
-    let toSpace = null;
-    const move = (ev) => {
-      last = ev;
-      const p = vertical ? ev.clientY : ev.clientX;
-      const cross = vertical ? ev.clientX : ev.clientY;
-      if (!dragging && !onClose && !onSound && (Math.abs(p - start) > 5 || Math.abs(cross - startCross) > 5)) { dragging = true; el.classList.add('drag'); }
-      if (!dragging) return;
-      toSpace = spaceUnder(ev, id);
-      if (toSpace) { torn = false; el.classList.remove('torn'); return; }
-      torn = tornOut(ev, vertical);
-      el.classList.toggle('torn', torn);
-      if (torn) return;
-      // Закреплённая переставляется только среди закреплённых, обычная — только после
-      // них. Сбоку закреплённые стоят плитками в ряд: место среди них — по обеим осям.
-      // Метки групп — тоже места: перед меткой — вне группы, сразу за ней — в группе.
-      // Спрятанные вкладки свёрнутой группы мест не занимают: свёрнутая группа — одно
-      // целое, вкладку ставят перед её меткой или после всех её вкладок.
-      const pinned = el.classList.contains('pin');
-      const others = $$(STRIP, $('#tablist')).filter((s) => s !== el);
-      const grid = vertical && pinned;
-      let before = null;
-      for (const s of others) {
-        if (s.classList.contains('pin') !== pinned) continue;
-        const r = s.getBoundingClientRect();
-        const ahead = grid ? ev.clientY < r.top || (ev.clientY < r.bottom && ev.clientX < r.left + r.width / 2)
-          : p < (vertical ? r.top + r.height / 2 : r.left + r.width / 2);
-        if (ahead) { before = s; break; }
-      }
-      if (!before && pinned) before = others.find((s) => !s.classList.contains('pin')) || null;
-      if (before !== el.nextElementSibling && before !== el) {
-        flip(() => $('#tablist').insertBefore(el, before));
-        // Переставленный узел теряет захват мыши: без него вкладку, которую сначала
-        // двигали по полосе, а потом утащили вниз, не отпустить.
-        try { el.setPointerCapture(ev.pointerId); } catch { /* кнопку уже отпустили */ }
-      }
-      if (!pinned) dragInto(slotGroup(el, ev, vertical));
-    };
-    // В какую группу встанет вкладка — видно сразу: она красится в её цвет.
+    const layout = app.dataset.layout;
+    const pinned = el.classList.contains('pin');
+    const grid = vertical && pinned;
+    const origin = el.getBoundingClientRect();
+    const grabX = e.clientX - origin.left;
+    const grabY = e.clientY - origin.top;
+    const scrollHost = vertical ? $('#tabs') : strip;
+    let scrollLimit = 0;
+    let dx = 0, dy = 0;
+    let dragging = false, torn = false, finished = false;
     let group = el.dataset.g ? +el.dataset.g : null;
+    let toSpace = null;
+    let last = e;
+    let scrollFrame = 0, scrollAt = 0;
+    // Захват остаётся у полосы: перестановка дочернего узла не должна его терять.
+    tabGesture = true;
+    try { strip.setPointerCapture(e.pointerId); } catch { /* остаются обработчики документа */ }
+
+    const baseRect = () => {
+      const r = el.getBoundingClientRect();
+      return new DOMRect(r.left - dx, r.top - dy, r.width, r.height);
+    };
+    const followPointer = (ev) => {
+      const r = baseRect();
+      dx = !vertical || grid ? ev.clientX - grabX - r.left : 0;
+      dy = vertical ? ev.clientY - grabY - r.top : 0;
+      el.style.translate = dx + 'px ' + dy + 'px';
+    };
+    const stopFollow = (snap = false) => {
+      const x = dx, y = dy;
+      el.style.removeProperty('translate');
+      dx = dy = 0;
+      el.classList.remove('drag', 'torn');
+      if (snap) animateStrip(el, x, y, 140);
+    };
     const dragInto = (gid) => {
-      stripPaint.delete(el);
       const g = gid != null ? S.groups.find((x) => x.id === gid) : null;
-      group = g ? g.id : null;
+      const next = g?.id ?? null;
+      if (group === next) return;
+      stripPaint.delete(el);
+      group = next;
       el.classList.toggle('grp', !!g);
       if (g) { el.dataset.g = g.id; el.dataset.gc = g.color; } else { delete el.dataset.g; delete el.dataset.gc; }
     };
-    // Обработчики снимаются те же, что повешены ниже (`done`): иначе каждое нажатие
-    // оставляло бы их на вкладке навсегда, и следующие щелчки повторяли бы все прежние
-    // команды — `activate_tab`, `toggle_mute`, `move_tab` со старой группой.
-    const up = (ev) => {
-      el.removeEventListener('pointermove', move);
-      el.removeEventListener('pointerup', done);
-      el.removeEventListener('pointercancel', done);
-      el.classList.toggle('torn', false);
-      spaceUnder(null);
-      if (dragging && toSpace && ev.type === 'pointerup') {
-        el.classList.toggle('drag', false);
-        send({ cmd: 'space_tab', id, space: toSpace });
-      } else if (dragging && torn && ev.type === 'pointerup') {
-        el.classList.toggle('drag', false);
-        // Точка — от угла этого окна, за его краем тоже: Rust переведёт её в экран.
-        send({ cmd: 'tear_tab', id, x: last.clientX, y: last.clientY });
-      } else if (dragging) {
-        el.classList.toggle('drag', false);
-        // Место — среди всех вкладок окна, и спрятанных в свёрнутых группах тоже.
-        const order = $$('.tab:not(.out)', $('#tablist')).map((x) => +x.dataset.id);
-        send({ cmd: 'move_tab', id, to: order.indexOf(id), group });
-        isl.sync();
-      } else if (ev.type === 'pointercancel') {
+    const update = (ev) => {
+      toSpace = spaceUnder(ev, id);
+      torn = toSpace == null && tornOut(ev, vertical);
+      el.classList.toggle('torn', torn);
+      if (torn || toSpace != null) return;
+
+      // Место вставки — по видимым вкладкам и меткам групп, без сдвига FLIP.
+      // Закреплённые не пересекают границу обычных, свёрнутые группы остаются целыми.
+      const p = vertical ? ev.clientY : ev.clientX;
+      const others = $$(STRIP, strip).filter((x) => x !== el);
+      let before = null;
+      for (const x of others) {
+        if (x.classList.contains('pin') !== pinned) continue;
+        const r = stripRect(x);
+        const ahead = grid ? ev.clientY < r.top || (ev.clientY < r.bottom && ev.clientX < r.left + r.width / 2)
+          : p < (vertical ? r.top + r.height / 2 : r.left + r.width / 2);
+        if (ahead) { before = x; break; }
+      }
+      if (!before && pinned) before = others.find((x) => !x.classList.contains('pin')) || null;
+      if (before !== el.nextElementSibling) flip(() => strip.insertBefore(el, before));
+      if (!pinned) dragInto(slotGroup(el, ev, vertical, baseRect()));
+      followPointer(ev);
+    };
+
+    // Длинная полоса прокручивается у края. Предел берём до визуального сдвига:
+    // transform/translate сам может расширять scrollWidth, но это не новые вкладки.
+    const scrollValue = () => vertical ? scrollHost.scrollTop : scrollHost.scrollLeft;
+    const scrollTick = (now) => {
+      scrollFrame = 0;
+      if (!dragging || finished || torn || toSpace != null || !scrollLimit) return;
+      const r = scrollHost.getBoundingClientRect();
+      const p = vertical ? last.clientY : last.clientX;
+      const start = vertical ? r.top : r.left;
+      const end = vertical ? r.bottom : r.right;
+      const edge = Math.min(42, (end - start) / 3);
+      if (edge <= 0 || p < start || p > end) return;
+      const strength = p < start + edge ? -(start + edge - p) / edge : p > end - edge ? (p - end + edge) / edge : 0;
+      const current = scrollValue();
+      const elapsed = scrollAt ? Math.min(now - scrollAt, 34) : 16;
+      scrollAt = now;
+      const next = Math.max(0, Math.min(scrollLimit, current + strength * .7 * elapsed));
+      if (!strength || Math.abs(next - current) < .5) return;
+      if (vertical) scrollHost.scrollTop = next;
+      else scrollHost.scrollLeft = next;
+      if (scrollValue() === current) return;
+      update(last);
+      scrollFrame = requestAnimationFrame(scrollTick);
+    };
+    const queueScroll = () => {
+      if (scrollLimit && !scrollFrame) { scrollAt = 0; scrollFrame = requestAnimationFrame(scrollTick); }
+    };
+    const scrolled = () => { if (dragging && !finished && !torn && toSpace == null) update(last); };
+    const move = (ev) => {
+      if (ev.pointerId !== e.pointerId || finished) return;
+      if (app.dataset.layout !== layout || !el.isConnected || (ev.pointerType === 'mouse' && !(ev.buttons & 1))) {
+        finish(false, ev);
         return;
-      } else if (onClose) {
-        send({ cmd: 'close_tab', id });
-      } else if (onSound) {
-        send({ cmd: 'toggle_mute', id });
+      }
+      last = ev;
+      try { if (!strip.hasPointerCapture(e.pointerId)) strip.setPointerCapture(e.pointerId); } catch {}
+      if (!dragging && !onClose && !onSound && (Math.abs(ev.clientX - e.clientX) > 5 || Math.abs(ev.clientY - e.clientY) > 5)) {
+        dragging = true;
+        stopStripMotion(el);
+        el.classList.remove('in');
+        el.classList.add('drag');
+        scrollLimit = Math.max(0, vertical ? scrollHost.scrollHeight - scrollHost.clientHeight : scrollHost.scrollWidth - scrollHost.clientWidth);
+      }
+      if (!dragging) return;
+      update(ev);
+      queueScroll();
+    };
+
+    const finish = (commit, ev) => {
+      if (finished) return;
+      finished = true;
+      tabGesture = false;
+      cancelAnimationFrame(scrollFrame);
+      document.removeEventListener('pointermove', move, true);
+      document.removeEventListener('pointerup', done, true);
+      document.removeEventListener('pointercancel', done, true);
+      document.removeEventListener('keydown', escape, true);
+      scrollHost.removeEventListener('scroll', scrolled);
+      window.removeEventListener('blur', blur);
+      try { if (strip.hasPointerCapture(e.pointerId)) strip.releasePointerCapture(e.pointerId); } catch {}
+      spaceUnder(null);
+
+      if (!commit || !el.isConnected || !S.tabs.some((t) => t.id === id)) {
+        stopFollow();
+        if (dragging || tabsLater) renderTabs();
+        return;
+      }
+      if (dragging) {
+        if (toSpace != null) {
+          stopFollow();
+          renderTabs();
+          send({ cmd: 'space_tab', id, space: toSpace });
+        } else if (torn) {
+          stopFollow();
+          renderTabs();
+          send({ cmd: 'tear_tab', id, x: ev.clientX, y: ev.clientY });
+        } else {
+          stopFollow(true);
+          const order = $$('.tab:not(.out)', strip).map((x) => +x.dataset.id);
+          send({ cmd: 'move_tab', id, to: order.indexOf(id), group });
+          isl.sync();
+        }
+        // Rust пришлёт итоговое состояние; не показываем промежуточный порядок.
       } else {
-        send({ cmd: 'activate_tab', id });
+        const cmd = onClose ? 'close_tab' : onSound ? 'toggle_mute' : 'activate_tab';
+        send({ cmd, id });
+        if (tabsLater) renderTabs();
       }
     };
     const done = (ev) => {
-      up(ev);
-      // Пока тащили, приходило новое состояние — теперь его можно показать.
-      if (tabsLater) renderTabs();
+      if (ev.pointerId !== e.pointerId || finished) return;
+      const commit = ev.type === 'pointerup';
+      if (commit && dragging && (last.clientX !== ev.clientX || last.clientY !== ev.clientY)) update(ev);
+      finish(commit, ev);
     };
-    el.addEventListener('pointermove', move);
-    el.addEventListener('pointerup', done);
-    el.addEventListener('pointercancel', done);
+    const escape = (ev) => {
+      if (ev.key !== 'Escape' || !dragging) return;
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      finish(false, last);
+    };
+    const blur = () => finish(false, last);
+    document.addEventListener('pointermove', move, true);
+    document.addEventListener('pointerup', done, true);
+    document.addEventListener('pointercancel', done, true);
+    document.addEventListener('keydown', escape, true);
+    scrollHost.addEventListener('scroll', scrolled, { passive: true });
+    window.addEventListener('blur', blur);
   });
   // Видимые места полосы: вкладки (кроме спрятанных в свёрнутых группах) и метки групп.
   const STRIP = '.tab:not(.out):not(.gx):not(.wsx), .tgrp:not(.wsx)';
@@ -1215,7 +1323,7 @@
   // сразу за меткой — в её группу (свёрнутую — нет: вкладка встанет за ней). На краю
   // группы — куда вкладка «клонится»: курсор в её половине ближе к группе — в группу,
   // в другой половине — вне неё. Так вкладку можно и вынуть из группы в конце полосы.
-  function slotGroup(el, ev, vertical) {
+  function slotGroup(el, ev, vertical, layoutRect) {
     const near = (dir) => {
       let x = el;
       do x = dir > 0 ? x.nextElementSibling : x.previousElementSibling; while (x && !x.matches(STRIP));
@@ -1228,7 +1336,7 @@
     const pg = of(prev);
     const ng = of(next);
     if (pg === ng) return pg;
-    const r = el.getBoundingClientRect();
+    const r = layoutRect;
     const lean = vertical ? ev.clientY < r.top + r.height / 2 : ev.clientX < r.left + r.width / 2;
     return lean ? pg : ng;
   }

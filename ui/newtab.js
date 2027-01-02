@@ -14,6 +14,7 @@ function createNewtab(ax) {
   const tilesEl = $('#tiles');
   const emptyEl = $('#ntEmpty');
   const undoEl = $('#ntUndo');
+  let blank = false;
   const MAX_TILES = 8;
   let shown = false;
   // Плитки, как их прислал Rust: url, title, pinned.
@@ -49,7 +50,7 @@ function createNewtab(ax) {
   });
   function focusSearch() {
     if (!shown) return;
-    if (field.hidden) ax.focusAddress();
+    if (blank || field.hidden) ax.focusAddress();
     else input.focus({ preventScroll: true });
   }
 
@@ -584,6 +585,8 @@ function createNewtab(ax) {
 
   // ---------- снаружи ----------
   function configure(a, list) {
+    blank = !incognito && a.tabStart === 'blank';
+    $('#newtab').classList.toggle('tab-blank', blank);
     if (clock.hidden !== (a.homeClock === false) || date.hidden !== (a.homeDate === false)) {
       clock.hidden = a.homeClock === false;
       date.hidden = a.homeDate === false;
@@ -591,7 +594,7 @@ function createNewtab(ax) {
     }
     if (a.homeSearch === false && document.activeElement === input) input.blur();
     field.hidden = a.homeSearch === false;
-    const hideTiles = a.homeTiles === false || incognito;
+    const hideTiles = a.homeTiles === false || incognito || blank;
     if (tilesEl.hidden !== hideTiles) {
       tilesEl.hidden = hideTiles;
       if (hideTiles) { emptyEl.hidden = true; hideUndo(); closeMenu(); closeEditor(); }

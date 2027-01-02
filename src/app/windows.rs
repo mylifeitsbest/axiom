@@ -721,6 +721,9 @@ impl App {
     /// `shutdown` сохранит его вкладки), остальные закрываются с вкладками, которые
     /// можно вернуть по Ctrl+Shift+T.
     pub(super) fn close_window(&mut self, win: WinId) -> Flow {
+        if !self.confirm_tabs(self.tabs.count(win)) {
+            return Flow::Continue;
+        }
         if self.wins.len() < 2 {
             return Flow::Exit;
         }

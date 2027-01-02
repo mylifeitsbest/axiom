@@ -16,6 +16,7 @@ mod pickers;
 mod split_view;
 mod tab_actions;
 mod tab_groups;
+mod tab_options;
 mod task_manager;
 mod translation;
 mod waking;
@@ -173,6 +174,8 @@ pub struct App {
     /// Расширение вместо страницы истории и `chrome.history` для страниц расширений.
     #[cfg(windows)]
     extension_history: extensions::history::State,
+    #[cfg(windows)]
+    extension_newtab: Option<String>,
     /// Окно, в котором живут служебный webview расширений и новые окна сайтов.
     #[cfg(windows)]
     host_win: WinId,
@@ -396,6 +399,8 @@ impl App {
             extension_popup_token: 0,
             #[cfg(windows)]
             extension_history: extensions::history::State::default(),
+            #[cfg(windows)]
+            extension_newtab: None,
             #[cfg(windows)]
             host_win: FIRST_WIN,
             context,
@@ -763,6 +768,12 @@ impl App {
             UiCmd::Navigate { input } => self.navigate(&input)?,
             UiCmd::NewTab { input } => self.new_tab(input.as_deref()),
             UiCmd::CloseTab { id } => self.close_tab(id),
+            UiCmd::RenameTab { id, title } => {
+                if let Some(tab) = self.tabs.get_mut(id).filter(|t| t.win == self.cur) {
+                    tab.alias = title.trim().chars().take(100).collect();
+                    self.push_state();
+                }
+            }
             UiCmd::ActivateTab { id } => {
                 if self.tabs.get(id).is_some() {
                     self.activate(id);
@@ -1746,7 +1757,7 @@ impl App {
         let url = input
             .and_then(omnibox::resolve_typed)
             .map(|t| self.untracked(t.into_url(self.settings.search())))
-            .unwrap_or_else(|| self.settings.home_url(self.win().private));
+            .unwrap_or_else(|| self.new_tab_url());
         let title = if url == NEWTAB {
             String::new()
         } else {
@@ -1754,12 +1765,30 @@ impl App {
         };
         let typed_data = url.starts_with("data:");
         let empty = url == NEWTAB;
-        let id = self.tabs.add(self.cur, url, title, false, None);
+        let parent = self.active();
+        let (at, group) = self.tab_position(parent);
+        let id = self
+            .tabs
+            .add_in_group(self.cur, url, title, false, at, group);
+        if let Some(tab) = self.tabs.get_mut(id) {
+            tab.opener = parent;
+        }
         if typed_data {
             omnibox::allow_typed(id);
         }
         self.ai_search_new_tab(id, input);
+        if input.is_some() && self.settings.tab_flag("tabBackground") && parent.is_some() {
+            let _ = self.wake(id);
+            self.limit_live_tabs();
+            self.session_dirty = true;
+            self.push_state();
+            return;
+        }
         self.activate(id);
+        if input.is_none() && !self.settings.tab_flag("tabFocusPage") {
+            let _ = self.win().ui.focus();
+            let _ = self.on_hotkey(Hotkey::FocusOmnibox);
+        }
         if empty && self.settings.newtab_single {
             self.close_other_empty_tabs(id);
         }
@@ -1823,7 +1852,10 @@ impl App {
         // Закрыли половину разделённого вида — вторая остаётся одна на экране.
         let side = self.tabs.partner(id);
         let shown_side = !was_active && self.tabs.is_shown(id);
-        let prefer = prefer.or(own.and_then(|t| t.opener)).or(side);
+        let prefer = prefer
+            .or(own.and_then(|t| t.opener))
+            .or(side)
+            .or_else(|| was_active.then(|| self.after_close(id, index)).flatten());
         if was_active && own.is_some_and(|t| t.is_settings()) {
             self.leave_settings();
         }
@@ -1832,7 +1864,9 @@ impl App {
         self.ai_tab_closed(closed.as_ref().and_then(|t| t.ai_query.as_deref()));
         drop(closed);
         self.session_dirty = true;
-        if self.tabs.count(win) == 0 {
+        if self.tabs.count(win) == 0 && self.settings.tab_flag("tabKeepWindow") {
+            self.new_tab(None);
+        } else if self.tabs.count(win) == 0 {
             // Как в Chrome: последняя вкладка закрывает окно. Последнее окно закрывается
             // тем же путём, что и по кнопке ×: `shutdown` сохранит пустую сессию
             // (следующий запуск начнётся с новой вкладки) и список загрузок.
@@ -1964,6 +1998,7 @@ impl App {
     }
 
     fn on_title(&mut self, id: TabId, title: String) {
+        let visible = self.tabs.is_shown(id);
         // Вкладка без webview: событие от уже выгруженной или припаркованной страницы.
         let Some(tab) = self.tabs.get_mut(id).filter(|t| t.webview.is_some()) else {
             return;
@@ -1977,7 +2012,9 @@ impl App {
         {
             tab.url = crate::tabs::tools::keep_source(&tab.url, url);
         }
-        if !title.trim().is_empty() {
+        // Фоновая уже загруженная страница может сбросить title при потере
+        // видимости. Сохраняем название, которое человек видел перед сном.
+        if !title.trim().is_empty() && (visible || tab.loading || tab.title.is_empty()) {
             tab.title = title;
             if !tab.private {
                 self.history.retitle(&tab.url, &tab.title);
@@ -3436,7 +3473,11 @@ impl App {
                 .in_window(win.id)
                 .map(|t| TabView {
                     id: t.id,
-                    title: &t.title,
+                    title: if t.alias.is_empty() {
+                        &t.title
+                    } else {
+                        &t.alias
+                    },
                     url: &t.url,
                     loading: t.loading,
                     sleeping: t.is_sleeping(),

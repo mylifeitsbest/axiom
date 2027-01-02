@@ -132,6 +132,7 @@ function createPanels(ax) {
     { id: 'helper', icon: 'chat', title: 'Помощник', desc: 'Скажите своими словами — открою сайт, разберусь с вкладками, найду и поменяю настройку.' },
     { id: 'look', icon: 'palette', title: 'Внешний вид', desc: 'Тема, цвета и шрифт. Всё меняется сразу.' },
     { id: 'home', icon: 'home', title: 'Главная', desc: 'Что открывается в новой вкладке или окне.' },
+    { id: 'tabs', icon: 'layout', title: 'Вкладки', desc: 'Открытие, расположение и закрытие вкладок.' },
     { id: 'layout', icon: 'layout', title: 'Раскладка', desc: 'Где живут вкладки и сколько воздуха вокруг.' },
     { id: 'search', icon: 'sparkles', title: 'Поиск и ИИ', desc: 'Поисковая система и Google AI Mode.' },
     { id: 'translate', icon: 'translate', title: 'Перевод', desc: 'Страницы на других языках — в пару кликов.' },
@@ -239,7 +240,44 @@ function createPanels(ax) {
 
   // ---------- лист настроек ----------
   function build() {
+    const choices = (key, options) => Object.entries(options).map(([v, label]) =>
+      `<label><input type="radio" name="${key}" data-key="${key}" value="${v}">${label}</label>`).join('');
+    const check = (key, text) => `<label><input type="checkbox" data-key="${key}">${text}</label>`;
     const S = {
+      tabs: `<div class="tab-options">
+        <div class="srow tab-block">
+          <b>Новая вкладка</b>
+          ${choices('tabStart',{speed:'Экспресс-панель',home:'Домашняя страница',blank:'Пустая страница',custom:'Указанная страница'})}
+          <div class="tab-url" data-show="tabStart=custom"><input type="text" id="tabUrl" maxlength="2048" placeholder="https://example.com" aria-label="Адрес новой вкладки"><button class="btn" data-act="tab-url">Сохранить</button></div>
+          <button class="lnk" data-show="tabStart=home" data-sec="home">Настроить домашнюю страницу</button>
+          ${check('tabExtension','Управляется расширением')}
+          <small data-show="tabExtension=true">Если расширение заменяет новую вкладку, его страница откроется первой.</small>
+        </div>
+        <div class="srow tab-block">
+          <b>Положение новой вкладки</b>
+          ${choices('tabPlace',{related:'После связанных',active:'После активной',end:'После всех',group:'Группировать со связанной'})}
+          ${check('tabBackground','Открывать ссылки в новых вкладках в фоне')}
+        </div>
+        <div class="srow tab-block">
+          <b>Положение дубля вкладки</b>
+          ${choices('tabDuplicate',{active:'После активной',end:'После всех'})}
+        </div>
+        <div class="srow tab-block">
+          <b>При закрытии активировать</b>
+          ${check('tabRelated','Всегда связанную вкладку')}
+          ${choices('tabAfter',{recent:'В порядке использования',left:'Вкладку слева',right:'Вкладку справа'})}
+        </div>
+        <div class="srow tab-block tab-manage">
+          <b>Управление вкладками</b>
+          ${check('tabCloseButton','Показывать кнопку закрытия')}
+          ${check('tabKeepWindow','Не закрывать окно при закрытии последней вкладки')}
+          <div class="tab-limit"><label><input type="checkbox" data-key="tabConfirm">Подтверждать закрытие</label>
+            <input type="number" min="2" max="999" required data-key="tabLimit" aria-label="Количество вкладок для подтверждения"> и более вкладок</div>
+          ${check('tabFocusPage','Фокус на содержимом новой вкладки')}
+          ${check('tabRename','Переименовывать двойным щелчком')}
+          <label><input type="checkbox" data-bkey="newtab_single">Оставлять только одну пустую вкладку</label>
+        </div>
+      </div>`,
       look: `
         ${preview()}
         <h4>Темы</h4><div class="presets">${presetCards(false)}</div>
@@ -300,6 +338,7 @@ function createPanels(ax) {
       layout: `
         <div class="lcards">${layoutCards()}</div>
         <div data-show="layout!=side"><h4>Панель</h4><div class="card">
+          ${row('Адресная строка', 'Положение на горизонтальной панели', '<span class="seg" data-key="addressPosition"><button data-v="left">Слева</button><button data-v="center">По центру</button></span>')}
           <div class="srow bpos-row" data-kw="панель снизу внизу сверху вверху перенести переместить перетащить">
             <span class="sl"><b>Где панель</b><small>Вкладки и адресная строка — у верхнего или нижнего края окна. Потяните панель на макете или выберите здесь.</small>
               <span class="seg" data-key="barPos"><button data-v="top">Сверху</button><button data-v="bottom">Снизу</button></span></span>
@@ -640,6 +679,7 @@ function createPanels(ax) {
         b.classList.toggle('on', on);
         b.setAttribute('aria-pressed', String(on));
       });
+      else if (el.type === 'radio') el.checked = el.value === v;
       else if (el.type === 'checkbox') el.checked = !!v;
       else if (document.activeElement !== el) el.value = v ?? '';
     });
@@ -675,6 +715,8 @@ function createPanels(ax) {
     }
     syncSleepSites(box);
     const home = $('#homeUrl', box);
+    const tabUrl = $('#tabUrl', box);
+    if (tabUrl && document.activeElement !== tabUrl) tabUrl.value = A.tabUrl || '';
     if (home && document.activeElement !== home && !home.classList.contains('bad')) home.value = B.home_page || '';
     const clearHome = $('[data-act=home-clear]', box);
     if (clearHome) clearHome.hidden = !B.home_page;
@@ -1075,6 +1117,15 @@ function createPanels(ax) {
       }
     }
     input.classList.remove('bad');
+    if (input.id === 'tabUrl') {
+      if (!url) { ax.toast('Укажите адрес новой вкладки'); return; }
+      input.value = url;
+      ax.A.tabUrl = url;
+      ax.saveSettings(true);
+      ax.toast('Адрес новой вкладки сохранён');
+      return;
+    }
+    if (url && ax.A.tabStart === 'speed') ax.A.tabStart = 'home';
     input.value = ax.B.home_page = url;
     input.blur();
     ax.saveSettings(true);
@@ -1136,6 +1187,7 @@ function createPanels(ax) {
     }
     if (el.id === 'setFind') { filter(el.value); return; }
     if (['seCustomIn', 'uaCustomIn', 'refCustomIn', 'nsIn', 'homeUrl'].includes(el.id)) { el.classList.remove('bad'); return; }
+    if (el.dataset.key === 'tabLimit' && !el.validity.valid) return;
     if (el.dataset.key && (el.type === 'color' || el.type === 'range')) applyLive(el);
     else if (el.dataset.key) ax.setA(el.dataset.key, readVal(el));
     else if (el.dataset.bkey) {
@@ -1178,6 +1230,7 @@ function createPanels(ax) {
     switch (b.dataset.act) {
       case 'close': close(); break;
       case 'search-custom': applyCustomSearch(); break;
+      case 'tab-url': applyHome($('#tabUrl', sheet)); break;
       case 'home-apply':
       case 'home-clear': applyHome(b.closest('.home-url').querySelector('input'), b.dataset.act === 'home-clear'); break;
       case 'ua-custom': applyCustomAgent(); break;
@@ -1209,7 +1262,7 @@ function createPanels(ax) {
         break;
       case 'px-apply': applyProxy(); break;
       // Своя картинка фона остаётся у владельца: в тексте темы её нет. Как и щит WARP.
-      case 'copy': ax.copyText(JSON.stringify({ ...ax.A, bgImage: undefined, netBtnKept: undefined }, null, 2)); ax.toast('Тема скопирована'); break;
+      case 'copy': ax.copyText(JSON.stringify({ ...ax.A, bgImage: undefined, netBtnKept: undefined, tabUrl: undefined, tabStart: undefined, tabExtension: undefined }, null, 2)); ax.toast('Тема скопирована'); break;
       case 'import-toggle': { const box = $('.import-box', sheet); box.hidden = !box.hidden; break; }
       case 'import-apply': importTheme(); break;
       case 'reset':
@@ -1673,7 +1726,7 @@ function createPanels(ax) {
     bindBugFiles();
     sheet.addEventListener('keydown', (e) => {
       if (e.target.id === 'seCustomIn' && e.key === 'Enter') applyCustomSearch();
-      if (e.target.id === 'homeUrl' && e.key === 'Enter' && !e.isComposing) applyHome(e.target);
+      if (['homeUrl','tabUrl'].includes(e.target.id) && e.key === 'Enter' && !e.isComposing) applyHome(e.target);
       // Enter в «Найти настройку» — тот же вопрос помощнику.
       if (e.target.id === 'setFind' && e.key === 'Enter' && e.target.value.trim()) {
         const q = e.target.value;

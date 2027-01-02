@@ -70,7 +70,10 @@
   }
   const DEFAULTS = {
     preset: 'graphite', mode: 'dark', hue: 265, tint: 0.012, oled: false, accent: '#8b9cff',
-    layout: 'one', barPos: 'top', radius: 10, gap: 6, font: 'system', customFont: '', fontSize: 12.5, speed: 1,
+    tabStart: 'speed', tabUrl: '', tabExtension: false, tabPlace: 'related', tabDuplicate: 'active',
+    tabBackground: false, tabRelated: true, tabAfter: 'recent', tabCloseButton: true,
+    tabKeepWindow: true, tabConfirm: false, tabLimit: '10', tabFocusPage: false, tabRename: false,
+    layout: 'one', barPos: 'top', addressPosition: 'center', radius: 10, gap: 6, font: 'system', customFont: '', fontSize: 12.5, speed: 1,
     showNav: true, showAiBtn: true, showNetBtn: true, bookmarksBar: true, fullUrl: false, customCss: '', aiWidth: 400, island: true, islandVideo: true, islandPip: true, islandCollapsed: false, islandSide: 'panel', islandCenter: false,
     // Фон окна: как в теме, свой цвет, градиент или своя картинка (bgImage — метка
     // версии файла wallpaper.jpg в профиле, 0 — картинки нет).
@@ -421,9 +424,10 @@
   function place() {
     const l = A.layout;
     app.dataset.layout = l;
+    app.dataset.addressPosition = A.addressPosition === 'left' ? 'left' : 'center';
     app.dataset.bar = A.barPos === 'bottom' ? 'bottom' : 'top';
     placeSide();
-    const order = orderOf(A.barOrder, BAR_PARTS);
+    const order = A.addressPosition === 'left' && l !== 'side' ? ['nav', 'omni', 'tabs', 'acts'] : orderOf(A.barOrder, BAR_PARTS);
     const acts = orderOf(A.actsOrder, ACT_PARTS);
     const key = `${l}|${order}|${acts}`;
     if (key === placed) { bf.fit(); queueLayout(); return; }
@@ -833,7 +837,7 @@
   function mergeAppearance(obj) {
     const next = { ...A };
     // Своя картинка фона — файл в профиле владельца темы: метку его версии не берём.
-    for (const k of Object.keys(DEFAULTS)) if (k !== 'bgImage' && k in obj && typeof obj[k] === typeof DEFAULTS[k]) next[k] = obj[k];
+    for (const k of Object.keys(DEFAULTS)) if (!['bgImage','tabUrl','tabStart','tabExtension'].includes(k) && k in obj && typeof obj[k] === typeof DEFAULTS[k]) next[k] = obj[k];
     A = next;
     A.preset = 'custom';
     applyAppearance();
@@ -1161,6 +1165,14 @@
     return vertical ? ev.clientX < r.left - TEAR || ev.clientX > r.right + TEAR
       : ev.clientY < r.top - TEAR || ev.clientY > r.bottom + TEAR;
   }
+  $('#tablist').addEventListener('dblclick', e => {
+    const el = e.target.closest('.tab');
+    if (!A.tabRename || !el || e.target.closest('button')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const title = prompt('Название вкладки до её закрытия. Оставьте пустым для названия сайта', el.querySelector('.tt').textContent);
+    if (title !== null) send({cmd:'rename_tab', id:+el.dataset.id, title:title.slice(0,100)});
+  });
   $('#tablist').addEventListener('pointerdown', (e) => {
     const el = e.target.closest('.tab');
     if (!el || el.classList.contains('out')) return;
@@ -1547,7 +1559,11 @@
     dp.render(ds, t?.id);
     if (S.active !== prevActive) {
       prevActive = S.active;
-      if (own && mode === 'url' && !overlayReasons.has('onb')) requestAnimationFrame(() => newtab.focus());
+      if (own && mode === 'url' && !overlayReasons.has('onb')) requestAnimationFrame(() => {
+        if (activeTab()?.url !== NEWTAB) return;
+        if (A.tabFocusPage && A.tabStart !== 'blank') newtab.focus();
+        else { revealSide(); inp.focus(); inp.select(); }
+      });
       // Активной стала страница рядом с новой вкладкой: поле новой вкладки не держит
       // клавиатуру, иначе набранное ушло бы странице.
       else if (!own && $('#newtab').contains(document.activeElement)) document.activeElement.blur();
@@ -2552,6 +2568,7 @@
       A = { ...DEFAULTS, ...(isObj(s.appearance) ? s.appearance : {}) };
       B = { double_search: s.double_search !== false, proxy_mode: s.proxy_mode === 'custom' ? 'custom' : 'warp', proxy_custom: s.proxy_custom || '', proxy_bypass: sitesIn(s.proxy_bypass), warp_ipv6: !!s.warp_ipv6, ai_new_chat: s.ai_new_chat !== false, ai_google_header: !!s.ai_google_header, newtab_frequent: s.newtab_frequent !== false, newtab_single: s.newtab_single !== false, restore_tabs: s.restore_tabs !== false, start_maximized: !!s.start_maximized, download_dir: typeof s.download_dir === 'string' ? s.download_dir : '', sleep_minutes: s.sleep_minutes ?? 5, live_tabs: s.live_tabs ?? 3, no_sleep_sites: sitesIn(s.no_sleep_sites), onboarded: !!s.onboarded, force_dark: !!s.force_dark, check_updates: s.check_updates !== false, strip_tracking: s.strip_tracking !== false, crash_reports: s.crash_reports !== false, usage_stats: s.usage_stats !== false, adblock: s.adblock !== false, adblock_updates: s.adblock_updates !== false, search_suggest: s.search_suggest !== false, helper_ai: s.helper_ai !== false, beta: typeof s.beta === 'boolean' ? s.beta : null, gpu: s.gpu || 'auto', ui_cpu: !!s.ui_cpu, search_engine: s.search_engine || 'duckduckgo', search_custom: s.search_custom || '', user_agent: s.user_agent || 'default', user_agent_custom: s.user_agent_custom || '', referer: s.referer || 'default', referer_custom: s.referer_custom || '' };
       B.home_page = typeof s.home_page === 'string' ? s.home_page : '';
+      if (!s.appearance?.tabStart && B.home_page) A.tabStart = 'home';
       pw.setEnabled(s.password_manager !== false);
       tr.onSettings(s.translate);
       applyAppearance();

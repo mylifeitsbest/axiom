@@ -281,6 +281,7 @@ input,textarea,select{font:inherit;color:inherit}
 .omni.focus{flex-basis:clamp(300px,44vw,640px);flex-basis:clamp(300px,round(44vw,1px),640px);box-shadow:0 0 0 1.5px color-mix(in oklab,var(--acc) 70%,transparent)}
 .omni.nf{box-shadow:0 0 0 1.5px #e5484d}
 [data-layout=two] .omni{flex:1 1 auto;max-width:820px;margin:0 auto}
+[data-layout=two][data-address-position=left] .omni{flex:0 1 820px;margin-left:0;margin-right:auto}
 [data-layout=side] .omni{flex:none}
 /* Узкое окно, вкладки в одну строку с адресной: её ширину ограничивает ui/barfit.js —
    чтобы вкладкам осталось их минимальное место, а кнопкам окна — своё. */
@@ -735,6 +736,21 @@ kbd{display:inline-grid;place-items:center;min-width:24px;height:22px;padding:0 
 .sscroll{flex:1;overflow:auto;padding:8px 32px 32px}
 .sscroll::-webkit-scrollbar{width:10px}
 .sscroll::-webkit-scrollbar-thumb{background:var(--s3);border-radius:5px;border:3px solid var(--s1)}
+.newtab.tab-blank>*{display:none!important}
+.app.no-tab-close .tab .tx{display:none!important}
+.tab-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,245px),1fr));gap:16px 24px;padding:18px;border-radius:var(--r);background:var(--s1);color-scheme:dark}
+[data-mode=light] .tab-options{color-scheme:light}
+.tab-options .tab-block{display:flex;flex-direction:column;align-items:flex-start;justify-content:flex-start;gap:8px;min-width:0;padding:0 0 16px;border:0}
+.tab-options .tab-block>b{font-weight:600;margin-bottom:3px}
+.tab-options label,.tab-limit,.tab-url{display:flex;align-items:center;gap:8px;line-height:1.45}
+.tab-options label{cursor:pointer;color:var(--t2)}
+.tab-options label:hover,.tab-options label:has(:checked){color:var(--t1)}
+.tab-options input:is([type=radio],[type=checkbox]){appearance:auto;accent-color:var(--acc);width:15px;height:15px;flex:none;margin:0;cursor:pointer}
+.tab-options .tab-manage{grid-column:1/-1;border-top:1px solid var(--line);padding-top:16px}
+.tab-options small{color:var(--t3);line-height:1.45}
+.tab-limit{flex-wrap:wrap;color:var(--t2)}
+.tab-limit input{width:64px;background:var(--bg);color:var(--t1);border:1px solid var(--line);padding:4px 6px;border-radius:7px}
+.tab-url{width:100%}.tab-url input{min-width:0;flex:1}
 .ssec{max-width:760px}
 .ssec.in{animation:rise var(--d3) var(--e) both}
 .ssec-t{display:none;margin:22px 0 4px;font-size:15px;font-weight:600}
@@ -1719,3 +1735,10 @@ button.trp-row .i{width:15px;height:15px;color:var(--t2)}
 .tablist .tab.svl:not(.on),.tablist .tab.svr:not(.on){background:color-mix(in oklab,var(--s1) 40%,transparent)}
 [data-layout=side] .tablist .tab.svl{border-radius:calc(var(--r)*.8) calc(var(--r)*.8) 0 0;box-shadow:inset 1px 0 var(--sv-ring),inset -1px 0 var(--sv-ring),inset 0 1px var(--sv-ring)}
 [data-layout=side] .tablist .tab.svr{margin-left:0;margin-top:-2px;border-radius:0 0 calc(var(--r)*.8) calc(var(--r)*.8);box-shadow:inset 1px 0 var(--sv-ring),inset -1px 0 var(--sv-ring),inset 0 -1px var(--sv-ring),inset 0 1px color-mix(in oklab,var(--acc) 25%,transparent)}
+
+/* Верхняя полоса до края экрана принадлежит вкладке. Прокрутка ограничивает
+   область рамкой tablist, а в обычном окне поверх неё остаётся рамка ресайза. */
+.app[data-bar=top] #row1 .tab:not(.out){overflow:visible}
+.app[data-bar=top] #row1 .tab:not(.out)>.favslot::before{
+  content:"";position:absolute;inset:-12px 0 auto;height:15px;
+}

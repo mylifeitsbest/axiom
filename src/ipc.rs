@@ -266,6 +266,10 @@ pub enum ImageAction {
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum UiCmd {
     Ready,
+    RenameTab {
+        id: u64,
+        title: String,
+    },
     Layout {
         content: Rect,
         ai: Option<Rect>,
@@ -981,6 +985,7 @@ fn validate(cmd: &UiCmd) -> Result<(), IpcError> {
             }
         }
         UiCmd::Navigate { input } => short(input, MAX_INPUT, "input")?,
+        UiCmd::RenameTab { title, .. } => short(title, 1024, "title")?,
         UiCmd::NewTab { input: Some(input) } => short(input, MAX_INPUT, "input")?,
         UiCmd::Ai { query: Some(q), .. } | UiCmd::AiAsk { query: q } => {
             short(q, MAX_INPUT, "query")?

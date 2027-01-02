@@ -130,8 +130,10 @@ function createPanels(ax) {
 
   const SECTIONS = [
     { id: 'helper', icon: 'chat', title: 'Помощник', desc: 'Скажите своими словами — открою сайт, разберусь с вкладками, найду и поменяю настройку.' },
+    { id: 'profiles', icon: 'layers', title: 'Профили', desc: 'Разные аккаунты, история, закладки и настройки. Каждый профиль открывается в своём окне.' },
     { id: 'look', icon: 'palette', title: 'Внешний вид', desc: 'Тема, цвета и шрифт. Всё меняется сразу.' },
     { id: 'home', icon: 'home', title: 'Главная', desc: 'Что открывается в новой вкладке или окне.' },
+    { id: 'tabs', icon: 'layout', title: 'Вкладки', desc: 'Открытие, расположение и закрытие вкладок.' },
     { id: 'layout', icon: 'layout', title: 'Раскладка', desc: 'Где живут вкладки и сколько воздуха вокруг.' },
     { id: 'search', icon: 'sparkles', title: 'Поиск и ИИ', desc: 'Поисковая система и Google AI Mode.' },
     { id: 'translate', icon: 'translate', title: 'Перевод', desc: 'Страницы на других языках — в пару кликов.' },
@@ -239,12 +241,68 @@ function createPanels(ax) {
 
   // ---------- лист настроек ----------
   function build() {
+    const choices = (key, options) => Object.entries(options).map(([v, label]) =>
+      `<label><input type="radio" name="${key}" data-key="${key}" value="${v}">${label}</label>`).join('');
+    const check = (key, text) => `<label><input type="checkbox" data-key="${key}">${text}</label>`;
     const S = {
+      tabs: `<div class="tab-options">
+        <div class="srow tab-block">
+          <b>Новая вкладка</b>
+          ${choices('tabStart',{speed:'Экспресс-панель',home:'Домашняя страница',blank:'Пустая страница',custom:'Указанная страница'})}
+          <div class="tab-url" data-show="tabStart=custom"><input type="text" id="tabUrl" maxlength="2048" placeholder="https://example.com" aria-label="Адрес новой вкладки"><button class="btn" data-act="tab-url">Сохранить</button></div>
+          <button class="lnk" data-show="tabStart=home" data-sec="home">Настроить домашнюю страницу</button>
+          ${check('tabExtension','Управляется расширением')}
+          <small data-show="tabExtension=true">Если расширение заменяет новую вкладку, его страница откроется первой.</small>
+        </div>
+        <div class="srow tab-block">
+          <b>Положение новой вкладки</b>
+          ${choices('tabPlace',{related:'После связанных',active:'После активной',end:'После всех',group:'Группировать со связанной'})}
+          ${check('tabBackground','Открывать ссылки в новых вкладках в фоне')}
+        </div>
+        <div class="srow tab-block">
+          <b>Положение дубля вкладки</b>
+          ${choices('tabDuplicate',{active:'После активной',end:'После всех'})}
+        </div>
+        <div class="srow tab-block">
+          <b>При закрытии активировать</b>
+          ${check('tabRelated','Всегда связанную вкладку')}
+          ${choices('tabAfter',{recent:'В порядке использования',left:'Вкладку слева',right:'Вкладку справа'})}
+        </div>
+        <div class="srow tab-block tab-manage">
+          <b>Управление вкладками</b>
+          ${check('tabCloseButton','Показывать кнопку закрытия')}
+          ${check('tabKeepWindow','Не закрывать окно при закрытии последней вкладки')}
+          <div class="tab-limit"><label><input type="checkbox" data-key="tabConfirm">Подтверждать закрытие</label>
+            <input type="number" min="2" max="999" required data-key="tabLimit" aria-label="Количество вкладок для подтверждения"> и более вкладок</div>
+          ${check('tabFocusPage','Фокус на содержимом новой вкладки')}
+          ${check('tabRename','Переименовывать двойным щелчком')}
+          <label><input type="checkbox" data-bkey="newtab_single">Оставлять только одну пустую вкладку</label>
+        </div>
+      </div>`,
+      profiles: `
+        <h4>Текущий профиль</h4>
+        <div class="card pad"><strong id="activeProfile">Загрузка…</strong></div>
+        <h4>Переключиться</h4>
+        <div class="card pad">
+          <div class="btns"><select style="flex:1;min-width:0;color:inherit;background:var(--s3);padding:8px;border-radius:8px" id="profileList" aria-label="Выберите профиль"></select>
+          <button class="btn primary" data-act="profile-open" id="profileOpen" disabled>Открыть</button>
+          <button class="btn" data-act="profile-refresh">Обновить</button></div>
+        </div>
+        <h4>Новый профиль</h4>
+        <div class="card pad">
+          <input type="text" maxlength="40" id="profileName" placeholder="Например, Работа" aria-label="Название профиля">
+          <div class="btns"><button class="btn primary" data-act="profile-create">Создать и открыть</button></div>
+        </div>`,
       look: `
         ${preview()}
         <h4>Темы</h4><div class="presets">${presetCards(false)}</div>
         <div class="card">
-          ${ax.betaBuild ? row('Жидкое стекло', 'Эксперимент в бете. Полупрозрачные вкладки, блики и мягкое размытие в поиске. На слабых устройствах может снизить плавность.', toggle('data-key', 'liquidGlass'), 'data-kw="liquid glass стекло прозрачность бета эксперимент"') : ''}
+          ${row('Жидкое стекло', 'Полупрозрачные вкладки, блики и размытие в поиске.', toggle('data-key', 'liquidGlass'))}
+          ${navigator.userAgent.includes('Windows') ? row('Матовое стекло', 'В Windows 11 размывает фон за панелями. Сайты и меню остаются непрозрачными.', toggle('data-key', 'frosted')) : ''}
+          ${navigator.userAgent.includes('Windows') ? row('Фон панелей', 'Меньше значение — лучше виден фон за вкладками.', range('min="35" max="100" step="1" data-key="panelDensity" aria-label="Фон панелей"') + '<output data-out="panelDensity"></output>', 'data-show="frosted=true"') : ''}
+          ${navigator.userAgent.includes('Windows') ? row('Активная вкладка', 'Плотность подложки под названием вкладки.', range('min="50" max="100" step="1" data-key="tabDensity" aria-label="Активная вкладка"') + '<output data-out="tabDensity"></output>', 'data-show="frosted=true"') : ''}
+          ${navigator.userAgent.includes('Windows') ? row('Адресная строка', 'При вводе адреса фон становится сплошным.', range('min="55" max="100" step="1" data-key="addressDensity" aria-label="Адресная строка"') + '<output data-out="addressDensity"></output>', 'data-show="frosted=true"') : ''}
+          ${navigator.userAgent.includes('Windows') ? row('Непрозрачность всего окна', 'Включая текст и сайты. При 100% окно непрозрачное.', range('min="45" max="100" step="1" data-key="windowOpacity" aria-label="Непрозрачность всего окна"') + '<output data-out="windowOpacity"></output>', 'data-show="frosted=false"') : ''}
           <div class="srow col" data-kw="иконка логотип приложение панель задач окно значок axiom">
             <span class="sl"><b>Значок Axiom</b><small>Для окон и новых вкладок. Значок ярлыка на рабочем столе останется прежним.</small></span>
             <div class="seg ax-icons" data-key="windowIcon" role="group" aria-label="Значок Axiom">
@@ -270,8 +328,8 @@ function createPanels(ax) {
           ${row('Фон на новой вкладке', 'Вместо свечения — сам фон, чёткий', toggle('data-key', 'bgNewtab'), 'data-show="bgKind!=theme"')}
         </div>
         <div data-show="bgKind!=theme"><h4>Стекло</h4><div class="card">
-          ${row('Прозрачность панелей', '0 — панели цвета темы, фон виден только на новой вкладке', range('min="0" max="1" step="0.05" data-key="glass"'), 'data-kw="прозрачность стекло glass акрил mica панели"')}
-          ${row('Размытие под панелями', '0 — фон под вкладками чёткий', range('min="0" max="40" step="1" data-key="glassBlur"'), 'data-kw="размытие блюр blur стекло матовое"')}
+          ${row('Видимость обоев', 'Для своего цвета, градиента или изображения под панелями', range('min="0" max="1" step="0.05" data-key="glass"'), 'data-kw="прозрачность стекло glass акрил mica панели"')}
+          ${row('Размытие обоев', 'Для изображения и градиента под вкладками', range('min="0" max="40" step="1" data-key="glassBlur"'), 'data-kw="размытие блюр blur стекло матовое"')}
         </div></div>
         <h4>Объём</h4><div class="card">
           ${row('Объём', '0 — плоско, как было. Дальше — тени, блик и обводка у вкладки, адресной строки и страницы', range('min="0" max="1" step="0.05" data-key="depth"'), 'data-kw="объём тени глубина 3d выпуклый shadow тень"')}
@@ -300,6 +358,7 @@ function createPanels(ax) {
       layout: `
         <div class="lcards">${layoutCards()}</div>
         <div data-show="layout!=side"><h4>Панель</h4><div class="card">
+          ${row('Адресная строка', 'Положение на горизонтальной панели', '<span class="seg" data-key="addressPosition"><button data-v="left">Слева</button><button data-v="center">По центру</button></span>')}
           <div class="srow bpos-row" data-kw="панель снизу внизу сверху вверху перенести переместить перетащить">
             <span class="sl"><b>Где панель</b><small>Вкладки и адресная строка — у верхнего или нижнего края окна. Потяните панель на макете или выберите здесь.</small>
               <span class="seg" data-key="barPos"><button data-v="top">Сверху</button><button data-v="bottom">Снизу</button></span></span>
@@ -525,6 +584,7 @@ function createPanels(ax) {
     sheet.classList.remove('searching');
     $('#nothing').hidden = true;
     $('#sscroll').scrollTop = 0;
+    if (s.id === 'profiles') ax.send({cmd:'list_profiles'});
     if (s.id === 'extensions') syncExtensions(true);
     if (s.id === 'proxy') syncProxy(sheet);
     if (s.id === 'helper') helper.opened();
@@ -640,6 +700,7 @@ function createPanels(ax) {
         b.classList.toggle('on', on);
         b.setAttribute('aria-pressed', String(on));
       });
+      else if (el.type === 'radio') el.checked = el.value === v;
       else if (el.type === 'checkbox') el.checked = !!v;
       else if (document.activeElement !== el) el.value = v ?? '';
     });
@@ -651,7 +712,7 @@ function createPanels(ax) {
     $$('input[type=range]', box).forEach(syncRange);
     $$('[data-out]', box).forEach((el) => {
       const k = el.dataset.out;
-      el.textContent = k === 'speed' ? (ax.speed() ? `×${ax.speed()}` : 'выкл') : k === 'fontSize' ? `${A[k]}px` : String(A[k]);
+      el.textContent = ['windowOpacity','panelDensity','tabDensity','addressDensity'].includes(k) ? A[k] + '%' : k === 'speed' ? (ax.speed() ? `×${ax.speed()}` : 'выкл') : k === 'fontSize' ? `${A[k]}px` : String(A[k]);
     });
     syncProxy(box);
     $$('[data-preset]', box).forEach((b) => b.classList.toggle('on', b.dataset.preset === A.preset));
@@ -675,6 +736,8 @@ function createPanels(ax) {
     }
     syncSleepSites(box);
     const home = $('#homeUrl', box);
+    const tabUrl = $('#tabUrl', box);
+    if (tabUrl && document.activeElement !== tabUrl) tabUrl.value = A.tabUrl || '';
     if (home && document.activeElement !== home && !home.classList.contains('bad')) home.value = B.home_page || '';
     const clearHome = $('[data-act=home-clear]', box);
     if (clearHome) clearHome.hidden = !B.home_page;
@@ -1075,6 +1138,15 @@ function createPanels(ax) {
       }
     }
     input.classList.remove('bad');
+    if (input.id === 'tabUrl') {
+      if (!url) { ax.toast('Укажите адрес новой вкладки'); return; }
+      input.value = url;
+      ax.A.tabUrl = url;
+      ax.saveSettings(true);
+      ax.toast('Адрес новой вкладки сохранён');
+      return;
+    }
+    if (url && ax.A.tabStart === 'speed') ax.A.tabStart = 'home';
     input.value = ax.B.home_page = url;
     input.blur();
     ax.saveSettings(true);
@@ -1136,6 +1208,7 @@ function createPanels(ax) {
     }
     if (el.id === 'setFind') { filter(el.value); return; }
     if (['seCustomIn', 'uaCustomIn', 'refCustomIn', 'nsIn', 'homeUrl'].includes(el.id)) { el.classList.remove('bad'); return; }
+    if (el.dataset.key === 'tabLimit' && !el.validity.valid) return;
     if (el.dataset.key && (el.type === 'color' || el.type === 'range')) applyLive(el);
     else if (el.dataset.key) ax.setA(el.dataset.key, readVal(el));
     else if (el.dataset.bkey) {
@@ -1176,8 +1249,19 @@ function createPanels(ax) {
     if (b.dataset.pxbRm) { removeBypassSite(b.dataset.pxbRm); return; }
     if (b.dataset.px) { pickProxy(b.dataset.px); return; }
     switch (b.dataset.act) {
+      case 'profile-refresh': ax.send({cmd:'list_profiles'}); break;
+      case 'profile-open':
+      case 'profile-create': {
+        const create = b.dataset.act === 'profile-create';
+        const field = $(create ? '#profileName' : '#profileList', sheet);
+        const name = field.value.trim();
+        if (!name) { field.focus(); return; }
+        ax.send({cmd:'open_profile', name, create});
+        break;
+      }
       case 'close': close(); break;
       case 'search-custom': applyCustomSearch(); break;
+      case 'tab-url': applyHome($('#tabUrl', sheet)); break;
       case 'home-apply':
       case 'home-clear': applyHome(b.closest('.home-url').querySelector('input'), b.dataset.act === 'home-clear'); break;
       case 'ua-custom': applyCustomAgent(); break;
@@ -1209,7 +1293,7 @@ function createPanels(ax) {
         break;
       case 'px-apply': applyProxy(); break;
       // Своя картинка фона остаётся у владельца: в тексте темы её нет. Как и щит WARP.
-      case 'copy': ax.copyText(JSON.stringify({ ...ax.A, bgImage: undefined, netBtnKept: undefined }, null, 2)); ax.toast('Тема скопирована'); break;
+      case 'copy': ax.copyText(JSON.stringify({ ...ax.A, bgImage: undefined, netBtnKept: undefined, tabUrl: undefined, tabStart: undefined, tabExtension: undefined }, null, 2)); ax.toast('Тема скопирована'); break;
       case 'import-toggle': { const box = $('.import-box', sheet); box.hidden = !box.hidden; break; }
       case 'import-apply': importTheme(); break;
       case 'reset':
@@ -1673,7 +1757,7 @@ function createPanels(ax) {
     bindBugFiles();
     sheet.addEventListener('keydown', (e) => {
       if (e.target.id === 'seCustomIn' && e.key === 'Enter') applyCustomSearch();
-      if (e.target.id === 'homeUrl' && e.key === 'Enter' && !e.isComposing) applyHome(e.target);
+      if (['homeUrl','tabUrl'].includes(e.target.id) && e.key === 'Enter' && !e.isComposing) applyHome(e.target);
       // Enter в «Найти настройку» — тот же вопрос помощнику.
       if (e.target.id === 'setFind' && e.key === 'Enter' && e.target.value.trim()) {
         const q = e.target.value;

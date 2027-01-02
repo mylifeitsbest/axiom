@@ -16,6 +16,7 @@ mod pickers;
 mod split_view;
 mod tab_actions;
 mod tab_groups;
+mod tab_options;
 mod task_manager;
 mod translation;
 mod waking;
@@ -173,6 +174,8 @@ pub struct App {
     /// Расширение вместо страницы истории и `chrome.history` для страниц расширений.
     #[cfg(windows)]
     extension_history: extensions::history::State,
+    #[cfg(windows)]
+    extension_newtab: Option<String>,
     /// Окно, в котором живут служебный webview расширений и новые окна сайтов.
     #[cfg(windows)]
     host_win: WinId,
@@ -333,6 +336,7 @@ impl App {
         let ui = retry_busy(&paths.root, || {
             build_ui(&window, &mut context, &events, ui_look, FIRST_WIN, false)
         })?;
+        apply_surface(&window, &ui, &settings);
         // Прежние версии держали интерфейс в отдельном окружении — его папка не нужна.
         #[cfg(windows)]
         crate::storage::drop_dir(paths.root.join("webview-ui"));
@@ -396,6 +400,8 @@ impl App {
             extension_popup_token: 0,
             #[cfg(windows)]
             extension_history: extensions::history::State::default(),
+            #[cfg(windows)]
+            extension_newtab: None,
             #[cfg(windows)]
             host_win: FIRST_WIN,
             context,
@@ -476,6 +482,20 @@ impl App {
             UserEvent::Proxy(health) => self.on_proxy_health(health),
             UserEvent::Warp(event) => self.on_warp(event),
             UserEvent::TabTitle(id, title) => self.on_title(id, title),
+            #[cfg(windows)]
+            UserEvent::SiteIcon(id, url, png) => {
+                if self
+                    .tabs
+                    .get(id)
+                    .is_some_and(|tab| !tab.private && tab.url == url)
+                {
+                    self.send(&ToUi::SiteIcon {
+                        id,
+                        url: &url,
+                        png: &png,
+                    });
+                }
+            }
             UserEvent::PageFocused(id) => self.on_page_focused(id),
             UserEvent::TabLoad { id, started, url } => self.on_load(id, started, url),
             #[cfg(windows)]
@@ -749,6 +769,12 @@ impl App {
             UiCmd::Navigate { input } => self.navigate(&input)?,
             UiCmd::NewTab { input } => self.new_tab(input.as_deref()),
             UiCmd::CloseTab { id } => self.close_tab(id),
+            UiCmd::RenameTab { id, title } => {
+                if let Some(tab) = self.tabs.get_mut(id).filter(|t| t.win == self.cur) {
+                    tab.alias = title.trim().chars().take(100).collect();
+                    self.push_state();
+                }
+            }
             UiCmd::ActivateTab { id } => {
                 if self.tabs.get(id).is_some() {
                     self.activate(id);
@@ -1018,6 +1044,18 @@ impl App {
                     let _ = events.send_event(UserEvent::MadeDefault(result));
                 });
             }
+            UiCmd::ListProfiles | UiCmd::OpenProfile { .. } if self.win().private => {
+                self.send(&ToUi::Toast {
+                    text: "Управление профилями доступно в обычном окне",
+                });
+            }
+            UiCmd::ListProfiles => self.show_profiles(),
+            UiCmd::OpenProfile { name, create } => {
+                if let Err(e) = crate::profiles::launch(&self.paths.root, &name, create) {
+                    self.toast_error(&e.into());
+                }
+                self.show_profiles();
+            }
             UiCmd::SaveSettings { settings } => self.save_settings(settings),
             // Окно инкогнито всегда своего цвета: тему человека оно не меняет.
             UiCmd::ThemeColors { .. } if self.win().private => {}
@@ -1031,7 +1069,9 @@ impl App {
                 if colors.window != window || colors.page != page || scheme_changed {
                     if let Some(rgba) = ipc::parse_hex(&window) {
                         for win in &self.wins {
-                            let _ = win.ui.set_background_color(rgba);
+                            if !win.private && !frosted(&self.settings) {
+                                let _ = win.ui.set_background_color(rgba);
+                            }
                         }
                     }
                     self.settings.colors.window = window;
@@ -1618,6 +1658,10 @@ impl App {
         };
         let webview =
             tab_webview::build_tab(&self.wins[at].window, &mut self.context, &self.events, spec)?;
+        #[cfg(windows)]
+        if !tab.private {
+            tab_webview::watch_icons(&webview, id, self.events.clone());
+        }
         if let Some(tab) = self.tabs.get_mut(id) {
             tab.webview = Some(webview);
             tab.loading = true;
@@ -1728,7 +1772,7 @@ impl App {
         let url = input
             .and_then(omnibox::resolve_typed)
             .map(|t| self.untracked(t.into_url(self.settings.search())))
-            .unwrap_or_else(|| self.settings.home_url(self.win().private));
+            .unwrap_or_else(|| self.new_tab_url());
         let title = if url == NEWTAB {
             String::new()
         } else {
@@ -1736,12 +1780,30 @@ impl App {
         };
         let typed_data = url.starts_with("data:");
         let empty = url == NEWTAB;
-        let id = self.tabs.add(self.cur, url, title, false, None);
+        let parent = self.active();
+        let (at, group) = self.tab_position(parent);
+        let id = self
+            .tabs
+            .add_in_group(self.cur, url, title, false, at, group);
+        if let Some(tab) = self.tabs.get_mut(id) {
+            tab.opener = parent;
+        }
         if typed_data {
             omnibox::allow_typed(id);
         }
         self.ai_search_new_tab(id, input);
+        if input.is_some() && self.settings.tab_flag("tabBackground") && parent.is_some() {
+            let _ = self.wake(id);
+            self.limit_live_tabs();
+            self.session_dirty = true;
+            self.push_state();
+            return;
+        }
         self.activate(id);
+        if input.is_none() && !self.settings.tab_flag("tabFocusPage") {
+            let _ = self.win().ui.focus();
+            let _ = self.on_hotkey(Hotkey::FocusOmnibox);
+        }
         if empty && self.settings.newtab_single {
             self.close_other_empty_tabs(id);
         }
@@ -1805,7 +1867,10 @@ impl App {
         // Закрыли половину разделённого вида — вторая остаётся одна на экране.
         let side = self.tabs.partner(id);
         let shown_side = !was_active && self.tabs.is_shown(id);
-        let prefer = prefer.or(own.and_then(|t| t.opener)).or(side);
+        let prefer = prefer
+            .or(own.and_then(|t| t.opener))
+            .or(side)
+            .or_else(|| was_active.then(|| self.after_close(id, index)).flatten());
         if was_active && own.is_some_and(|t| t.is_settings()) {
             self.leave_settings();
         }
@@ -1814,7 +1879,9 @@ impl App {
         self.ai_tab_closed(closed.as_ref().and_then(|t| t.ai_query.as_deref()));
         drop(closed);
         self.session_dirty = true;
-        if self.tabs.count(win) == 0 {
+        if self.tabs.count(win) == 0 && self.settings.tab_flag("tabKeepWindow") {
+            self.new_tab(None);
+        } else if self.tabs.count(win) == 0 {
             // Как в Chrome: последняя вкладка закрывает окно. Последнее окно закрывается
             // тем же путём, что и по кнопке ×: `shutdown` сохранит пустую сессию
             // (следующий запуск начнётся с новой вкладки) и список загрузок.
@@ -1946,6 +2013,7 @@ impl App {
     }
 
     fn on_title(&mut self, id: TabId, title: String) {
+        let visible = self.tabs.is_shown(id);
         // Вкладка без webview: событие от уже выгруженной или припаркованной страницы.
         let Some(tab) = self.tabs.get_mut(id).filter(|t| t.webview.is_some()) else {
             return;
@@ -1959,7 +2027,9 @@ impl App {
         {
             tab.url = crate::tabs::tools::keep_source(&tab.url, url);
         }
-        if !title.trim().is_empty() {
+        // Фоновая уже загруженная страница может сбросить title при потере
+        // видимости. Сохраняем название, которое человек видел перед сном.
+        if !title.trim().is_empty() && (visible || tab.loading || tab.title.is_empty()) {
             tab.title = title;
             if !tab.private {
                 self.history.retitle(&tab.url, &tab.title);
@@ -2406,6 +2476,13 @@ impl App {
         }
     }
 
+    fn show_profiles(&self) {
+        match crate::profiles::state(&self.paths.root) {
+            Ok((names, active)) => self.send(&ToUi::Profiles { names, active }),
+            Err(e) => self.toast_error(&e.into()),
+        }
+    }
+
     fn save_settings(&mut self, mut incoming: ipc::SettingsIn) {
         let old_choice = self.settings.proxy_choice();
         let rejected = match incoming
@@ -2430,7 +2507,19 @@ impl App {
             .as_ref()
             .is_some_and(|url| !url.is_empty());
         let old_icon = window_icon::selected(&self.settings);
+        let old_opacity = (frosted(&self.settings), window_opacity(&self.settings));
         self.settings.apply(incoming);
+        let opacity = (frosted(&self.settings), window_opacity(&self.settings));
+        if opacity != old_opacity {
+            for win in &self.wins {
+                if !win.private && !apply_surface(&win.window, &win.ui, &self.settings) {
+                    self.send(&ToUi::Toast {
+                        text: "Windows не смогла применить прозрачность",
+                    });
+                    break;
+                }
+            }
+        }
         let new_icon = window_icon::selected(&self.settings);
         if new_icon != old_icon {
             let icon = window_icon::load(new_icon);
@@ -3418,7 +3507,11 @@ impl App {
                 .in_window(win.id)
                 .map(|t| TabView {
                     id: t.id,
-                    title: &t.title,
+                    title: if t.alias.is_empty() {
+                        &t.title
+                    } else {
+                        &t.alias
+                    },
                     url: &t.url,
                     loading: t.loading,
                     sleeping: t.is_sleeping(),
@@ -3612,7 +3705,54 @@ fn build_window(
             .with_undecorated_shadow(true)
             .with_taskbar_icon(icon)
     };
-    builder.build(target).context("не удалось создать окно")
+    let window = builder.build(target).context("не удалось создать окно")?;
+    Ok(window)
+}
+
+fn frosted(settings: &Settings) -> bool {
+    cfg!(windows)
+        && settings
+            .appearance
+            .get("frosted")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true)
+}
+fn window_opacity(settings: &Settings) -> u8 {
+    if frosted(settings) {
+        return 100;
+    }
+    crate::opacity::percent(
+        settings
+            .appearance
+            .get("windowOpacity")
+            .and_then(|v| v.as_f64()),
+    )
+}
+#[cfg(windows)]
+fn apply_surface(window: &Window, ui: &WebView, settings: &Settings) -> bool {
+    use tao::platform::windows::WindowExtWindows;
+    let hwnd = window.hwnd();
+    let smart = frosted(settings);
+    let bg = ipc::parse_hex(&settings.colors.window).unwrap_or((20, 20, 24, 255));
+    if smart {
+        if crate::opacity::apply(hwnd, 100).is_err() {
+            return false;
+        }
+        let native =
+            crate::opacity::backdrop(hwnd, true) && ui.set_background_color((0, 0, 0, 0)).is_ok();
+        if !native {
+            let _ = ui.set_background_color(bg);
+        }
+        true
+    } else {
+        let _ = ui.set_background_color(bg);
+        crate::opacity::backdrop(hwnd, false);
+        crate::opacity::apply(hwnd, window_opacity(settings)).is_ok()
+    }
+}
+#[cfg(not(windows))]
+fn apply_surface(_: &Window, _: &WebView, _: &Settings) -> bool {
+    true
 }
 
 /// Мониторы: левый верхний угол и размер (физические px).

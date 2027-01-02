@@ -41,6 +41,15 @@
         <div class="nt-main">
           <div class="clock" id="clock"></div>
           <div class="date" id="date"></div>
+          <div class="nt-widgets" id="ntWidgets" aria-label="Виджеты">
+            <section class="nt-widget nt-weather" id="ntWeather" hidden><div class="nt-widget-head"><span>Погода</span><button type="button" data-weather-settings title="Настроить город и источник">⚙</button></div><div class="nt-weather-body"><b data-weather-temp>—</b><span data-weather-place>Укажите город</span><small data-weather-note>Нажмите ⚙, чтобы настроить</small></div></section>
+            <section class="nt-widget nt-calendar" id="ntCalendar" hidden><div class="nt-widget-head"><span>Календарь</span><button type="button" data-calendar-settings title="Настроить размер">⚙</button></div><div class="nt-calendar-body" data-calendar-body></div></section>
+          </div>
+          <div class="nt-widget-tools">
+            <button type="button" data-widget-add>＋ Добавить интернет‑виджет</button>
+            <button type="button" data-widget-compact aria-pressed="false">Компактно</button>
+            <button type="button" data-widget-reset hidden>Сбросить порядок</button>
+          </div>
           <div class="nt-search" id="ntSearch">
             <span data-i="search"></span>
             <input id="ntInput" type="text" spellcheck="false" autocomplete="off" placeholder="Поиск или адрес" aria-label="Поиск или адрес">
@@ -174,6 +183,7 @@
     <button class="ib net" id="netBtn" data-i="net" aria-pressed="false" hidden></button>
     <button class="ib" id="aiBtn" title="AI Mode (Ctrl+K)" data-i="sparkles"></button>
     <button class="ib" id="setBtn" title="Настройки (Ctrl+,)" data-i="sliders"></button>
+    <button class="ib" id="profileBtn" title="Профили" aria-label="Профили" aria-haspopup="dialog" aria-controls="profilePopup" aria-expanded="false" data-i="person"></button>
     <button class="ib more" id="moreBtn" aria-label="Ещё кнопки панели" aria-haspopup="menu" aria-expanded="false" data-i="chevrons" hidden></button>
   </div>
   <div class="wc" id="wc">
@@ -185,6 +195,19 @@
   <div class="grow" id="growA" data-drag></div>
 </div>
 
+<dialog id="profilePopup" aria-label="Профили">
+  <header><span data-i="person"></span><div><strong id="quickActive">Загрузка…</strong><small>Текущий профиль</small></div>
+    <button type="button" class="ib" id="quickManage" title="Настройки профилей" aria-label="Настройки профилей" data-i="sliders"></button>
+  </header>
+  <div id="quickChoices" aria-label="Другие профили"></div>
+  <button type="button" class="qrow" id="quickAdd"><span data-i="plus"></span>Добавить профиль</button>
+  <form id="quickCreate" hidden>
+    <label for="quickName">Имя нового профиля</label>
+    <input id="quickName" maxlength="40" autocomplete="off" placeholder="Например, Работа" required>
+    <small role="alert" id="quickError"></small>
+    <footer><button type="button" id="quickBack">Отмена</button><button type="submit">Создать и открыть</button></footer>
+  </form>
+</dialog>
 <dialog id="extensionPrompt" class="extension-prompt" aria-labelledby="extensionPromptTitle">
   <form method="dialog">
     <h2 id="extensionPromptTitle">Установить расширение?</h2>

@@ -93,19 +93,35 @@ impl App {
             return self.activate(id);
         }
         let (url, title, ai, win) = (tab.url.clone(), tab.title.clone(), tab.ai, tab.win);
-        let (volume, zoom, pinned, group) = (tab.volume, tab.zoom, tab.pinned, tab.group);
-        let space = tab.space;
-        let at = self.tabs.index_of(id).map(|i| i + 1);
-        // Копия вкладки группы — в той же группе, и в том же пространстве.
+        let (volume, zoom) = (tab.volume, tab.zoom);
+        let end = self.settings.tab_choice("tabDuplicate") == "end";
+        let anchor = self.tabs.active(win).unwrap_or(id);
+        let space = self.tabs.space_of(anchor).unwrap_or(tab.space);
+        let pinned = tab.pinned && self.tabs.get(anchor).is_some_and(|t| t.pinned);
+        let at = if end {
+            Some(usize::MAX)
+        } else {
+            self.tabs.index_of(anchor).map(|i| i + 1)
+        };
+        let group = if end {
+            None
+        } else {
+            self.tabs.group_of(anchor)
+        };
+        // Группа остаётся непрерывной, даже если дублировали фоновую вкладку.
         let copy = self.tabs.add_in_group(win, url, title, ai, at, group);
         self.tabs.join_space(copy, space);
         // Копия той же страницы звучит и выглядит так же.
         if let Some(tab) = self.tabs.get_mut(copy) {
             tab.volume = volume;
             tab.zoom = zoom;
+            tab.opener = Some(id);
         }
         // Копия закреплённой — тоже закреплённая, сразу за ней, как в Chrome.
-        if pinned && let Some(at) = at {
+        if pinned
+            && !end
+            && let Some(at) = at
+        {
             self.tabs.set_pinned(copy, true);
             self.tabs.move_to(copy, at);
         }
@@ -186,6 +202,9 @@ impl App {
             .filter(|t| t.id != id && !t.pinned && self.same_space(t, space))
             .map(|t| t.id)
             .collect();
+        if !self.confirm_tabs(others.len()) {
+            return;
+        }
         for other in others.into_iter().rev() {
             self.close_tab(other);
         }
@@ -205,6 +224,9 @@ impl App {
             .filter(|t| !t.pinned && self.same_space(t, space))
             .map(|t| t.id)
             .collect();
+        if !self.confirm_tabs(right.len()) {
+            return;
+        }
         if self.tabs.active(win).is_some_and(|a| right.contains(&a)) {
             self.activate(id);
         }
@@ -912,13 +934,13 @@ impl App {
             {
                 eprintln!("окно сайта не переехало в окно вкладки: {err:#}");
             }
-            let background = background && self.active().is_some();
+            let background =
+                (background || self.settings.tab_flag("tabBackground")) && self.active().is_some();
             if background && let Some(rect) = self.win().content {
                 tab_webview::set_bounds(&webview, rect);
             }
             // Сразу за открывшей, в её группе и пространстве.
-            let at = self.tabs.child_index(from);
-            let group = self.tabs.group_of(from);
+            let (at, group) = self.tab_position(Some(from));
             self.tabs
                 .adopt(win, id, url.clone(), display_title(&url), ai, at, group);
             if let Some(space) = self.tabs.space_of(from) {
@@ -974,11 +996,10 @@ impl App {
         if !omnibox::is_navigable(&url) {
             return;
         }
-        let at = from.and_then(|f| self.tabs.child_index(f));
         let win = from.and_then(|f| self.tabs.win_of(f)).unwrap_or(self.cur);
-        // Вкладка со страницы вкладки группы встаёт в ту же группу.
-        let group = from.and_then(|f| self.tabs.group_of(f));
         self.enter(win);
+        let (at, group) = self.tab_position(from);
+        let background = background || (from.is_some() && self.settings.tab_flag("tabBackground"));
         let id = self
             .tabs
             .add_in_group(win, url.clone(), display_title(&url), ai, at, group);

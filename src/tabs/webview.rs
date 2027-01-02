@@ -1077,6 +1077,58 @@ pub fn render_on_cpu(webview: &WebView) {
     }
 }
 
+// Движок сам выбирает и декодирует значок, в том числе с CDN и из data:.
+#[cfg(windows)]
+pub fn watch_icons(view: &WebView, id: TabId, events: EventLoopProxy<UserEvent>) {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use webview2_com::{
+        FaviconChangedEventHandler, GetFaviconCompletedHandler,
+        Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, ICoreWebView2_15,
+        },
+        take_pwstr,
+    };
+    use windows_core::{Interface, PWSTR};
+    use wry::WebViewExtWindows;
+    let Ok(core) = view.webview().cast::<ICoreWebView2_15>() else {
+        return;
+    };
+    let changed = FaviconChangedEventHandler::create(Box::new(move |sender, _| {
+        let Some(sender) = sender else { return Ok(()) };
+        let mut raw = PWSTR::null();
+        // SAFETY: Source возвращает выделенную COM строку, take_pwstr освобождает её.
+        unsafe { sender.Source(&mut raw)? };
+        let url = take_pwstr(raw);
+        if !url.starts_with("https://") && !url.starts_with("http://") {
+            return Ok(());
+        }
+        let events = events.clone();
+        let done = GetFaviconCompletedHandler::create(Box::new(move |status, stream| {
+            if status.is_err() {
+                return Ok(());
+            }
+            let Some(stream) = stream else { return Ok(()) };
+            let mut buf = vec![0u8; 65537];
+            let mut n = 0;
+            // SAFETY: буфер вмещает запрошенное число байт и жив до конца Read.
+            unsafe { stream.Read(buf.as_mut_ptr().cast(), buf.len() as u32, Some(&mut n)) }.ok()?;
+            buf.truncate(n as usize);
+            if buf.len() <= 65536 && buf.starts_with(b"\x89PNG\r\n\x1a\n") {
+                let _ = events.send_event(UserEvent::SiteIcon(id, url, STANDARD.encode(buf)));
+            }
+            Ok(())
+        }));
+        // SAFETY: оба COM объекта живы в потоке интерфейса.
+        unsafe {
+            sender
+                .cast::<ICoreWebView2_15>()?
+                .GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, &done)
+        }
+    }));
+    // SAFETY: подписка живёт вместе с webview, замыкание не удерживает сам webview.
+    let _ = unsafe { core.add_FaviconChanged(&changed, &mut 0) };
+}
+
 /// Вкладку, которая играет звук, не усыпляем (музыка, звонки).
 #[cfg(windows)]
 pub fn is_playing_audio(webview: &WebView) -> bool {

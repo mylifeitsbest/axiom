@@ -145,6 +145,8 @@ pub struct Tab {
     /// Окно, в полосе которого вкладка.
     pub win: WinId,
     pub title: String,
+    pub alias: String,
+    pub visited: bool,
     pub url: String,
     pub loading: bool,
     /// Вкладка открыта из панели ИИ и ходит через её прокси.
@@ -394,6 +396,9 @@ impl TabStore {
             return;
         };
         let (win, group, space) = (tab.win, tab.group, tab.space);
+        if let Some(tab) = self.get_mut(id) {
+            tab.visited = true;
+        }
         if let Some(g) = group.and_then(|g| self.group_mut(g)) {
             g.collapsed = false;
         }
@@ -516,6 +521,8 @@ impl TabStore {
             id,
             win,
             title,
+            alias: String::new(),
+            visited: false,
             url,
             loading: false,
             ai,

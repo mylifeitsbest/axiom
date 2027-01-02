@@ -119,6 +119,9 @@ impl App {
             return;
         };
         let tabs = self.tabs.group_tabs(id);
+        if !self.confirm_tabs(tabs.len()) {
+            return;
+        }
         // Сначала увести активную из группы: иначе закрытие будило бы одну её вкладку
         // за другой.
         if self.tabs.active(win).is_some_and(|a| tabs.contains(&a)) {
@@ -137,7 +140,7 @@ impl App {
         self.enter(win);
         let tab = self.tabs.add_in_group(
             win,
-            self.settings.home_url(self.win().private),
+            self.new_tab_url(),
             String::new(),
             false,
             Some(usize::MAX),

@@ -29,6 +29,10 @@
   const darkScheme = matchMedia('(prefers-color-scheme: dark)');
 
   const send = (msg) => {
+    if (msg.cmd === 'history_clear' && !INCOGNITO) {
+      siteIcons.clear();
+      try { localStorage.removeItem(iconStore); } catch {}
+    }
     if (window.ipc) window.ipc.postMessage(JSON.stringify(msg));
     else console.debug('ipc →', msg);
   };
@@ -56,9 +60,7 @@
     serif: '"Iowan Old Style","Charter","Georgia",ui-serif,serif',
   };
   const WINDOW_ICONS = { classic: 'Классика', porcelain: 'Фарфор', aurora: 'Сияние', sunset: 'Закат', polar: 'Полярная ночь' };
-  // Маркер ставит Rust до загрузки интерфейса только в бета-сборке.
-  const betaBuild = window.axiomBeta === true;
-  if (betaBuild) {
+  {
     const glass = document.createElement('link');
     glass.rel = 'stylesheet';
     glass.href = 'liquid.css';
@@ -66,14 +68,17 @@
   }
   const DEFAULTS = {
     preset: 'graphite', mode: 'dark', hue: 265, tint: 0.012, oled: false, accent: '#8b9cff',
-    layout: 'one', barPos: 'top', radius: 10, gap: 6, font: 'system', customFont: '', fontSize: 12.5, speed: 1,
+    tabStart: 'speed', tabUrl: '', tabExtension: false, tabPlace: 'related', tabDuplicate: 'active',
+    tabBackground: false, tabRelated: true, tabAfter: 'recent', tabCloseButton: true,
+    tabKeepWindow: true, tabConfirm: false, tabLimit: '10', tabFocusPage: false, tabRename: false,
+    layout: 'one', barPos: 'top', addressPosition: 'center', radius: 10, gap: 6, font: 'system', customFont: '', fontSize: 12.5, speed: 1,
     showNav: true, showAiBtn: true, showNetBtn: true, bookmarksBar: true, fullUrl: false, customCss: '', aiWidth: 400, island: true, islandVideo: true, islandPip: true, islandCollapsed: false, islandSide: 'panel', islandCenter: false,
     // Фон окна: как в теме, свой цвет, градиент или своя картинка (bgImage — метка
     // версии файла wallpaper.jpg в профиле, 0 — картинки нет).
     bgKind: 'theme', bgColor: '#2b2140', bgFrom: '#5b3fd9', bgVia: '#c2477f', bgTo: '#f0a24f', bgAngle: 135, bgImage: 0,
     bgDim: 0.25, bgNewtab: true, glass: 0.5, glassBlur: 18, depth: 0,
     windowIcon: 'classic', homeClock: true, homeDate: true, homeSearch: true,
-    ...(betaBuild ? { liquidGlass: false } : {}),
+    liquidGlass: false, windowOpacity: 100, frosted: true, panelDensity: 62, tabDensity: 88, addressDensity: 92,
     homeTiles: true, homeSize: 'normal', homeLinks: true,
     // Свои цвета частей поверх темы; пусто — из темы.
     colTab: '', colOmni: '', colText: '', colIcons: '',
@@ -338,7 +343,60 @@
   // ---------- иконки и фавиконки ----------
   const fillIcons = (scope = document) => $$('[data-i]', scope).forEach((el) => { el.innerHTML = icon(el.dataset.i); });
 
-  function favHtml(url) {
+  const iconStore = 'axiom.siteIcons.v1';
+  const siteIcons = new Map(), tabIcons = new Map();
+  const isPng = s => typeof s === 'string' && s.length < 88000 && /^iVBORw0KGgo[A-Za-z0-9+/]+=*$/.test(s);
+  if (!INCOGNITO) {
+    try {
+      for (const [origin, png] of JSON.parse(localStorage.getItem(iconStore) || '[]')) {
+        if (isPng(png)) siteIcons.set(origin, png);
+      }
+    } catch {}
+    addEventListener('storage', e => {
+      if (e.key === iconStore && !e.newValue) siteIcons.clear();
+    });
+  }
+  function iconSrc(u, id) {
+    const own = tabIcons.get(id);
+    const png = own?.url === u.href ? own.png : siteIcons.get(u.origin);
+    return png ? 'data:image/png;base64,' + png : u.origin + '/favicon.ico';
+  }
+  function acceptIcon({id, url, png}) {
+    const u = parseUrl(url);
+    if (INCOGNITO || !u || !/^https?:$/.test(u.protocol) || !isPng(png)) return;
+    for (const k of tabIcons.keys()) if (!tabEls.has(k)) tabIcons.delete(k);
+    tabIcons.set(id, {url: u.href, png});
+    if (siteIcons.get(u.origin) !== png) {
+      siteIcons.delete(u.origin);
+      siteIcons.set(u.origin, png);
+      let bytes = 0;
+      for (const value of siteIcons.values()) bytes += value.length;
+      while (siteIcons.size > 96 || bytes > 750000) {
+        const [key, value] = siteIcons.entries().next().value;
+        bytes -= value.length;
+        siteIcons.delete(key);
+      }
+      try { localStorage.setItem(iconStore, JSON.stringify([...siteIcons])); } catch {}
+    }
+    for (const t of S.tabs) {
+      if (parseUrl(t.url)?.origin !== u.origin || (t.id !== id && tabIcons.has(t.id))) continue;
+      const slot = tabEls.get(t.id)?.querySelector('.favslot');
+      if (slot) slot.innerHTML = favHtml(t.url, t.id);
+    }
+    for (const tile of $$('#tiles .tile[data-url]')) {
+      if (parseUrl(tile.dataset.url)?.origin !== u.origin) continue;
+      const plate = tile.querySelector('.plate');
+      const img = new Image();
+      img.alt = '';
+      img.onload = () => {
+        plate.querySelector('img')?.remove();
+        plate.append(img);
+        plate.classList.add('ok');
+      };
+      img.src = iconSrc(u);
+    }
+  }
+  function favHtml(url, id) {
     const u = parseUrl(url);
     if (url === SETTINGS) return `<span class="fav set">${icon('sliders')}</span>`;
     if (url === HISTORY) return `<span class="fav set">${icon('clock')}</span>`;
@@ -351,7 +409,7 @@
     for (const ch of host) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
     const letter = esc((host[0] || '?').toUpperCase());
     // Значок сайта интерфейс кэширует в своём профиле на диске: в окне инкогнито — только буква.
-    const img = /^https?:$/.test(u.protocol) && !INCOGNITO ? `<img class="fi" alt="" src="${esc(u.origin)}/favicon.ico">` : '';
+    const img = /^https?:$/.test(u.protocol) && !INCOGNITO ? `<img class="fi" alt="" src="${esc(iconSrc(u, id))}">` : '';
     return `<span class="fav" style="--f:${FAV_COLORS[h % FAV_COLORS.length]}"><b>${letter}</b>${img}</span>`;
   }
   document.addEventListener('load', (e) => { if (e.target.matches?.('img.fi')) e.target.parentElement.classList.add('ok'); }, true);
@@ -364,9 +422,10 @@
   function place() {
     const l = A.layout;
     app.dataset.layout = l;
+    app.dataset.addressPosition = A.addressPosition === 'left' ? 'left' : 'center';
     app.dataset.bar = A.barPos === 'bottom' ? 'bottom' : 'top';
     placeSide();
-    const order = orderOf(A.barOrder, BAR_PARTS);
+    const order = A.addressPosition === 'left' && l !== 'side' ? ['nav', 'omni', 'tabs', 'acts'] : orderOf(A.barOrder, BAR_PARTS);
     const acts = orderOf(A.actsOrder, ACT_PARTS);
     const key = `${l}|${order}|${acts}`;
     if (key === placed) { bf.fit(); queueLayout(); return; }
@@ -408,7 +467,7 @@
     // Кнопки справа: «Обновить» и ответы — всегда первыми, остальные — в своём порядке.
     const ACT = { dl: ['#dlBtn'], ext: ['#extensionActions', '#chromeExtensionInstall', '#extensionsBtn'], net: ['#netBtn'], ai: ['#aiBtn'], set: ['#setBtn'] };
     // «»» — то, что не влезло в узкое окно, — всегда последней.
-    actsEl.append(...['#bivBtn', '#ansBtn', '#updBtn'].map((s) => $(s)), ...acts.flatMap((a) => ACT[a].map((s) => $(s))), $('#moreBtn'));
+    actsEl.append(...['#bivBtn', '#ansBtn', '#updBtn'].map((s) => $(s)), ...acts.flatMap((a) => ACT[a].map((s) => $(s))), $('#profileBtn'), $('#moreBtn'));
     bf.fit();
     queueLayout();
   }
@@ -615,10 +674,16 @@
     const custom = String(A.customFont || '').replace(/["\\;{}<>]/g, '').trim();
     st.setProperty('--font', A.font === 'custom' && custom ? `"${custom}",${FONTS.system}` : (FONTS[A.font] || FONTS.system));
     applyLook(st);
+    const frost = !INCOGNITO && A.frosted === true && navigator.userAgent.includes('Windows') && !matchMedia('(forced-colors: active)').matches;
+    root.toggleAttribute('data-frost', frost);
+    st.setProperty('--panel-density', clamp(A.panelDensity, 35, 100, 62) + '%');
+    st.setProperty('--tab-density', clamp(A.tabDensity, 50, 100, 88) + '%');
+    st.setProperty('--address-density', clamp(A.addressDensity, 55, 100, 92) + '%');
     const iconIndex = Object.keys(WINDOW_ICONS).indexOf(A.windowIcon);
     st.setProperty('--window-icon', Math.max(0, iconIndex) * 25 + '%');
     newtab.configure(A, S.topSites);
-    root.toggleAttribute('data-liquid', betaBuild && A.liquidGlass === true);
+    app.classList.toggle('no-tab-close', A.tabCloseButton === false);
+    root.toggleAttribute('data-liquid', A.liquidGlass === true);
     if (INCOGNITO) incognitoLook(st);
     app.classList.toggle('no-nav', !A.showNav);
     app.classList.toggle('no-ai-btn', !A.showAiBtn);
@@ -776,7 +841,7 @@
   function mergeAppearance(obj) {
     const next = { ...A };
     // Своя картинка фона — файл в профиле владельца темы: метку его версии не берём.
-    for (const k of Object.keys(DEFAULTS)) if (k !== 'bgImage' && k in obj && typeof obj[k] === typeof DEFAULTS[k]) next[k] = obj[k];
+    for (const k of Object.keys(DEFAULTS)) if (!['bgImage','tabUrl','tabStart','tabExtension'].includes(k) && k in obj && typeof obj[k] === typeof DEFAULTS[k]) next[k] = obj[k];
     A = next;
     A.preset = 'custom';
     applyAppearance();
@@ -993,10 +1058,8 @@
       const pairTitle = pair ? pair.title || (pair.url === NEWTAB ? 'Новая вкладка' : pair.url) : '';
       el.title = (t.sleeping ? `${title} — спит` : awake ? `${title} — не засыпает` : title) + (pair ? `\nРядом с «${pairTitle}»` : '');
       renderTabSound(el, t);
-      const origin = parseUrl(t.url)?.origin;
-      const key = origin && origin !== 'null' ? origin : t.url;
       const slot = el.querySelector('.favslot');
-      if (slot.dataset.key !== key) { slot.dataset.key = key; slot.innerHTML = favHtml(t.url); }
+      if (slot.dataset.key !== t.url) { slot.dataset.key = t.url; slot.innerHTML = favHtml(t.url, t.id); }
       put(el);
     }
   }
@@ -1106,6 +1169,14 @@
     return vertical ? ev.clientX < r.left - TEAR || ev.clientX > r.right + TEAR
       : ev.clientY < r.top - TEAR || ev.clientY > r.bottom + TEAR;
   }
+  $('#tablist').addEventListener('dblclick', e => {
+    const el = e.target.closest('.tab');
+    if (!A.tabRename || !el || e.target.closest('button')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const title = prompt('Название вкладки до её закрытия. Оставьте пустым для названия сайта', el.querySelector('.tt').textContent);
+    if (title !== null) send({cmd:'rename_tab', id:+el.dataset.id, title:title.slice(0,100)});
+  });
   $('#tablist').addEventListener('pointerdown', (e) => {
     const el = e.target.closest('.tab');
     if (!el || el.classList.contains('out')) return;
@@ -1445,6 +1516,7 @@
 
   // ---------- контент и новая вкладка (ui/newtab.js) ----------
   const newtab = createNewtab({
+    iconSrc,
     esc, send, ms, speed, setOverlay,
     colors: FAV_COLORS,
     system: () => SYS,
@@ -1491,7 +1563,11 @@
     dp.render(ds, t?.id);
     if (S.active !== prevActive) {
       prevActive = S.active;
-      if (own && mode === 'url' && !overlayReasons.has('onb')) requestAnimationFrame(() => newtab.focus());
+      if (own && mode === 'url' && !overlayReasons.has('onb')) requestAnimationFrame(() => {
+        if (activeTab()?.url !== NEWTAB) return;
+        if (A.tabFocusPage && A.tabStart !== 'blank') newtab.focus();
+        else { revealSide(); inp.focus(); inp.select(); }
+      });
       // Активной стала страница рядом с новой вкладкой: поле новой вкладки не держит
       // клавиатуру, иначе набранное ушло бы странице.
       else if (!own && $('#newtab').contains(document.activeElement)) document.activeElement.blur();
@@ -2280,13 +2356,97 @@
     }
   }
   $('#extensionsBtn').addEventListener('click', () => openSettings('extensions'));
+  const profileBtn = $('#profileBtn'), popup = $('#profilePopup'), quickForm = $('#quickCreate');
+  const quickName = $('#quickName'), quickAdd = $('#quickAdd'), quickError = $('#quickError');
+  profileBtn.hidden = INCOGNITO;
+  let profileNames = [];
+  function placeProfiles() {
+    if (!popup.open) return;
+    const r = (profileBtn.offsetWidth ? profileBtn : $('#moreBtn')).getBoundingClientRect();
+    const x = Math.max(8, Math.min(innerWidth - popup.offsetWidth - 8, r.right - popup.offsetWidth));
+    const y = r.top > innerHeight / 2 ? r.top - popup.offsetHeight - 6 : r.bottom + 6;
+    popup.style.left = x + 'px';
+    popup.style.top = Math.max(8, Math.min(innerHeight - popup.offsetHeight - 8, y)) + 'px';
+  }
+  function quickMode(create) {
+    quickAdd.hidden = create;
+    quickForm.hidden = !create;
+    quickError.textContent = '';
+    quickName.value = '';
+    placeProfiles();
+    if (popup.open) (create ? quickName : quickAdd).focus();
+  }
+  function chooseProfile(name, create) {
+    popup.close();
+    send({cmd:'open_profile', name, create});
+  }
+  function updateProfiles({names,active}) {
+    profileNames = names;
+    profileBtn.title = 'Профили · ' + active;
+    $('#quickActive').textContent = active;
+    const choices = $('#quickChoices');
+    choices.replaceChildren();
+    for (const name of names) {
+      if (name === active) continue;
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'qrow';
+      const badge = document.createElement('span');
+      badge.textContent = Array.from(name)[0].toUpperCase();
+      let hue = 0;
+      for (const ch of name) hue = (31 * hue + ch.codePointAt(0)) % 360;
+      badge.style.backgroundColor = 'hsl(' + hue + ' 45% 39%)';
+      const label = document.createElement('div');
+      label.textContent = name;
+      b.append(badge,label);
+      b.title = 'Открыть профиль «' + name + '»';
+      b.addEventListener('click', () => chooseProfile(name,false));
+      choices.append(b);
+    }
+    placeProfiles();
+  }
+  profileBtn.addEventListener('click', () => {
+    if (INCOGNITO || popup.open) return;
+    dl.close(); upd.close(); ab.close(); wp.close();
+    quickMode(false);
+    setOverlay('profiles',true);
+    popup.showModal();
+    profileBtn.setAttribute('aria-expanded','true');
+    placeProfiles();
+    send({cmd:'list_profiles'});
+  });
+  popup.addEventListener('close', () => {
+    setOverlay('profiles',false);
+    profileBtn.setAttribute('aria-expanded','false');
+  });
+  popup.addEventListener('click', e => {
+    const r = popup.getBoundingClientRect();
+    if (e.target === popup && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)) popup.close();
+  });
+  popup.addEventListener('keydown', e => {
+    e.stopPropagation();
+    if (e.key === 'Escape' && !quickForm.hidden) { e.preventDefault(); quickMode(false); }
+  });
+  window.addEventListener('resize',placeProfiles);
+  $('#quickManage').onclick = () => { popup.close(); openSettings('profiles'); };
+  quickAdd.onclick = () => quickMode(true);
+  $('#quickBack').onclick = () => quickMode(false);
+  quickForm.onsubmit = e => {
+    e.preventDefault();
+    const name = quickName.value.trim();
+    if (!/^[\p{L}\p{N} _-]{1,40}$/u.test(name)) quickError.textContent = 'Используй буквы, цифры, пробел, дефис или подчёркивание.';
+    else if (profileNames.some(n => n.toLowerCase() === name.toLowerCase())) quickError.textContent = 'Профиль с таким именем уже есть.';
+    else { chooseProfile(name,true); return; }
+    quickName.focus();
+    placeProfiles();
+  };
   $('#setBtn').addEventListener('click', () => { dl.close(); upd.close(); openSettings(); });
 
   // ---------- настройки и приветствие (ui/settings.js) ----------
   const panels = createPanels({
     get A() { return A; },
     get B() { return B; },
-    PRESETS, ACCENTS, DEFAULTS, WINDOW_ICONS, orderOf, betaBuild,
+    PRESETS, ACCENTS, DEFAULTS, WINDOW_ICONS, orderOf,
     // Цвет из CSS (переменная темы) — в #rrggbb для палитры.
     cssHex(css) { probe.style.color = css; return toHex(getComputedStyle(probe).color); },
     esc, send, toast, swap, ms, speed, setOverlay, copyText, setA, mergeAppearance, keepNetBtn,
@@ -2496,6 +2656,7 @@
       A = { ...DEFAULTS, ...(isObj(s.appearance) ? s.appearance : {}) };
       B = { double_search: s.double_search !== false, proxy_mode: s.proxy_mode === 'custom' ? 'custom' : 'warp', proxy_custom: s.proxy_custom || '', proxy_bypass: sitesIn(s.proxy_bypass), warp_ipv6: !!s.warp_ipv6, ai_new_chat: s.ai_new_chat !== false, ai_google_header: !!s.ai_google_header, newtab_frequent: s.newtab_frequent !== false, newtab_single: s.newtab_single !== false, restore_tabs: s.restore_tabs !== false, start_maximized: !!s.start_maximized, download_dir: typeof s.download_dir === 'string' ? s.download_dir : '', sleep_minutes: s.sleep_minutes ?? 5, live_tabs: s.live_tabs ?? 3, no_sleep_sites: sitesIn(s.no_sleep_sites), onboarded: !!s.onboarded, force_dark: !!s.force_dark, check_updates: s.check_updates !== false, strip_tracking: s.strip_tracking !== false, crash_reports: s.crash_reports !== false, usage_stats: s.usage_stats !== false, adblock: s.adblock !== false, adblock_updates: s.adblock_updates !== false, search_suggest: s.search_suggest !== false, helper_ai: s.helper_ai !== false, beta: typeof s.beta === 'boolean' ? s.beta : null, gpu: s.gpu || 'auto', ui_cpu: !!s.ui_cpu, search_engine: s.search_engine || 'duckduckgo', search_custom: s.search_custom || '', user_agent: s.user_agent || 'default', user_agent_custom: s.user_agent_custom || '', referer: s.referer || 'default', referer_custom: s.referer_custom || '' };
       B.home_page = typeof s.home_page === 'string' ? s.home_page : '';
+      if (!s.appearance?.tabStart && B.home_page) A.tabStart = 'home';
       pw.setEnabled(s.password_manager !== false);
       tr.onSettings(s.translate);
       applyAppearance();
@@ -2587,6 +2748,19 @@
     warp_log(m) { wp.onLog(m); },
     hotkey(m) { hotkey(m.action); },
     find(m) { omni.classList.toggle('nf', !m.found); },
+    profiles(m) {
+      updateProfiles(m);
+      const list = document.querySelector('#profileList');
+      if (!list) return;
+      document.querySelector('#activeProfile').textContent = m.active;
+      list.replaceChildren(...m.names.map(name => {
+        const option = new Option(name, name);
+        option.disabled = name === m.active;
+        return option;
+      }));
+      list.selectedIndex = m.names.findIndex(name => name !== m.active);
+      document.querySelector('#profileOpen').disabled = list.selectedIndex < 0;
+    },
     toast(m) { toast(m.text); },
     window(m) {
       S.maximized = !!m.maximized;
@@ -2594,6 +2768,7 @@
       $('[data-win=maximize]').title = S.maximized ? 'Восстановить' : 'Развернуть';
       renderCaps();
     },
+    site_icon: acceptIcon,
     system(m) { SYS = { ...SYS, ...(m.status || {}) }; panels.onSystem(); newtab.onSystem(); renderChromeInstall(); $('#extensionsBtn').hidden = SYS.platform !== 'windows'; configureIsland(); },
     imported(m) { panels.onImported(m); newtab.onImported(m); },
     installed(m) { panels.onInstalled(m); },
@@ -2683,4 +2858,5 @@
   applyAppearance();
   render();
   send({ cmd: 'ready' });
+  if (!INCOGNITO) send({cmd:'list_profiles'});
 })();

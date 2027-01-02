@@ -27,6 +27,12 @@ function createPasswords(ax) {
   let confirmTimer = 0;
   let offer = null;
   let fill = null;
+  let hintTimer;
+  function clearHint() {
+    clearTimeout(hintTimer);
+    button.classList.remove('pw-hint');
+    button.title = 'Пароли для этого сайта';
+  }
   // Итог последнего импорта или экспорта.
   let csvResult = '';
   // Откуда можно перенести пароли (браузеры и прежний Axiom) и чья подсказка открыта.
@@ -657,13 +663,14 @@ function createPasswords(ax) {
   const isOpen = () => popup.classList.contains('on');
   const armed = () => performance.now() >= armedAt;
   // Окошко вызвала страница, а не кнопка на панели.
-  const fromPage = () => !!offer || !!fill?.anchor;
+  const fromPage = () => !!offer;
 
   function arm() {
     armedAt = Infinity;
     clearTimeout(armTimer);
     popup.classList.add('arm');
     ax.whenVisible(() => {
+      if (!isOpen() || !offer) return;
       armedAt = performance.now() + ARM_MS;
       clearTimeout(armTimer);
       armTimer = setTimeout(() => popup.classList.remove('arm'), ARM_MS);
@@ -680,12 +687,7 @@ function createPasswords(ax) {
     const w = Math.min(390, innerWidth - 16);
     popup.style.width = `${w}px`;
     let left, top;
-    if (fill?.anchor) {
-      const page = $('#content').getBoundingClientRect();
-      left = Math.max(8, Math.min(innerWidth - w - 8, page.left + page.width * fill.anchor.x));
-      top = Math.max(8, Math.min(innerHeight - popup.offsetHeight - 8, page.top + page.height * fill.anchor.y + 4));
-      popup.classList.remove('up');
-    } else {
+    {
       const up = r.top > innerHeight / 2;
       popup.classList.toggle('up', up);
       left = Math.max(8, Math.min(Math.max(8, r.right - w), innerWidth - 8 - w));
@@ -742,28 +744,29 @@ function createPasswords(ax) {
         <div class="pwp-body">
         ${fill.error ? `<small class="pw-error">${esc(fill.error)}</small>` : ''}
         ${!locked ? (fill.entries.length ? fill.entries.map(e => `<button class="pwp-entry" data-pwp-fill="${esc(e.id)}" data-container="${esc(e.container)}">${icon('key')}<span><b>${esc(e.username || 'Без логина')}</b><small>${esc(containerName(e.container))}</small></span>${icon('fwd')}</button>`).join('') : '<div class="pwp-empty">Для этого сайта записей нет</div>') : ''}
-        <div class="pw-actions"><button class="lnk" data-pwp="manage">Управление паролями</button><span class="grow"></span>
+        <div class="pw-actions"><button class="lnk" data-pwp="manage">Управление паролями</button><span class="grow"></span><button class="btn ghost" data-pwp="close">Ввести вручную</button>
           </div></div>`;
     }
     if (isOpen()) place();
   }
   // Убираем устаревшие подсказки при автоблокировке.
   function locked() {
+    clearHint();
     if ((offer && offer.unlocked) || (fill && fill.status.unlocked)) close();
   }
   popup.addEventListener('submit', e => { e.preventDefault(); });
   popup.addEventListener('click', e => {
     const b = e.target.closest('button');
     // Кнопки окошка, которое вызвала страница, ещё не ожили (см. ARM_MS).
-    if (!b || !armed()) return;
+    if (!b) return;
+    if (b.dataset.pwp === 'close' || b.dataset.pwp === 'dismiss') { close(); return; }
+    if (!armed()) return;
     if (b.dataset.pwpFill && fill) {
       ax.send({ cmd: 'password_fill_apply', id: fill.id, container: b.dataset.container, entry: b.dataset.pwpFill });
       close();
       return;
     }
     switch (b.dataset.pwp) {
-      case 'close': close(); break;
-      case 'dismiss': close(); break;
       case 'save': if (offer) {
         ax.send({ cmd: 'password_offer_save', id: offer.id, container: $('#pwpContainer', popup)?.value || null });
       } break;
@@ -772,18 +775,16 @@ function createPasswords(ax) {
   });
   document.addEventListener('mousedown', e => {
     if (!isOpen() || e.target.closest('#pwp') || e.target.closest('#pwBtn')) return;
-    // Предложение сохранить щелчок мимо закрывает, только когда оно уже ожило: щелчок,
-    // начатый ради страницы, не должен его отклонить.
-    if (offer && !armed()) return;
     close();
   }, true);
   document.addEventListener('keydown', e => {
     if (e.key !== 'Escape' || !isOpen()) return;
     e.preventDefault();
     e.stopImmediatePropagation();
-    if (!offer || armed()) close();
+    close();
   }, true);
   button.addEventListener('click', () => {
+    clearHint();
     if (isOpen()) { close(); return; }
     const t = ax.activeTab();
     if (t) ax.send({ cmd: 'password_fill', id: t.id });
@@ -824,23 +825,24 @@ function createPasswords(ax) {
   function onOffersClear(m) {
     if (offer && Array.isArray(m.ids) && m.ids.includes(offer.id)) { offer = null; close(); }
   }
+  // Не перекрываем страницу при вводе. Выбор записи открывает только кнопка ключа.
   function onField(m) {
-    // Не поверх другого окошка браузера: иначе страница могла бы подменить его своим.
-    if (ax.activeTab()?.id !== m.id || isOpen() || ax.overlayOpen()) return;
-    if (!enabled || !status.configured || !status.unlocked) return;
-    const matches = entries.filter(e => e.origin === m.origin);
-    if (!matches.length) return;
-    const x = Number(m.x), y = Number(m.y);
-    if (!(x >= 0 && x <= 1 && y >= 0 && y <= 1)) return;
-    fill = { id: m.id, origin: m.origin, status: { ...status }, entries: matches, error: '', anchor: { x, y } };
-    open(true);
+    if (!enabled || button.hidden || !status.configured || !status.unlocked || isOpen() || ax.overlayOpen()) return;
+    const tab = ax.activeTab();
+    if (tab?.id !== m.id || !entries.some(e => e.origin === m.origin)) return;
+    try { if (new URL(tab.url).origin !== m.origin) return; } catch { return; }
+    clearHint();
+    button.classList.add('pw-hint');
+    button.title = 'Есть сохранённые пароли. Нажмите для выбора';
+    hintTimer = setTimeout(clearHint, 4000);
   }
   function onFillPanel(m) {
     if (!enabled || offer || ax.activeTab()?.id !== m.id) return;
-    fill = { id: m.id, origin: m.origin, status: m.status, entries: Array.isArray(m.entries) ? m.entries : [], error: m.error || '', anchor: null };
+    fill = { id: m.id, origin: m.origin, status: m.status, entries: Array.isArray(m.entries) ? m.entries : [], error: m.error || '' };
     open(false);
   }
   function render(t) {
+    clearHint();
     button.hidden = !enabled || !ax.isPage(t) || !!t.sleeping;
     if (isOpen() && ((fill && fill.id !== t?.id) || (offer && offer.tab !== t?.id))) close();
   }

@@ -195,6 +195,8 @@ impl App {
         use crate::tabs::external::Event as Link;
         let tab = match event {
             UserEvent::Ui(win, _) => return self.known(*win),
+            #[cfg(windows)]
+            UserEvent::SiteIcon(id, ..) => Some(*id),
             UserEvent::TabTitle(id, _)
             | UserEvent::PageFocused(id)
             | UserEvent::TabZoom(id, _)
@@ -372,6 +374,9 @@ impl App {
             force_dark: self.force_dark,
         };
         let ui = build_ui(&window, &mut self.context, &self.events, look, id, private)?;
+        if !private {
+            super::apply_surface(&window, &ui, &self.settings);
+        }
         // Интерфейс нового окна — так же, как первого (см. `App::new`).
         #[cfg(target_os = "linux")]
         if self.settings.ui_cpu {
@@ -719,6 +724,9 @@ impl App {
     /// `shutdown` сохранит его вкладки), остальные закрываются с вкладками, которые
     /// можно вернуть по Ctrl+Shift+T.
     pub(super) fn close_window(&mut self, win: WinId) -> Flow {
+        if !self.confirm_tabs(self.tabs.count(win)) {
+            return Flow::Continue;
+        }
         if self.wins.len() < 2 {
             return Flow::Exit;
         }

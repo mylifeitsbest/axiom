@@ -552,6 +552,7 @@ mod tests {
             icon: None,
             replaces_history: false,
             history_page: page.then(|| format!("chrome-extension://{id}/h.html")),
+            newtab_page: None,
             history_api: api,
             installed,
         };

@@ -59,7 +59,7 @@ pub fn is_ui_origin(url: &str) -> bool {
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
                    img-src 'self' data: blob: https://*:*/favicon.ico http://*:*/favicon.ico; \
                    media-src blob:; \
-                   font-src 'self'; connect-src 'none'; \
+                   font-src 'self'; connect-src https://geocoding-api.open-meteo.com https://api.met.no; frame-src https:; \
                    base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 struct Asset {
@@ -246,7 +246,7 @@ pub fn serve(request: &Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
     if let Some((mime, bytes)) = wallpaper::serve(path) {
         return respond(StatusCode::OK, mime, Cow::Owned(bytes));
     }
-    if path == "/liquid.css" && crate::update::Version::current().is_beta() {
+    if path == "/liquid.css" {
         let glass = Asset {
             path: "/liquid.css",
             mime: "text/css; charset=utf-8",
@@ -339,12 +339,7 @@ mod tests {
         let ok = req("app.js").map(|r| serve(&r).status());
         assert_eq!(ok.ok(), Some(StatusCode::OK));
         let glass = req("liquid.css").map(|r| serve(&r).status());
-        let expected = if option_env!("AXIOM_BETA_BUILD").is_some() {
-            StatusCode::OK
-        } else {
-            StatusCode::NOT_FOUND
-        };
-        assert_eq!(glass.ok(), Some(expected));
+        assert_eq!(glass.ok(), Some(StatusCode::OK));
         let missing = req("../Cargo.toml").map(|r| serve(&r).status());
         assert_eq!(missing.ok(), Some(StatusCode::NOT_FOUND));
     }

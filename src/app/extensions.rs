@@ -75,6 +75,8 @@ pub(crate) struct Entry {
     /// Своя страница истории (`chrome_url_overrides.history`).
     #[serde(skip)]
     history_page: Option<String>,
+    #[serde(skip)]
+    newtab_page: Option<String>,
     /// Объявило разрешение `history`.
     #[serde(skip)]
     history_api: bool,
@@ -496,6 +498,11 @@ impl super::App {
             Event::Changed(Ok(())) => self.run_extensions(Action::List),
             Event::Listed(Ok(mut items)) => {
                 self.extensions_none = items.is_empty();
+                self.extension_newtab = items
+                    .iter()
+                    .filter(|item| item.enabled && item.newtab_page.is_some())
+                    .max_by_key(|item| item.installed)
+                    .and_then(|item| item.newtab_page.clone());
                 self.extension_history.update(&mut items);
                 self.send(&ToUi::Extensions {
                     items: &items,
@@ -720,6 +727,7 @@ fn read_entry(
         can_open: interface.is_some(),
         icon: interface.and_then(|interface| interface.icon),
         installed: pages.installed_at(&id),
+        newtab_page: pages.newtab(&id),
         id,
         name,
         enabled: enabled.as_bool(),

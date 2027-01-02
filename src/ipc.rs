@@ -266,6 +266,10 @@ pub enum ImageAction {
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum UiCmd {
     Ready,
+    RenameTab {
+        id: u64,
+        title: String,
+    },
     Layout {
         content: Rect,
         ai: Option<Rect>,
@@ -541,6 +545,11 @@ pub enum UiCmd {
     },
     Suggest {
         q: String,
+    },
+    ListProfiles,
+    OpenProfile {
+        name: String,
+        create: bool,
     },
     SaveSettings {
         settings: SettingsIn,
@@ -981,6 +990,7 @@ fn validate(cmd: &UiCmd) -> Result<(), IpcError> {
             }
         }
         UiCmd::Navigate { input } => short(input, MAX_INPUT, "input")?,
+        UiCmd::RenameTab { title, .. } => short(title, 1024, "title")?,
         UiCmd::NewTab { input: Some(input) } => short(input, MAX_INPUT, "input")?,
         UiCmd::Ai { query: Some(q), .. } | UiCmd::AiAsk { query: q } => {
             short(q, MAX_INPUT, "query")?
@@ -1113,6 +1123,8 @@ fn validate(cmd: &UiCmd) -> Result<(), IpcError> {
         | UiCmd::ExtensionInstall { id } => short(id, 64, "extension id")?,
         #[cfg(windows)]
         UiCmd::FirefoxAddonInstall { slug } => short(slug, 256, "addon slug")?,
+        UiCmd::ListProfiles => {}
+        UiCmd::OpenProfile { name, .. } => short(name, 160, "profile")?,
         UiCmd::SaveSettings { settings } => {
             let size = serde_json::to_string(&settings.appearance)?.len();
             if size > MAX_APPEARANCE {
@@ -1439,6 +1451,12 @@ pub struct DownloadView {
 #[derive(Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ToUi<'a> {
+    #[cfg(windows)]
+    SiteIcon {
+        id: u64,
+        url: &'a str,
+        png: &'a str,
+    },
     State {
         tabs: Vec<TabView<'a>>,
         active: Option<u64>,
@@ -1505,6 +1523,10 @@ pub enum ToUi<'a> {
     },
     Find {
         found: bool,
+    },
+    Profiles {
+        names: Vec<String>,
+        active: String,
     },
     Toast {
         text: &'a str,

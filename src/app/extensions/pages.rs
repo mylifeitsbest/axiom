@@ -48,6 +48,11 @@ impl Pages {
         Some((path, manifest))
     }
 
+    pub(super) fn newtab(&self, id: &str) -> Option<String> {
+        let (_, manifest) = self.manifest(id)?;
+        page_url(id, manifest["chrome_url_overrides"]["newtab"].as_str()?)
+    }
+
     /// Страница истории, которой расширение заменяет историю браузера
     /// (`chrome_url_overrides.history`), и есть ли у него разрешение `history`.
     pub(super) fn history(&self, id: &str) -> (Option<String>, bool) {

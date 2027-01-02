@@ -32,6 +32,8 @@ pub enum UserEvent {
     /// WARP: шаг установки, её итог, туннель подключился или отвалился.
     Warp(crate::net::WarpEvent),
     TabTitle(TabId, String),
+    #[cfg(windows)]
+    SiteIcon(TabId, String, String),
     /// Страница вкладки получила фокус (по ней щёлкнули): вторая половина разделённого
     /// вида становится активной (`tabs::split::watch`).
     PageFocused(TabId),

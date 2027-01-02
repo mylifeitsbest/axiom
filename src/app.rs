@@ -336,6 +336,7 @@ impl App {
         let ui = retry_busy(&paths.root, || {
             build_ui(&window, &mut context, &events, ui_look, FIRST_WIN, false)
         })?;
+        apply_surface(&window, &ui, &settings);
         // Прежние версии держали интерфейс в отдельном окружении — его папка не нужна.
         #[cfg(windows)]
         crate::storage::drop_dir(paths.root.join("webview-ui"));
@@ -1068,7 +1069,9 @@ impl App {
                 if colors.window != window || colors.page != page || scheme_changed {
                     if let Some(rgba) = ipc::parse_hex(&window) {
                         for win in &self.wins {
-                            let _ = win.ui.set_background_color(rgba);
+                            if !win.private && !frosted(&self.settings) {
+                                let _ = win.ui.set_background_color(rgba);
+                            }
                         }
                     }
                     self.settings.colors.window = window;
@@ -2504,7 +2507,19 @@ impl App {
             .as_ref()
             .is_some_and(|url| !url.is_empty());
         let old_icon = window_icon::selected(&self.settings);
+        let old_opacity = (frosted(&self.settings), window_opacity(&self.settings));
         self.settings.apply(incoming);
+        let opacity = (frosted(&self.settings), window_opacity(&self.settings));
+        if opacity != old_opacity {
+            for win in &self.wins {
+                if !win.private && !apply_surface(&win.window, &win.ui, &self.settings) {
+                    self.send(&ToUi::Toast {
+                        text: "Windows не смогла применить прозрачность",
+                    });
+                    break;
+                }
+            }
+        }
         let new_icon = window_icon::selected(&self.settings);
         if new_icon != old_icon {
             let icon = window_icon::load(new_icon);
@@ -3690,7 +3705,54 @@ fn build_window(
             .with_undecorated_shadow(true)
             .with_taskbar_icon(icon)
     };
-    builder.build(target).context("не удалось создать окно")
+    let window = builder.build(target).context("не удалось создать окно")?;
+    Ok(window)
+}
+
+fn frosted(settings: &Settings) -> bool {
+    cfg!(windows)
+        && settings
+            .appearance
+            .get("frosted")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true)
+}
+fn window_opacity(settings: &Settings) -> u8 {
+    if frosted(settings) {
+        return 100;
+    }
+    crate::opacity::percent(
+        settings
+            .appearance
+            .get("windowOpacity")
+            .and_then(|v| v.as_f64()),
+    )
+}
+#[cfg(windows)]
+fn apply_surface(window: &Window, ui: &WebView, settings: &Settings) -> bool {
+    use tao::platform::windows::WindowExtWindows;
+    let hwnd = window.hwnd();
+    let smart = frosted(settings);
+    let bg = ipc::parse_hex(&settings.colors.window).unwrap_or((20, 20, 24, 255));
+    if smart {
+        if crate::opacity::apply(hwnd, 100).is_err() {
+            return false;
+        }
+        let native =
+            crate::opacity::backdrop(hwnd, true) && ui.set_background_color((0, 0, 0, 0)).is_ok();
+        if !native {
+            let _ = ui.set_background_color(bg);
+        }
+        true
+    } else {
+        let _ = ui.set_background_color(bg);
+        crate::opacity::backdrop(hwnd, false);
+        crate::opacity::apply(hwnd, window_opacity(settings)).is_ok()
+    }
+}
+#[cfg(not(windows))]
+fn apply_surface(_: &Window, _: &WebView, _: &Settings) -> bool {
+    true
 }
 
 /// Мониторы: левый верхний угол и размер (физические px).

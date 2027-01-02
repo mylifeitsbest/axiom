@@ -297,7 +297,12 @@ function createPanels(ax) {
         ${preview()}
         <h4>Темы</h4><div class="presets">${presetCards(false)}</div>
         <div class="card">
-          ${ax.betaBuild ? row('Жидкое стекло', 'Эксперимент в бете. Полупрозрачные вкладки, блики и мягкое размытие в поиске. На слабых устройствах может снизить плавность.', toggle('data-key', 'liquidGlass'), 'data-kw="liquid glass стекло прозрачность бета эксперимент"') : ''}
+          ${row('Жидкое стекло', 'Полупрозрачные вкладки, блики и размытие в поиске.', toggle('data-key', 'liquidGlass'))}
+          ${navigator.userAgent.includes('Windows') ? row('Матовое стекло', 'В Windows 11 размывает фон за панелями. Сайты и меню остаются непрозрачными.', toggle('data-key', 'frosted')) : ''}
+          ${navigator.userAgent.includes('Windows') ? row('Фон панелей', 'Меньше значение — лучше виден фон за вкладками.', range('min="35" max="100" step="1" data-key="panelDensity" aria-label="Фон панелей"') + '<output data-out="panelDensity"></output>', 'data-show="frosted=true"') : ''}
+          ${navigator.userAgent.includes('Windows') ? row('Активная вкладка', 'Плотность подложки под названием вкладки.', range('min="50" max="100" step="1" data-key="tabDensity" aria-label="Активная вкладка"') + '<output data-out="tabDensity"></output>', 'data-show="frosted=true"') : ''}
+          ${navigator.userAgent.includes('Windows') ? row('Адресная строка', 'При вводе адреса фон становится сплошным.', range('min="55" max="100" step="1" data-key="addressDensity" aria-label="Адресная строка"') + '<output data-out="addressDensity"></output>', 'data-show="frosted=true"') : ''}
+          ${navigator.userAgent.includes('Windows') ? row('Непрозрачность всего окна', 'Включая текст и сайты. При 100% окно непрозрачное.', range('min="45" max="100" step="1" data-key="windowOpacity" aria-label="Непрозрачность всего окна"') + '<output data-out="windowOpacity"></output>', 'data-show="frosted=false"') : ''}
           <div class="srow col" data-kw="иконка логотип приложение панель задач окно значок axiom">
             <span class="sl"><b>Значок Axiom</b><small>Для окон и новых вкладок. Значок ярлыка на рабочем столе останется прежним.</small></span>
             <div class="seg ax-icons" data-key="windowIcon" role="group" aria-label="Значок Axiom">
@@ -323,8 +328,8 @@ function createPanels(ax) {
           ${row('Фон на новой вкладке', 'Вместо свечения — сам фон, чёткий', toggle('data-key', 'bgNewtab'), 'data-show="bgKind!=theme"')}
         </div>
         <div data-show="bgKind!=theme"><h4>Стекло</h4><div class="card">
-          ${row('Прозрачность панелей', '0 — панели цвета темы, фон виден только на новой вкладке', range('min="0" max="1" step="0.05" data-key="glass"'), 'data-kw="прозрачность стекло glass акрил mica панели"')}
-          ${row('Размытие под панелями', '0 — фон под вкладками чёткий', range('min="0" max="40" step="1" data-key="glassBlur"'), 'data-kw="размытие блюр blur стекло матовое"')}
+          ${row('Видимость обоев', 'Для своего цвета, градиента или изображения под панелями', range('min="0" max="1" step="0.05" data-key="glass"'), 'data-kw="прозрачность стекло glass акрил mica панели"')}
+          ${row('Размытие обоев', 'Для изображения и градиента под вкладками', range('min="0" max="40" step="1" data-key="glassBlur"'), 'data-kw="размытие блюр blur стекло матовое"')}
         </div></div>
         <h4>Объём</h4><div class="card">
           ${row('Объём', '0 — плоско, как было. Дальше — тени, блик и обводка у вкладки, адресной строки и страницы', range('min="0" max="1" step="0.05" data-key="depth"'), 'data-kw="объём тени глубина 3d выпуклый shadow тень"')}
@@ -707,7 +712,7 @@ function createPanels(ax) {
     $$('input[type=range]', box).forEach(syncRange);
     $$('[data-out]', box).forEach((el) => {
       const k = el.dataset.out;
-      el.textContent = k === 'speed' ? (ax.speed() ? `×${ax.speed()}` : 'выкл') : k === 'fontSize' ? `${A[k]}px` : String(A[k]);
+      el.textContent = ['windowOpacity','panelDensity','tabDensity','addressDensity'].includes(k) ? A[k] + '%' : k === 'speed' ? (ax.speed() ? `×${ax.speed()}` : 'выкл') : k === 'fontSize' ? `${A[k]}px` : String(A[k]);
     });
     syncProxy(box);
     $$('[data-preset]', box).forEach((b) => b.classList.toggle('on', b.dataset.preset === A.preset));

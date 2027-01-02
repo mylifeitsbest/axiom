@@ -374,6 +374,9 @@ impl App {
             force_dark: self.force_dark,
         };
         let ui = build_ui(&window, &mut self.context, &self.events, look, id, private)?;
+        if !private {
+            super::apply_surface(&window, &ui, &self.settings);
+        }
         // Интерфейс нового окна — так же, как первого (см. `App::new`).
         #[cfg(target_os = "linux")]
         if self.settings.ui_cpu {

@@ -1824,3 +1824,32 @@ button.trp-row .i{width:15px;height:15px;color:var(--t2)}
 .app[data-bar=top] #row1 .tab:not(.out)>.favslot::before{
   content:"";position:absolute;inset:-12px 0 auto;height:15px;
 }
+
+/* Системное стекло видно только между непрозрачными областями интерфейса. */
+:root[data-frost] body{background:transparent}
+:root[data-frost] .wall{display:block}
+:root[data-frost]:not([data-wall]) .wall::before{
+  inset:0;filter:none;background:
+    radial-gradient(ellipse 52% 80% at 12% 0%,color-mix(in oklab,var(--acc) 36%,transparent),transparent),
+    linear-gradient(118deg,transparent 30%,color-mix(in oklab,var(--acc) 14%,transparent) 93%);
+}
+:root[data-frost][data-wall] .wall::before{opacity:var(--glass)}
+:root[data-frost] .wall::after{opacity:var(--panel-density)}
+:root[data-frost][data-wall] .wall::after{opacity:max(var(--panel-density),var(--wall-dim))}
+:root[data-frost] .app .tab.on:not(.drag){
+  background-color:color-mix(in oklab,var(--tab-on,var(--s1)) var(--tab-density),transparent);
+  box-shadow:inset 0 0 0 1px var(--line),inset 0 -2px color-mix(in oklab,var(--acc) 68%,transparent),0 2px 6px #0001;
+}
+:root[data-frost] .app .tab:not(.on):hover{background-color:color-mix(in oklab,var(--s2) 74%,transparent);color:var(--t1)}
+:root[data-frost] .app .omni:not(.focus):not(.nf){
+  background-color:color-mix(in oklab,var(--omni-bg,var(--s1)) var(--address-density),transparent);
+  box-shadow:inset 0 0 0 1px var(--line);
+}
+:root[data-frost] .app .omni:is(.focus,:focus-within):not(.nf){background-color:var(--omni-bg,var(--s1));background-image:none}
+:root[data-frost] .app .bar,:root[data-frost] .app .side{--t2:color-mix(in oklab,var(--t1) 86%,var(--bg))}
+:root[data-frost] .app .tab:not(.on) .tt{text-shadow:0 1px 3px var(--bg)}
+:root[data-frost] .sheet-card,:root[data-frost] #profilePopup{background-color:var(--s1)}
+@media (prefers-reduced-transparency:reduce),(forced-colors:active){
+  :root[data-frost] body{background-color:var(--bg)}
+  :root[data-frost] .wall{display:none}
+}

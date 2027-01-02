@@ -60,9 +60,7 @@
     serif: '"Iowan Old Style","Charter","Georgia",ui-serif,serif',
   };
   const WINDOW_ICONS = { classic: 'Классика', porcelain: 'Фарфор', aurora: 'Сияние', sunset: 'Закат', polar: 'Полярная ночь' };
-  // Маркер ставит Rust до загрузки интерфейса только в бета-сборке.
-  const betaBuild = window.axiomBeta === true;
-  if (betaBuild) {
+  {
     const glass = document.createElement('link');
     glass.rel = 'stylesheet';
     glass.href = 'liquid.css';
@@ -80,7 +78,7 @@
     bgKind: 'theme', bgColor: '#2b2140', bgFrom: '#5b3fd9', bgVia: '#c2477f', bgTo: '#f0a24f', bgAngle: 135, bgImage: 0,
     bgDim: 0.25, bgNewtab: true, glass: 0.5, glassBlur: 18, depth: 0,
     windowIcon: 'classic', homeClock: true, homeDate: true, homeSearch: true,
-    ...(betaBuild ? { liquidGlass: false } : {}),
+    liquidGlass: false, windowOpacity: 100, frosted: true, panelDensity: 62, tabDensity: 88, addressDensity: 92,
     homeTiles: true, homeSize: 'normal', homeLinks: true,
     // Свои цвета частей поверх темы; пусто — из темы.
     colTab: '', colOmni: '', colText: '', colIcons: '',
@@ -676,10 +674,16 @@
     const custom = String(A.customFont || '').replace(/["\\;{}<>]/g, '').trim();
     st.setProperty('--font', A.font === 'custom' && custom ? `"${custom}",${FONTS.system}` : (FONTS[A.font] || FONTS.system));
     applyLook(st);
+    const frost = !INCOGNITO && A.frosted === true && navigator.userAgent.includes('Windows') && !matchMedia('(forced-colors: active)').matches;
+    root.toggleAttribute('data-frost', frost);
+    st.setProperty('--panel-density', clamp(A.panelDensity, 35, 100, 62) + '%');
+    st.setProperty('--tab-density', clamp(A.tabDensity, 50, 100, 88) + '%');
+    st.setProperty('--address-density', clamp(A.addressDensity, 55, 100, 92) + '%');
     const iconIndex = Object.keys(WINDOW_ICONS).indexOf(A.windowIcon);
     st.setProperty('--window-icon', Math.max(0, iconIndex) * 25 + '%');
     newtab.configure(A, S.topSites);
-    root.toggleAttribute('data-liquid', betaBuild && A.liquidGlass === true);
+    app.classList.toggle('no-tab-close', A.tabCloseButton === false);
+    root.toggleAttribute('data-liquid', A.liquidGlass === true);
     if (INCOGNITO) incognitoLook(st);
     app.classList.toggle('no-nav', !A.showNav);
     app.classList.toggle('no-ai-btn', !A.showAiBtn);
@@ -2442,7 +2446,7 @@
   const panels = createPanels({
     get A() { return A; },
     get B() { return B; },
-    PRESETS, ACCENTS, DEFAULTS, WINDOW_ICONS, orderOf, betaBuild,
+    PRESETS, ACCENTS, DEFAULTS, WINDOW_ICONS, orderOf,
     // Цвет из CSS (переменная темы) — в #rrggbb для палитры.
     cssHex(css) { probe.style.color = css; return toHex(getComputedStyle(probe).color); },
     esc, send, toast, swap, ms, speed, setOverlay, copyText, setA, mergeAppearance, keepNetBtn,

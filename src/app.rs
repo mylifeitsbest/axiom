@@ -1043,6 +1043,18 @@ impl App {
                     let _ = events.send_event(UserEvent::MadeDefault(result));
                 });
             }
+            UiCmd::ListProfiles | UiCmd::OpenProfile { .. } if self.win().private => {
+                self.send(&ToUi::Toast {
+                    text: "Управление профилями доступно в обычном окне",
+                });
+            }
+            UiCmd::ListProfiles => self.show_profiles(),
+            UiCmd::OpenProfile { name, create } => {
+                if let Err(e) = crate::profiles::launch(&self.paths.root, &name, create) {
+                    self.toast_error(&e.into());
+                }
+                self.show_profiles();
+            }
             UiCmd::SaveSettings { settings } => self.save_settings(settings),
             // Окно инкогнито всегда своего цвета: тему человека оно не меняет.
             UiCmd::ThemeColors { .. } if self.win().private => {}
@@ -2458,6 +2470,13 @@ impl App {
                 q: q.trim(),
                 items: &items,
             });
+        }
+    }
+
+    fn show_profiles(&self) {
+        match crate::profiles::state(&self.paths.root) {
+            Ok((names, active)) => self.send(&ToUi::Profiles { names, active }),
+            Err(e) => self.toast_error(&e.into()),
         }
     }
 

@@ -130,6 +130,7 @@ function createPanels(ax) {
 
   const SECTIONS = [
     { id: 'helper', icon: 'chat', title: 'Помощник', desc: 'Скажите своими словами — открою сайт, разберусь с вкладками, найду и поменяю настройку.' },
+    { id: 'profiles', icon: 'layers', title: 'Профили', desc: 'Разные аккаунты, история, закладки и настройки. Каждый профиль открывается в своём окне.' },
     { id: 'look', icon: 'palette', title: 'Внешний вид', desc: 'Тема, цвета и шрифт. Всё меняется сразу.' },
     { id: 'home', icon: 'home', title: 'Главная', desc: 'Что открывается в новой вкладке или окне.' },
     { id: 'tabs', icon: 'layout', title: 'Вкладки', desc: 'Открытие, расположение и закрытие вкладок.' },
@@ -278,6 +279,20 @@ function createPanels(ax) {
           <label><input type="checkbox" data-bkey="newtab_single">Оставлять только одну пустую вкладку</label>
         </div>
       </div>`,
+      profiles: `
+        <h4>Текущий профиль</h4>
+        <div class="card pad"><strong id="activeProfile">Загрузка…</strong></div>
+        <h4>Переключиться</h4>
+        <div class="card pad">
+          <div class="btns"><select style="flex:1;min-width:0;color:inherit;background:var(--s3);padding:8px;border-radius:8px" id="profileList" aria-label="Выберите профиль"></select>
+          <button class="btn primary" data-act="profile-open" id="profileOpen" disabled>Открыть</button>
+          <button class="btn" data-act="profile-refresh">Обновить</button></div>
+        </div>
+        <h4>Новый профиль</h4>
+        <div class="card pad">
+          <input type="text" maxlength="40" id="profileName" placeholder="Например, Работа" aria-label="Название профиля">
+          <div class="btns"><button class="btn primary" data-act="profile-create">Создать и открыть</button></div>
+        </div>`,
       look: `
         ${preview()}
         <h4>Темы</h4><div class="presets">${presetCards(false)}</div>
@@ -564,6 +579,7 @@ function createPanels(ax) {
     sheet.classList.remove('searching');
     $('#nothing').hidden = true;
     $('#sscroll').scrollTop = 0;
+    if (s.id === 'profiles') ax.send({cmd:'list_profiles'});
     if (s.id === 'extensions') syncExtensions(true);
     if (s.id === 'proxy') syncProxy(sheet);
     if (s.id === 'helper') helper.opened();
@@ -1228,6 +1244,16 @@ function createPanels(ax) {
     if (b.dataset.pxbRm) { removeBypassSite(b.dataset.pxbRm); return; }
     if (b.dataset.px) { pickProxy(b.dataset.px); return; }
     switch (b.dataset.act) {
+      case 'profile-refresh': ax.send({cmd:'list_profiles'}); break;
+      case 'profile-open':
+      case 'profile-create': {
+        const create = b.dataset.act === 'profile-create';
+        const field = $(create ? '#profileName' : '#profileList', sheet);
+        const name = field.value.trim();
+        if (!name) { field.focus(); return; }
+        ax.send({cmd:'open_profile', name, create});
+        break;
+      }
       case 'close': close(); break;
       case 'search-custom': applyCustomSearch(); break;
       case 'tab-url': applyHome($('#tabUrl', sheet)); break;

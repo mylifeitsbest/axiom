@@ -469,7 +469,7 @@
     // Кнопки справа: «Обновить» и ответы — всегда первыми, остальные — в своём порядке.
     const ACT = { dl: ['#dlBtn'], ext: ['#extensionActions', '#chromeExtensionInstall', '#extensionsBtn'], net: ['#netBtn'], ai: ['#aiBtn'], set: ['#setBtn'] };
     // «»» — то, что не влезло в узкое окно, — всегда последней.
-    actsEl.append(...['#bivBtn', '#ansBtn', '#updBtn'].map((s) => $(s)), ...acts.flatMap((a) => ACT[a].map((s) => $(s))), $('#moreBtn'));
+    actsEl.append(...['#bivBtn', '#ansBtn', '#updBtn'].map((s) => $(s)), ...acts.flatMap((a) => ACT[a].map((s) => $(s))), $('#profileBtn'), $('#moreBtn'));
     bf.fit();
     queueLayout();
   }
@@ -2352,6 +2352,90 @@
     }
   }
   $('#extensionsBtn').addEventListener('click', () => openSettings('extensions'));
+  const profileBtn = $('#profileBtn'), popup = $('#profilePopup'), quickForm = $('#quickCreate');
+  const quickName = $('#quickName'), quickAdd = $('#quickAdd'), quickError = $('#quickError');
+  profileBtn.hidden = INCOGNITO;
+  let profileNames = [];
+  function placeProfiles() {
+    if (!popup.open) return;
+    const r = (profileBtn.offsetWidth ? profileBtn : $('#moreBtn')).getBoundingClientRect();
+    const x = Math.max(8, Math.min(innerWidth - popup.offsetWidth - 8, r.right - popup.offsetWidth));
+    const y = r.top > innerHeight / 2 ? r.top - popup.offsetHeight - 6 : r.bottom + 6;
+    popup.style.left = x + 'px';
+    popup.style.top = Math.max(8, Math.min(innerHeight - popup.offsetHeight - 8, y)) + 'px';
+  }
+  function quickMode(create) {
+    quickAdd.hidden = create;
+    quickForm.hidden = !create;
+    quickError.textContent = '';
+    quickName.value = '';
+    placeProfiles();
+    if (popup.open) (create ? quickName : quickAdd).focus();
+  }
+  function chooseProfile(name, create) {
+    popup.close();
+    send({cmd:'open_profile', name, create});
+  }
+  function updateProfiles({names,active}) {
+    profileNames = names;
+    profileBtn.title = 'Профили · ' + active;
+    $('#quickActive').textContent = active;
+    const choices = $('#quickChoices');
+    choices.replaceChildren();
+    for (const name of names) {
+      if (name === active) continue;
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'qrow';
+      const badge = document.createElement('span');
+      badge.textContent = Array.from(name)[0].toUpperCase();
+      let hue = 0;
+      for (const ch of name) hue = (31 * hue + ch.codePointAt(0)) % 360;
+      badge.style.backgroundColor = 'hsl(' + hue + ' 45% 39%)';
+      const label = document.createElement('div');
+      label.textContent = name;
+      b.append(badge,label);
+      b.title = 'Открыть профиль «' + name + '»';
+      b.addEventListener('click', () => chooseProfile(name,false));
+      choices.append(b);
+    }
+    placeProfiles();
+  }
+  profileBtn.addEventListener('click', () => {
+    if (INCOGNITO || popup.open) return;
+    dl.close(); upd.close(); ab.close(); wp.close();
+    quickMode(false);
+    setOverlay('profiles',true);
+    popup.showModal();
+    profileBtn.setAttribute('aria-expanded','true');
+    placeProfiles();
+    send({cmd:'list_profiles'});
+  });
+  popup.addEventListener('close', () => {
+    setOverlay('profiles',false);
+    profileBtn.setAttribute('aria-expanded','false');
+  });
+  popup.addEventListener('click', e => {
+    const r = popup.getBoundingClientRect();
+    if (e.target === popup && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)) popup.close();
+  });
+  popup.addEventListener('keydown', e => {
+    e.stopPropagation();
+    if (e.key === 'Escape' && !quickForm.hidden) { e.preventDefault(); quickMode(false); }
+  });
+  window.addEventListener('resize',placeProfiles);
+  $('#quickManage').onclick = () => { popup.close(); openSettings('profiles'); };
+  quickAdd.onclick = () => quickMode(true);
+  $('#quickBack').onclick = () => quickMode(false);
+  quickForm.onsubmit = e => {
+    e.preventDefault();
+    const name = quickName.value.trim();
+    if (!/^[\p{L}\p{N} _-]{1,40}$/u.test(name)) quickError.textContent = 'Используй буквы, цифры, пробел, дефис или подчёркивание.';
+    else if (profileNames.some(n => n.toLowerCase() === name.toLowerCase())) quickError.textContent = 'Профиль с таким именем уже есть.';
+    else { chooseProfile(name,true); return; }
+    quickName.focus();
+    placeProfiles();
+  };
   $('#setBtn').addEventListener('click', () => { dl.close(); upd.close(); openSettings(); });
 
   // ---------- настройки и приветствие (ui/settings.js) ----------
@@ -2660,6 +2744,19 @@
     warp_log(m) { wp.onLog(m); },
     hotkey(m) { hotkey(m.action); },
     find(m) { omni.classList.toggle('nf', !m.found); },
+    profiles(m) {
+      updateProfiles(m);
+      const list = document.querySelector('#profileList');
+      if (!list) return;
+      document.querySelector('#activeProfile').textContent = m.active;
+      list.replaceChildren(...m.names.map(name => {
+        const option = new Option(name, name);
+        option.disabled = name === m.active;
+        return option;
+      }));
+      list.selectedIndex = m.names.findIndex(name => name !== m.active);
+      document.querySelector('#profileOpen').disabled = list.selectedIndex < 0;
+    },
     toast(m) { toast(m.text); },
     window(m) {
       S.maximized = !!m.maximized;
@@ -2757,4 +2854,5 @@
   applyAppearance();
   render();
   send({ cmd: 'ready' });
+  if (!INCOGNITO) send({cmd:'list_profiles'});
 })();

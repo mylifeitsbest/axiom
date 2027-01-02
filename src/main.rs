@@ -26,6 +26,7 @@ mod events;
 mod instance;
 mod ipc;
 mod net;
+mod profiles;
 mod reports;
 mod settings;
 mod stats;

@@ -1791,6 +1791,33 @@ button.trp-row .i{width:15px;height:15px;color:var(--t2)}
 [data-layout=side] .tablist .tab.svl{border-radius:calc(var(--r)*.8) calc(var(--r)*.8) 0 0;box-shadow:inset 1px 0 var(--sv-ring),inset -1px 0 var(--sv-ring),inset 0 1px var(--sv-ring)}
 [data-layout=side] .tablist .tab.svr{margin-left:0;margin-top:-2px;border-radius:0 0 calc(var(--r)*.8) calc(var(--r)*.8);box-shadow:inset 1px 0 var(--sv-ring),inset -1px 0 var(--sv-ring),inset 0 -1px var(--sv-ring),inset 0 1px color-mix(in oklab,var(--acc) 25%,transparent)}
 
+/* Переключение профилей с панели */
+#profileBtn .i{width:20px;height:20px}
+#profileBtn[aria-expanded=true]{background:var(--s3);color:var(--acc)}
+#profilePopup{position:fixed;inset:auto;margin:0;width:min(308px,calc(100vw - 16px));max-height:calc(100vh - 16px);padding:7px;overflow:auto;border:1px solid var(--line);border-radius:18px;background:var(--s1);color:var(--t1);font:13px var(--font);box-shadow:0 12px 44px #0004,0 2px 6px #0002}
+#profilePopup::backdrop{background:transparent}
+#profilePopup header,#profilePopup .qrow,#quickCreate footer{display:flex;align-items:center;gap:11px}
+#profilePopup header{background:color-mix(in srgb,var(--acc) 11%,var(--s1));border-radius:12px;padding:13px 10px}
+#profilePopup header>span{display:grid;place-items:center;flex:none;color:var(--acc)}
+#profilePopup header>span .i{width:34px;height:34px}
+#profilePopup header div,#profilePopup .qrow div{min-width:0;flex:1}
+#profilePopup strong,#profilePopup .qrow div{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#profilePopup strong{font-size:15px}
+#profilePopup small{display:block;font-size:12px;margin-top:3px;color:var(--t2)}
+#profilePopup button:focus-visible,#quickName:focus{outline:2px solid var(--acc);outline-offset:-2px}
+#quickChoices:not(:empty){max-height:42vh;overflow:auto;padding:6px 0;border-bottom:1px solid var(--line)}
+#profilePopup .qrow{width:100%;text-align:left;padding:8px 11px;min-height:44px;border-radius:10px;color:var(--t1);font:inherit}
+#profilePopup .qrow:hover,#quickBack:hover{background:var(--s3)}
+#profilePopup .qrow span{display:grid;place-items:center;width:27px;height:27px;color:white;font-weight:600;border-radius:50%}
+#profilePopup #quickAdd span{color:var(--acc);background:var(--s3)}
+#profilePopup #quickAdd{margin-top:4px;font-weight:600}
+#profilePopup [hidden]{display:none!important}
+#quickCreate{padding:14px 9px 9px}
+#quickName{box-sizing:border-box;width:100%;margin:7px 0;padding:10px;background:var(--s2);color:var(--t1);border:1px solid var(--line);border-radius:9px;font:inherit;user-select:text}
+#quickCreate footer{justify-content:flex-end;margin-top:12px}
+#quickCreate button{padding:9px 12px;border-radius:9px;font:inherit;color:var(--t1)}
+#quickCreate button[type=submit]{background:var(--t1);color:var(--bg);font-weight:600}
+
 /* Верхняя полоса до края экрана принадлежит вкладке. Прокрутка ограничивает
    область рамкой tablist, а в обычном окне поверх неё остаётся рамка ресайза. */
 .app[data-bar=top] #row1 .tab:not(.out){overflow:visible}

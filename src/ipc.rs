@@ -546,6 +546,11 @@ pub enum UiCmd {
     Suggest {
         q: String,
     },
+    ListProfiles,
+    OpenProfile {
+        name: String,
+        create: bool,
+    },
     SaveSettings {
         settings: SettingsIn,
     },
@@ -1118,6 +1123,8 @@ fn validate(cmd: &UiCmd) -> Result<(), IpcError> {
         | UiCmd::ExtensionInstall { id } => short(id, 64, "extension id")?,
         #[cfg(windows)]
         UiCmd::FirefoxAddonInstall { slug } => short(slug, 256, "addon slug")?,
+        UiCmd::ListProfiles => {}
+        UiCmd::OpenProfile { name, .. } => short(name, 160, "profile")?,
         UiCmd::SaveSettings { settings } => {
             let size = serde_json::to_string(&settings.appearance)?.len();
             if size > MAX_APPEARANCE {
@@ -1516,6 +1523,10 @@ pub enum ToUi<'a> {
     },
     Find {
         found: bool,
+    },
+    Profiles {
+        names: Vec<String>,
+        active: String,
     },
     Toast {
         text: &'a str,

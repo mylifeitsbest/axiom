@@ -41,6 +41,15 @@
         <div class="nt-main">
           <div class="clock" id="clock"></div>
           <div class="date" id="date"></div>
+          <div class="nt-widgets" id="ntWidgets" aria-label="Виджеты">
+            <section class="nt-widget nt-weather" id="ntWeather" hidden><div class="nt-widget-head"><span>Погода</span><button type="button" data-weather-settings title="Настроить город и источник">⚙</button></div><div class="nt-weather-body"><b data-weather-temp>—</b><span data-weather-place>Укажите город</span><small data-weather-note>Нажмите ⚙, чтобы настроить</small></div></section>
+            <section class="nt-widget nt-calendar" id="ntCalendar" hidden><div class="nt-widget-head"><span>Календарь</span><button type="button" data-calendar-settings title="Настроить размер">⚙</button></div><div class="nt-calendar-body" data-calendar-body></div></section>
+          </div>
+          <div class="nt-widget-tools">
+            <button type="button" data-widget-add>＋ Добавить интернет‑виджет</button>
+            <button type="button" data-widget-compact aria-pressed="false">Компактно</button>
+            <button type="button" data-widget-reset hidden>Сбросить порядок</button>
+          </div>
           <div class="nt-search" id="ntSearch">
             <span data-i="search"></span>
             <input id="ntInput" type="text" spellcheck="false" autocomplete="off" placeholder="Поиск или адрес" aria-label="Поиск или адрес">

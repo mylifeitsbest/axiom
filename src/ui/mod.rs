@@ -59,7 +59,7 @@ pub fn is_ui_origin(url: &str) -> bool {
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
                    img-src 'self' data: blob: https://*:*/favicon.ico http://*:*/favicon.ico; \
                    media-src blob:; \
-                   font-src 'self'; connect-src 'none'; \
+                   font-src 'self'; connect-src https://geocoding-api.open-meteo.com https://api.met.no; frame-src https:; \
                    base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 struct Asset {

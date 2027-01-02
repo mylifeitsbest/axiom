@@ -14,11 +14,264 @@ function createNewtab(ax) {
   const tilesEl = $('#tiles');
   const emptyEl = $('#ntEmpty');
   const undoEl = $('#ntUndo');
+  const weatherEl = $('#ntWeather');
+  const calendarEl = $('#ntCalendar');
   let blank = false;
   const MAX_TILES = 8;
   let shown = false;
   // Плитки, как их прислал Rust: url, title, pinned.
   let sites = [];
+  const widgetKey = 'axiom.newtab.widgets';
+  let widgets = { weather: true, calendar: true, city: '', weatherSource: 'open-meteo', calendarSize: 'normal', urls: [] };
+  try { widgets = { ...widgets, ...JSON.parse(localStorage.getItem(widgetKey) || '{}') }; } catch { /* defaults */ }
+  const saveWidgets = () => { try { localStorage.setItem(widgetKey, JSON.stringify(widgets)); } catch { /* без памяти тоже работает */ } };
+  function renderCalendar() {
+    const now = new Date(), y = now.getFullYear(), m = now.getMonth();
+    const offset = (new Date(y, m, 1).getDay() + 6) % 7, days = new Date(y, m + 1, 0).getDate();
+    const thursday = new Date(Date.UTC(y, m, now.getDate()));
+    thursday.setUTCDate(thursday.getUTCDate() + 4 - (thursday.getUTCDay() || 7));
+    const week = Math.ceil((((thursday - new Date(Date.UTC(thursday.getUTCFullYear(), 0, 1))) / 86400000) + 1) / 7);
+    let dots = '<span class="nt-date-dots" aria-label="Дни текущего месяца">';
+    for (const day of ['Пн','Вт','Ср','Чт','Пт','Сб','Вс']) dots += '<span>' + day + '</span>';
+    for (let i = 0; i < offset; i++) dots += '<i class="blank"></i>';
+    for (let d = 1; d <= days; d++) dots += '<i class="' + (d === now.getDate() ? 'today' : '') + '">' + d + '</i>';
+    calendarEl.querySelector('[data-calendar-body]').innerHTML = '<div class="nt-date-copy"><span>' + now.toLocaleDateString('ru-RU', { weekday: 'long' }).toUpperCase() + '</span><strong>' + now.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' }) + '</strong><small>Неделя ' + week + '</small><time>' + now.toLocaleTimeString('ru-RU', {hour:'2-digit',minute:'2-digit'}) + '</time></div>' + dots + '</span>';
+    calendarEl.dataset.size = widgets.calendarSize;
+  }
+  let forecast = [], forecastZone, forecastMode = 'today';
+  const weatherIcon = (code = '') => /thunder/.test(code) ? '⛈' : /snow|sleet/.test(code) ? '❄' : /rain/.test(code) ? '☂' : /fog/.test(code) ? '≋' : /clearsky/.test(code) ? '☀' : /fair|partlycloudy/.test(code) ? '⛅' : '☁';
+  const fmt = (n, digits = 0) => Number.isFinite(n) ? n.toFixed(digits) : '—';
+  const tabs = document.createElement('div'); tabs.className = 'nt-forecast-tabs';
+  tabs.innerHTML = '<button data-mode="today" class="selected">Сегодня</button><button data-mode="week">Неделя</button>';
+  const list = document.createElement('div'); list.className = 'nt-forecast-list';
+  const details = document.createElement('div'); details.className = 'nt-weather-details';
+  weatherEl.querySelector('.nt-weather-body').append(details);
+  weatherEl.append(tabs, list);
+  tabs.addEventListener('click', e => { if (!e.target.dataset.mode) return; forecastMode = e.target.dataset.mode; renderForecast(); });
+  function renderForecast() {
+    tabs.querySelectorAll('button').forEach(b => b.classList.toggle('selected', b.dataset.mode === forecastMode));
+    const day = date => date.toLocaleDateString('en-CA', {timeZone:forecastZone});
+    const today = day(new Date());
+    const rows = forecastMode === 'today' ? forecast.filter(s => day(new Date(s.time)) === today) : forecast.filter((s, i, all) => i === 0 || day(new Date(s.time)) !== day(new Date(all[i - 1].time))).slice(0, 7);
+    list.innerHTML = rows.map(s => {
+      const d = s.data.instant.details, next = s.data.next_1_hours || s.data.next_6_hours || s.data.next_12_hours;
+      const label = new Date(s.time).toLocaleString('ru-RU', forecastMode === 'today' ? {timeZone:forecastZone,hour:'2-digit',minute:'2-digit'} : {timeZone:forecastZone,weekday:'short',day:'numeric'});
+      return '<div class="nt-forecast-row"><time>' + label + '</time><span class="nt-weather-symbol">' + weatherIcon(next?.summary?.symbol_code) + '</span><span>' + fmt(d.air_temperature) + '°</span><span title="Осадки за ' + (s.data.next_1_hours ? '1 час' : s.data.next_6_hours ? '6 часов' : '12 часов') + '">' + fmt(next?.details?.precipitation_amount, 1) + ' мм</span><span>' + fmt(d.wind_speed, 1) + ' м/с</span><span style="display:inline-block;transform:rotate(' + ((d.wind_from_direction || 0) + 180) + 'deg)">↑</span></div>';
+    }).join('') || '<p>Нет прогноза на оставшуюся часть дня</p>';
+  }
+  let weatherBusy = false, weatherNext = 0, weatherKey = '';
+  async function jsonWeather(url) {
+    const response = await fetch(url, { credentials: 'omit', signal: AbortSignal.timeout(15000) });
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    return response.json();
+  }
+  async function loadWeather() {
+    const place = weatherEl.querySelector('[data-weather-place]'), temp = weatherEl.querySelector('[data-weather-temp]'), note = weatherEl.querySelector('[data-weather-note]');
+    if (!widgets.city || !widgets.weather || document.documentElement.hasAttribute('data-incognito')) return;
+    if (weatherBusy || (weatherKey === widgets.city && Date.now() < weatherNext)) return;
+    weatherBusy = true;
+    const city = widgets.city;
+    weatherKey = city;
+    weatherNext = Date.now() + 60000;
+    place.textContent = city; note.textContent = 'Загрузка MET Norway…';
+    try {
+      const geo = await jsonWeather('https://geocoding-api.open-meteo.com/v1/search?name=' + encodeURIComponent(city) + '&count=1&language=ru&format=json');
+      const hit = geo.results?.[0]; if (!hit) throw new Error('Город не найден');
+      const data = await jsonWeather('https://api.met.no/weatherapi/locationforecast/2.0/compact?lat=' + hit.latitude.toFixed(4) + '&lon=' + hit.longitude.toFixed(4));
+      const degrees = data.properties?.timeseries?.[0]?.data?.instant?.details?.air_temperature;
+      if (!Number.isFinite(degrees)) throw new Error('Нет температуры в ответе');
+      if (city !== widgets.city || !widgets.weather) return;
+      forecastZone = hit.timezone || undefined;
+      forecast = data.properties.timeseries.filter(s => Date.parse(s.time) >= Date.now() - 3600000);
+      const current = forecast[0]?.data || data.properties.timeseries[0].data;
+      const values = current.instant.details;
+      const next = current.next_1_hours || current.next_6_hours;
+      const t = values.air_temperature, v = values.wind_speed;
+      const apparent = t <= 10 && v > 1.34 ? 13.12 + 0.6215*t - 11.37*Math.pow(v*3.6,0.16) + 0.3965*t*Math.pow(v*3.6,0.16) : t;
+      details.innerHTML = '<div title="Расчётное охлаждение ветром">Ощущается ≈ <b>' + fmt(apparent) + '°C</b></div><div>Осадки <b>' + fmt(next?.details?.precipitation_amount,1) + ' мм</b></div><div>Ветер <b>' + fmt(v,1) + ' м/с</b></div>';
+      renderForecast();
+      temp.textContent = weatherIcon(next?.summary?.symbol_code) + ' ' + fmt(t) + '°C'; place.textContent = hit.name;
+      note.textContent = 'MET Norway · ' + new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+      weatherNext = Date.now() + 3600000;
+    } catch (error) { note.textContent = 'Погода: ' + error.message; }
+    finally { weatherBusy = false; }
+  }
+  const grid = $('#ntWidgets');
+  const compact = $('[data-widget-compact]'), reset = $('[data-widget-reset]');
+  const defaultOrder = () => ['weather', 'calendar', ...widgets.urls.map((_, i) => String(i))];
+  function widgetOrder() {
+    const ids = defaultOrder();
+    const saved = Array.isArray(widgets.order) ? widgets.order : [];
+    return [...new Set([...saved.filter(id => ids.includes(id)), ...ids])];
+  }
+  function arrange() {
+    const order = widgetOrder();
+    // Меняем только порядок отображения, чтобы не перезагружать iframe.
+    for (const card of grid.children) card.style.order = order.indexOf(card.dataset.widget);
+    grid.style.setProperty('--cards', grid.querySelectorAll('.nt-widget:not([hidden])').length);
+    grid.classList.toggle('nt-compact', !!widgets.compact);
+    compact.setAttribute('aria-pressed', String(!!widgets.compact));
+    reset.hidden = order.join() === defaultOrder().join();
+  }
+  reset.onclick = () => { delete widgets.order; saveWidgets(); arrange(); };
+  compact.onclick = () => { widgets.compact = !widgets.compact; saveWidgets(); arrange(); };
+  function swapCards(a, b) {
+    const order = widgetOrder();
+    const i = order.indexOf(a.dataset.widget), j = order.indexOf(b.dataset.widget);
+    [order[i], order[j]] = [order[j], order[i]];
+    widgets.order = order;
+    saveWidgets();
+    arrange();
+  }
+  function movable(card, id) {
+    card.dataset.widget = id;
+    const head = card.querySelector('.nt-widget-head');
+    const grip = document.createElement('button');
+    grip.type = 'button';
+    grip.className = 'nt-grip';
+    grip.textContent = '⠿';
+    grip.title = 'Перетащите на другую карточку или используйте стрелки';
+    grip.setAttribute('aria-label', 'Переместить виджет ' + head.firstElementChild.textContent);
+    head.prepend(grip);
+    grip.onkeydown = e => {
+      const step = { ArrowLeft:-1, ArrowUp:-1, ArrowRight:1, ArrowDown:1 }[e.key];
+      if (!step) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const cards = [...grid.children].filter(c => !c.hidden).sort((a,b) => a.style.order - b.style.order);
+      const other = cards[cards.indexOf(card) + step];
+      if (other) { swapCards(card, other); grip.scrollIntoView({block:'nearest'}); }
+    };
+  }
+  movable(weatherEl, 'weather');
+  movable(calendarEl, 'calendar');
+  const scroller = $('#newtab');
+  let drag;
+  function targetAt(x, y) {
+    return [...grid.children].find(c => {
+      const r = c.getBoundingClientRect();
+      return c !== drag.card && !c.hidden && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+    });
+  }
+  function trackDrag() {
+    const {x,y} = drag;
+    const bounds = scroller.getBoundingClientRect();
+    if (y < bounds.top + 44) scroller.scrollTop -= 12;
+    else if (y > bounds.bottom - 44) scroller.scrollTop += 12;
+    const target = targetAt(x, y);
+    if (target !== drag.target) {
+      drag.target?.classList.remove('nt-drop');
+      target?.classList.add('nt-drop');
+      drag.target = target;
+    }
+    drag.frame = requestAnimationFrame(trackDrag);
+  }
+  function stopDrag() {
+    if (!drag) return;
+    cancelAnimationFrame(drag.frame);
+    drag.card.classList.remove('nt-picked');
+    drag.target?.classList.remove('nt-drop');
+    grid.classList.remove('nt-moving');
+    if (grid.hasPointerCapture(drag.id)) grid.releasePointerCapture(drag.id);
+    drag = null;
+  }
+  grid.onpointerdown = e => {
+    const head = e.target.closest('.nt-widget-head');
+    if (!head || drag || e.button !== 0 || e.target.closest('button:not(.nt-grip)')) return;
+    grid.setPointerCapture(e.pointerId);
+    drag = {card:head.parentElement, id:e.pointerId, x:e.clientX, y:e.clientY};
+  };
+  grid.onpointermove = e => {
+    if (!drag || drag.id !== e.pointerId) return;
+    if (!drag.frame && Math.hypot(e.clientX-drag.x, e.clientY-drag.y) < 5) return;
+    drag.x = e.clientX;
+    drag.y = e.clientY;
+    if (!drag.frame) {
+      grid.classList.add('nt-moving');
+      drag.card.classList.add('nt-picked');
+      trackDrag();
+    }
+  };
+  grid.onpointerup = e => {
+    if (!drag || drag.id !== e.pointerId) return;
+    const target = drag.frame && targetAt(e.clientX, e.clientY);
+    if (target) swapCards(drag.card, target);
+    stopDrag();
+  };
+  grid.onlostpointercapture = grid.onpointercancel = stopDrag;
+  window.addEventListener('blur', stopDrag);
+  window.addEventListener('keydown', e => { if (e.key === 'Escape') stopDrag(); });
+  let urlsKey = '';
+  function renderUrlWidgets() {
+    const urls = shown && !blank && !document.documentElement.hasAttribute('data-incognito') ? widgets.urls : [];
+    const key = JSON.stringify(urls);
+    if (key === urlsKey) return arrange();
+    stopDrag();
+    urlsKey = key;
+    document.querySelectorAll('.nt-url-widget').forEach(e => e.remove());
+    urls.forEach((url, i) => {
+      const el = document.createElement('section');
+      el.className = 'nt-widget nt-url-widget';
+      const head = document.createElement('div'); head.className = 'nt-widget-head';
+      const open = document.createElement('button'); open.textContent = new URL(url).hostname + ' ↗';
+      open.onclick = () => ax.send({ cmd: 'new_tab', input: url });
+      const remove = document.createElement('button'); remove.textContent = '×'; remove.title = 'Удалить виджет';
+      remove.onclick = () => {
+        widgets.order = widgetOrder().filter(id => id !== String(i)).map(id => Number(id) > i ? String(Number(id)-1) : id);
+        widgets.urls.splice(i, 1);
+        saveWidgets();
+        renderUrlWidgets();
+      };
+      head.append(open, remove);
+      const frame = document.createElement('iframe');
+      frame.title = 'Интернет-виджет'; frame.referrerPolicy = 'no-referrer';
+      frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms');
+      const hint = document.createElement('small');
+      hint.textContent = 'Если сайт запрещает встраивание, откройте его кнопкой ↗.';
+      frame.src = url;
+      el.append(head, frame, hint);
+      movable(el, String(i));
+      grid.append(el);
+    });
+    arrange();
+  }
+  function renderWidgets() {
+    if (blank) { renderUrlWidgets(); return; }
+    weatherEl.hidden = document.documentElement.hasAttribute('data-incognito');
+    calendarEl.hidden = !widgets.calendar;
+    if (widgets.calendar) renderCalendar();
+    renderUrlWidgets();
+    if (shown) loadWeather();
+  }
+  weatherEl.querySelector('[data-weather-settings]').addEventListener('click', () => {
+    const city = prompt('Город для MET Norway. Оставьте пустым, чтобы выключить погоду:', widgets.city || '');
+    if (city === null) return;
+    widgets.city = city.trim().slice(0, 100); widgets.weather = !!widgets.city;
+    weatherNext = 0; saveWidgets();
+    if (!widgets.weather) {
+      weatherEl.querySelector('[data-weather-temp]').textContent = '—';
+      weatherEl.querySelector('[data-weather-place]').textContent = 'Погода выключена';
+      weatherEl.querySelector('[data-weather-note]').textContent = 'Настройте город через ⚙';
+    }
+    renderWidgets();
+  });
+  calendarEl.querySelector('[data-calendar-settings]').addEventListener('click', () => {
+    const size = prompt('Размер календаря: 1 — компактный, 2 — обычный, 3 — крупный', ({small:'1',normal:'2',large:'3'})[widgets.calendarSize] || '2');
+    if (size === null) return;
+    widgets.calendarSize = ({'1':'small','2':'normal','3':'large'})[size.trim()] || 'normal';
+    saveWidgets(); renderCalendar();
+  });
+  function validWidgetUrl(value) {
+    try { const url = new URL(value); return url.protocol === 'https:' && !url.username && !url.password ? url.href : null; } catch { return null; }
+  }
+  widgets.urls = Array.isArray(widgets.urls) ? widgets.urls.map(validWidgetUrl).filter(Boolean).slice(0, 8) : [];
+  $('[data-widget-add]').addEventListener('click', () => {
+    const value = prompt('HTTPS-адрес страницы или embed-виджета (до 8):', 'https://');
+    if (value === null) return;
+    const url = validWidgetUrl(value);
+    if (!url || widgets.urls.length >= 8) return;
+    widgets.urls.push(url); saveWidgets(); renderWidgets();
+  });
 
   // ---------- часы ----------
   const clock = $('#clock');
@@ -26,7 +279,8 @@ function createNewtab(ax) {
   let minute;
   function tick() {
     clearTimeout(minute);
-    if (!shown || (clock.hidden && date.hidden)) return;
+    if (!shown) return;
+    if (widgets.calendar) renderCalendar();
     const now = new Date();
     if (!clock.hidden) clock.textContent = now.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
     if (!date.hidden) date.textContent = now.toLocaleDateString('ru-RU', { weekday: 'long', day: 'numeric', month: 'long' });
@@ -587,6 +841,7 @@ function createNewtab(ax) {
   function configure(a, list) {
     blank = !incognito && a.tabStart === 'blank';
     $('#newtab').classList.toggle('tab-blank', blank);
+    if (shown) renderWidgets();
     if (clock.hidden !== (a.homeClock === false) || date.hidden !== (a.homeDate === false)) {
       clock.hidden = a.homeClock === false;
       date.hidden = a.homeDate === false;
@@ -610,10 +865,12 @@ function createNewtab(ax) {
     if (!on) {
       if (shown) { clearTimeout(minute); hideUndo(); closeMenu(); closeEditor(); }
       shown = false;
+      renderUrlWidgets();
       return;
     }
     const was = shown;
     shown = true;
+    renderWidgets();
     if (!was) {
       // Каждая новая вкладка начинается с чистого поля.
       input.value = '';
@@ -644,6 +901,7 @@ function createNewtab(ax) {
   }
 
   function onSystem() {
+    if (shown) renderUrlWidgets();
     if (shown) renderEmpty(!incognito && looksEmpty());
   }
 

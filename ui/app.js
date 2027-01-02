@@ -29,6 +29,10 @@
   const darkScheme = matchMedia('(prefers-color-scheme: dark)');
 
   const send = (msg) => {
+    if (msg.cmd === 'history_clear' && !INCOGNITO) {
+      siteIcons.clear();
+      try { localStorage.removeItem(iconStore); } catch {}
+    }
     if (window.ipc) window.ipc.postMessage(JSON.stringify(msg));
     else console.debug('ipc →', msg);
   };
@@ -338,7 +342,60 @@
   // ---------- иконки и фавиконки ----------
   const fillIcons = (scope = document) => $$('[data-i]', scope).forEach((el) => { el.innerHTML = icon(el.dataset.i); });
 
-  function favHtml(url) {
+  const iconStore = 'axiom.siteIcons.v1';
+  const siteIcons = new Map(), tabIcons = new Map();
+  const isPng = s => typeof s === 'string' && s.length < 88000 && /^iVBORw0KGgo[A-Za-z0-9+/]+=*$/.test(s);
+  if (!INCOGNITO) {
+    try {
+      for (const [origin, png] of JSON.parse(localStorage.getItem(iconStore) || '[]')) {
+        if (isPng(png)) siteIcons.set(origin, png);
+      }
+    } catch {}
+    addEventListener('storage', e => {
+      if (e.key === iconStore && !e.newValue) siteIcons.clear();
+    });
+  }
+  function iconSrc(u, id) {
+    const own = tabIcons.get(id);
+    const png = own?.url === u.href ? own.png : siteIcons.get(u.origin);
+    return png ? 'data:image/png;base64,' + png : u.origin + '/favicon.ico';
+  }
+  function acceptIcon({id, url, png}) {
+    const u = parseUrl(url);
+    if (INCOGNITO || !u || !/^https?:$/.test(u.protocol) || !isPng(png)) return;
+    for (const k of tabIcons.keys()) if (!tabEls.has(k)) tabIcons.delete(k);
+    tabIcons.set(id, {url: u.href, png});
+    if (siteIcons.get(u.origin) !== png) {
+      siteIcons.delete(u.origin);
+      siteIcons.set(u.origin, png);
+      let bytes = 0;
+      for (const value of siteIcons.values()) bytes += value.length;
+      while (siteIcons.size > 96 || bytes > 750000) {
+        const [key, value] = siteIcons.entries().next().value;
+        bytes -= value.length;
+        siteIcons.delete(key);
+      }
+      try { localStorage.setItem(iconStore, JSON.stringify([...siteIcons])); } catch {}
+    }
+    for (const t of S.tabs) {
+      if (parseUrl(t.url)?.origin !== u.origin || (t.id !== id && tabIcons.has(t.id))) continue;
+      const slot = tabEls.get(t.id)?.querySelector('.favslot');
+      if (slot) slot.innerHTML = favHtml(t.url, t.id);
+    }
+    for (const tile of $$('#tiles .tile[data-url]')) {
+      if (parseUrl(tile.dataset.url)?.origin !== u.origin) continue;
+      const plate = tile.querySelector('.plate');
+      const img = new Image();
+      img.alt = '';
+      img.onload = () => {
+        plate.querySelector('img')?.remove();
+        plate.append(img);
+        plate.classList.add('ok');
+      };
+      img.src = iconSrc(u);
+    }
+  }
+  function favHtml(url, id) {
     const u = parseUrl(url);
     if (url === SETTINGS) return `<span class="fav set">${icon('sliders')}</span>`;
     if (url === HISTORY) return `<span class="fav set">${icon('clock')}</span>`;
@@ -351,7 +408,7 @@
     for (const ch of host) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
     const letter = esc((host[0] || '?').toUpperCase());
     // Значок сайта интерфейс кэширует в своём профиле на диске: в окне инкогнито — только буква.
-    const img = /^https?:$/.test(u.protocol) && !INCOGNITO ? `<img class="fi" alt="" src="${esc(u.origin)}/favicon.ico">` : '';
+    const img = /^https?:$/.test(u.protocol) && !INCOGNITO ? `<img class="fi" alt="" src="${esc(iconSrc(u, id))}">` : '';
     return `<span class="fav" style="--f:${FAV_COLORS[h % FAV_COLORS.length]}"><b>${letter}</b>${img}</span>`;
   }
   document.addEventListener('load', (e) => { if (e.target.matches?.('img.fi')) e.target.parentElement.classList.add('ok'); }, true);
@@ -993,10 +1050,8 @@
       const pairTitle = pair ? pair.title || (pair.url === NEWTAB ? 'Новая вкладка' : pair.url) : '';
       el.title = (t.sleeping ? `${title} — спит` : awake ? `${title} — не засыпает` : title) + (pair ? `\nРядом с «${pairTitle}»` : '');
       renderTabSound(el, t);
-      const origin = parseUrl(t.url)?.origin;
-      const key = origin && origin !== 'null' ? origin : t.url;
       const slot = el.querySelector('.favslot');
-      if (slot.dataset.key !== key) { slot.dataset.key = key; slot.innerHTML = favHtml(t.url); }
+      if (slot.dataset.key !== t.url) { slot.dataset.key = t.url; slot.innerHTML = favHtml(t.url, t.id); }
       put(el);
     }
   }
@@ -1445,6 +1500,7 @@
 
   // ---------- контент и новая вкладка (ui/newtab.js) ----------
   const newtab = createNewtab({
+    iconSrc,
     esc, send, ms, speed, setOverlay,
     colors: FAV_COLORS,
     system: () => SYS,
@@ -2594,6 +2650,7 @@
       $('[data-win=maximize]').title = S.maximized ? 'Восстановить' : 'Развернуть';
       renderCaps();
     },
+    site_icon: acceptIcon,
     system(m) { SYS = { ...SYS, ...(m.status || {}) }; panels.onSystem(); newtab.onSystem(); renderChromeInstall(); $('#extensionsBtn').hidden = SYS.platform !== 'windows'; configureIsland(); },
     imported(m) { panels.onImported(m); newtab.onImported(m); },
     installed(m) { panels.onInstalled(m); },

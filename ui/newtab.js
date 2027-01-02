@@ -95,7 +95,7 @@ function createNewtab(ax) {
       };
       img.onload = ok;
       img.onerror = () => { img.remove(); plate.classList.remove('ok', 'now'); remember(u.origin, 0); };
-      img.src = `${u.origin}/favicon.ico`;
+      img.src = ax.iconSrc(u);
       // Значок уже в кэше или был в прошлый раз — сразу без буквы и без проявления.
       if (img.complete && img.naturalWidth) { plate.classList.add('now'); ok(); }
       else if (known[u.origin] === 1) plate.classList.add('ok', 'now');

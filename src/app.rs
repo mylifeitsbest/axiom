@@ -476,6 +476,20 @@ impl App {
             UserEvent::Proxy(health) => self.on_proxy_health(health),
             UserEvent::Warp(event) => self.on_warp(event),
             UserEvent::TabTitle(id, title) => self.on_title(id, title),
+            #[cfg(windows)]
+            UserEvent::SiteIcon(id, url, png) => {
+                if self
+                    .tabs
+                    .get(id)
+                    .is_some_and(|tab| !tab.private && tab.url == url)
+                {
+                    self.send(&ToUi::SiteIcon {
+                        id,
+                        url: &url,
+                        png: &png,
+                    });
+                }
+            }
             UserEvent::PageFocused(id) => self.on_page_focused(id),
             UserEvent::TabLoad { id, started, url } => self.on_load(id, started, url),
             #[cfg(windows)]
@@ -1618,6 +1632,10 @@ impl App {
         };
         let webview =
             tab_webview::build_tab(&self.wins[at].window, &mut self.context, &self.events, spec)?;
+        #[cfg(windows)]
+        if !tab.private {
+            tab_webview::watch_icons(&webview, id, self.events.clone());
+        }
         if let Some(tab) = self.tabs.get_mut(id) {
             tab.webview = Some(webview);
             tab.loading = true;
